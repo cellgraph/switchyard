@@ -36,7 +36,7 @@ Apply these principles when planning, implementing, and reviewing changes.
 
 - Use the [risk-based review guidance](docs/reviews.md#risk-based-review) when reporting, adjudicating, or following up on findings.
 - Use semantic commit messages and feature branches. Send changes to `main` through a pull request.
-- Implementation PRs need independent automated Codex review and passing CI. Do not require owner approval by default.
+- Implementation PRs need independent automated agent review and passing required CI on the exact handoff head. Use a configured Reviewer independent of the Implementer. Verify the trusted producer identity, structured review result and corresponding GitHub evidence. Do not require owner approval by default.
 - Do not change GitHub repository security settings as a workaround for automation.
 - Keep the PR open for human approval; Switchyard must never merge it automatically.
 

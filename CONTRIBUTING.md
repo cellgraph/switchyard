@@ -8,7 +8,7 @@ Switchyard is an open-source project. Before proposing implementation changes, r
 2. Make a focused change and add tests for behavior and failure recovery.
 3. Run `npm run format:check`, `npm run lint`, `npm run typecheck`, and `npm test`.
 4. Use a semantic commit message and open a pull request to `main`.
-5. Allow the independent Codex review and CI checks to complete. Resolve findings and keep evidence tied to the latest commit.
+5. Allow independent automated agent review and required CI to complete. Resolve blocking findings and verify the configured reviewer's structured evidence and CI results for the exact handoff head. [Verify handoff evidence](docs/autonomous-pr-workflow.md#verify-handoff-evidence)
 
 Pull requests are required for merging. The intended independent review does not imply requiring repository-owner approval on every pull request. Do not weaken repository security settings to make automation pass. No contribution author or automation should merge a Switchyard PR as part of the review/fix workflow.
 

@@ -34,7 +34,7 @@ Use a persistent TypeScript and Node.js controller on a VM with SQLite. Configur
 - Shared, agent-agnostic instructions are in `AGENTS.md`. `CLAUDE.md` is a compatibility pointer.
 - Record product context in `CONTEXT.md`, decisions in sequential `docs/adr/NNNN-*.md` records and implementation plans in sequential `docs/plans/NNN-*.md` files.
 - Use semantic commits and branches. Send changes to `main` through a PR.
-- CI checks formatting, linting, types and tests. Implementation PRs receive independent automated Codex review.
+- CI checks formatting, linting, types and tests. Implementation PRs receive independent automated agent review and passing required CI on the exact handoff head.
 - Keep pull requests required for merge. Repository-owner approval is optional by default.
 - Dependabot updates npm dependencies and GitHub Actions.
 

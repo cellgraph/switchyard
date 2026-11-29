@@ -28,7 +28,7 @@ Install dependencies with `npm ci`. Run `npm run format:check`, `npm run lint`, 
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes. Use semantic commit messages, work on feature branches, and submit pull requests to `main`. Implementation PRs need independent automated Codex review and passing CI.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes. Use semantic commit messages, work on feature branches, and submit pull requests to `main`. Implementation PRs need independent automated agent review and passing required CI on the exact handoff head.
 
 Switchyard is licensed under the [MIT License](LICENSE).
 
