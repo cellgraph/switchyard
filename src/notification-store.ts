@@ -14,11 +14,12 @@ export const notificationSchema = `
     created_at TEXT NOT NULL,
     retired_at TEXT,
     delivered_at TEXT,
+    plan_held INTEGER NOT NULL DEFAULT 0 CHECK(plan_held IN (0, 1)),
     CHECK(retired_at IS NULL OR delivered_at IS NULL),
     UNIQUE(kind, source_id, episode)
   );
   CREATE INDEX pending_notifications ON notification_outbox(id)
-    WHERE retired_at IS NULL AND delivered_at IS NULL;
+    WHERE retired_at IS NULL AND delivered_at IS NULL AND plan_held=0;
 `;
 
 type Context = {
@@ -79,22 +80,31 @@ export function createNotificationStore(db: DatabaseSync) {
     enqueue,
     retire,
     forPullRequest,
-    retirePlanReadiness(planId: string) {
+    suppressPlanReadiness(planId: string) {
       db.prepare(
-        `UPDATE notification_outbox SET retired_at=?
+        `UPDATE notification_outbox SET plan_held=1
          WHERE kind='pr_ready' AND retired_at IS NULL AND delivered_at IS NULL
            AND source_id IN (
              SELECT workflow.id FROM workflows AS workflow JOIN plan_pull_requests AS link
              ON workflow.repository=link.repository AND workflow.pull_request=link.pull_request
              WHERE link.plan_id=?
            )`,
-      ).run(new Date().toISOString(), planId);
+      ).run(planId);
+    },
+    restorePlanReadiness(workflow: Workflow) {
+      const { context, accepts } = forPullRequest(workflow);
+      if (!("planId" in context) || !accepts) return;
+      db.prepare(
+        `UPDATE notification_outbox SET plan_held=0
+         WHERE kind='pr_ready' AND source_id=? AND plan_held=1 AND retired_at IS NULL
+           AND delivered_at IS NULL AND json_extract(payload, '$.headSha')=?`,
+      ).run(workflow.id, workflow.headSha);
     },
     pending() {
       return db
         .prepare(
           `SELECT id, kind, source_id AS sourceId, episode, payload, created_at AS createdAt
-         FROM notification_outbox WHERE retired_at IS NULL AND delivered_at IS NULL ORDER BY id`,
+         FROM notification_outbox WHERE retired_at IS NULL AND delivered_at IS NULL AND plan_held=0 ORDER BY id`,
         )
         .all()
         .map(({ payload, ...row }) => ({
@@ -112,7 +122,7 @@ export function createNotificationStore(db: DatabaseSync) {
         db
           .prepare(
             `UPDATE notification_outbox SET delivered_at=?
-         WHERE id=? AND delivered_at IS NULL AND retired_at IS NULL`,
+         WHERE id=? AND delivered_at IS NULL AND retired_at IS NULL AND plan_held=0`,
           )
           .run(new Date().toISOString(), id).changes === 1
       );

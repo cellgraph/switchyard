@@ -307,7 +307,12 @@ export class WorkflowStore {
     if (!current) throw new Error(`Workflow ${id} does not exist.`);
     const result = transitionWorkflow(current, command);
     const w = result.workflow;
-    if (JSON.stringify(w) === JSON.stringify(current)) return w;
+    if (JSON.stringify(w) === JSON.stringify(current)) {
+      // A plan hold can suppress delivery while preserving the recorded handoff for merge reconciliation.
+      if (command.type === "readiness" && command.ready && w.githubStatus === "eligible")
+        createNotificationStore(this.#db).restorePlanReadiness(w);
+      return w;
+    }
     const now = new Date().toISOString();
     this.#db
       .prepare(

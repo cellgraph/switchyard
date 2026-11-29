@@ -560,6 +560,40 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   expect(f.errors).toEqual([]);
 });
 
+it.each(["pending", "delivered", "baseline"] as const)(
+  "reconfirms a held plan handoff with %s delivery history after resume",
+  async (delivery) => {
+    const f = await fixture();
+    await f.sweep();
+    f.publish(1, 5, head);
+    await f.sweep();
+    await f.sweep();
+    await f.sweep();
+    const workflowId = `${target.repository}#5`;
+    expect(f.store.getWorkflow(workflowId)?.state).toBe("ready");
+    const history = f.store.transitions(workflowId);
+    const [event] = f.store.notifications().pending();
+    expect(event).toMatchObject({ kind: "pr_ready" });
+    if (delivery === "delivered") expect(f.store.notifications().acknowledge(event!.id)).toBe(true);
+    if (delivery === "baseline") {
+      using raw = new DatabaseSync(f.dbPath);
+      raw.prepare("DELETE FROM notification_outbox WHERE id=?").run(event!.id);
+    }
+
+    f.operate({ kind: "stop", reason: "Hold for a deployment checkpoint." });
+    expect(f.store.notifications().pending()).toEqual([]);
+    expect(f.store.notifications().acknowledge(event!.id)).toBe(false);
+    f.restart();
+    f.operate({ kind: "resume", reason: "The merge was postponed." });
+    expect(f.store.notifications().pending()).toEqual([]);
+    await f.sweep();
+    await f.sweep();
+    expect(f.store.notifications().pending()).toEqual(delivery === "pending" ? [event] : []);
+    expect(f.store.transitions(workflowId)).toEqual(history);
+    expect(f.calls).toHaveLength(2);
+  },
+);
+
 it("recovers an unclaimed reservation on restart and fences a stop issued before launch", async () => {
   const f = await fixture();
   f.disconnect();

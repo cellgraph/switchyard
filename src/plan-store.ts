@@ -127,7 +127,7 @@ export function createPlanStore(db: DatabaseSync, transaction: <T>(run: () => T)
     const attentionChanged = JSON.stringify(previous.attention) !== JSON.stringify(next.attention);
     if (previous.state === "attention" && (next.state !== "attention" || attentionChanged))
       notifications.retire("plan_attention", next.id);
-    if (next.state !== "running") notifications.retirePlanReadiness(next.id);
+    if (next.state !== "running") notifications.suppressPlanReadiness(next.id);
 
     const unfinished = currentIncrement(next);
     const increment = unfinished ?? next.increments.at(-1);
