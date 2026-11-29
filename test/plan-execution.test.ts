@@ -1100,3 +1100,44 @@ it("omits the head from plan attention when the associated PR cannot be read", a
   });
   expect(attention?.payload).not.toHaveProperty("headSha");
 });
+
+it("keeps the handoff when check refresh drains before an offline merge", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  await f.sweep();
+  await f.sweep();
+  const workflow = f.store.findWorkflow(target.repository, 5)!;
+  expect(workflow).toMatchObject({ state: "ready", headSha: head });
+  const history = f.store.transitions(workflow.id);
+  const pending = f.store.notifications().pending();
+  const calls = f.calls.length;
+
+  const drain = new AbortController();
+  f.restart(drain.signal);
+  const read = f.github.readChecks;
+  const checks = vi.spyOn(f.github, "readChecks").mockImplementationOnce(read);
+  checks.mockImplementationOnce(async (...args) => {
+    const evidence = await read(...args);
+    drain.abort();
+    return evidence;
+  });
+
+  expect(await f.reconcilePull(5)).toBe(false);
+  expect(checks).toHaveBeenCalledTimes(2);
+  expect(f.store.getWorkflow(workflow.id)).toEqual(workflow);
+  expect(f.store.transitions(workflow.id)).toEqual(history);
+  expect(f.store.notifications().pending()).toEqual(pending);
+  expect(f.calls).toHaveLength(calls);
+
+  f.merge(5);
+  f.restart();
+  await f.sweep();
+  expect(f.store.transitions(workflow.id).at(-1)).toMatchObject({
+    from: "ready",
+    to: "stopped",
+    headSha: head,
+  });
+  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+});

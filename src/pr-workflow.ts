@@ -1,7 +1,7 @@
 import type { createAgentController } from "./agent-controller.ts";
 import type { PrWorkflowConfig } from "./config.ts";
 import type { GitHubReader, PullRequestTarget } from "./github-api.ts";
-import { checkGitHubDrain, GitHubResponseError } from "./github-app.ts";
+import { checkGitHubDrain, GitHubDrainError, GitHubResponseError } from "./github-app.ts";
 import {
   assignmentTurn,
   findingUrl,
@@ -730,7 +730,9 @@ export function createPrCoordinator({
         : pr.reserve(guard, next, agent.agentName, producerId);
       return assignment ? await dispatch(assignment, priorReview) : false;
     } catch (error) {
-      if (!(error instanceof PullRequestHeadChangedError)) wait();
+      // A cancelled refresh leaves the last established handoff in place.
+      if (!(error instanceof GitHubDrainError || error instanceof PullRequestHeadChangedError))
+        wait();
       throw error;
     }
   };
