@@ -144,12 +144,9 @@ async function main(): Promise<void> {
       repositories: config.repositories,
       github,
       reconcile,
-      coordinate: async (target, signal) =>
-        coordinator(
-          target,
-          config.workflows.get(target.repository),
-          signal,
-          await planCoordinator.pullGate(target, signal),
+      coordinate: (target, signal) =>
+        coordinator(target, config.workflows.get(target.repository), signal, () =>
+          planCoordinator.pullGate(target, signal),
         ),
       coordinatePlans: (target, signal) =>
         planCoordinator.coordinate(target, config.workflows.get(target.repository), signal),

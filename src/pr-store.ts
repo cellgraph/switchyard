@@ -51,7 +51,8 @@ type OperatorAction =
     }
   | { kind: "grant"; reason: string; reviews: number; revisions: number };
 
-type Guard = { workflow: Workflow; version: number };
+type Guard = { workflow: Workflow; version: number; isCurrent?: () => boolean };
+export type PrGateStatus = "allowed" | "held" | "invalid";
 type Quiescence = { blockId: string } | { operatorAttested: true };
 type OutcomeRecovery = {
   executionId: string;
@@ -74,9 +75,10 @@ export function createPrStore(
     );
   }
 
-  function unchanged({ workflow, version: expected }: Guard): boolean {
+  function unchanged({ workflow, version: expected, isCurrent }: Guard): boolean {
     const current = findWorkflow(workflow.id);
     return (
+      isCurrent?.() !== false &&
       current?.githubStatus === "eligible" &&
       current.headSha === workflow.headSha &&
       !isOperatorHeld(current) &&
@@ -272,19 +274,22 @@ export function createPrStore(
         });
       });
     },
-    setReady(guard: Guard, ready: boolean, planHeld?: true) {
-      transaction(() => {
-        if (!unchanged(guard)) return;
+    setReady(guard: Guard, ready: boolean, gateStatus?: () => PrGateStatus | undefined) {
+      return transaction(() => {
+        if (!unchanged(guard)) return false;
         const current = findWorkflow(guard.workflow.id)!;
-        if (ready || planHeld) {
-          const { accepts } = createNotificationStore(db).forPullRequest(current);
-          if ((ready && !accepts) || (planHeld && accepts)) return;
-        }
+        const status = gateStatus?.();
+        if (gateStatus && !status) return false;
+        const passes = requiredChecksPass(current);
+        const planHeld = status === "held" && passes;
+        const confirmed = ready && passes && (!status || status === "allowed");
+        if (confirmed && !createNotificationStore(db).forPullRequest(current).accepts) return false;
         transition(current.id, {
           type: "readiness",
-          ready: ready && requiredChecksPass(current),
-          ...(planHeld && !ready ? { planHeld } : {}),
+          ready: confirmed,
+          ...(planHeld ? { planHeld: true } : {}),
         });
+        return confirmed;
       });
     },
     list(workflowId: string): PrAssignment[] {

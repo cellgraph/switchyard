@@ -45,13 +45,22 @@ export function createReconciler(
     target: PullRequestTarget,
     signal?: AbortSignal,
     complete = true,
+    observation?: ReturnType<WorkflowStore["beginGitHubObservation"]>,
   ): Promise<void> => {
     checkGitHubDrain(signal);
     const { repository, pullRequest } = target;
     const findWorkflow = () => store.findWorkflow(repository, pullRequest);
-    const generation = store.beginGitHubObservation(repository, pullRequest);
+    const generation = observation ?? store.beginGitHubObservation(repository, pullRequest);
+    let stateWriteFailed = false;
     function apply(run: (observation: GitHubObservationWriter) => void): void {
-      if (!generation.apply(run)) throw new SupersededObservationError();
+      let applied: boolean;
+      try {
+        applied = generation.apply(run);
+      } catch (error) {
+        stateWriteFailed = true;
+        throw error;
+      }
+      if (!applied) throw new SupersededObservationError();
     }
 
     function observe(
@@ -165,7 +174,7 @@ export function createReconciler(
       if (activeAtEnd && !checks) throw checkError;
       if (complete) github.completeReconciliation(target, pullRequest);
     } catch (error) {
-      if (error instanceof SupersededObservationError) throw error;
+      if (stateWriteFailed || error instanceof SupersededObservationError) throw error;
       checkGitHubDrain(signal);
       clearCurrentChecks();
       throw error;

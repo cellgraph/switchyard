@@ -115,6 +115,7 @@ async function fixture() {
   let processState: "running" | "exited" | "unavailable" = "running";
   let interruptBeforeClaim = false;
   let beforeLaunch: (() => void) | undefined;
+  let beforeChecks: (() => void) | undefined;
   let clock = Date.now() + 1000;
   const timestamp = () => new Date(clock).toISOString();
   const github = {
@@ -132,6 +133,7 @@ async function fixture() {
       return structuredClone(pulls.get(pullRequest)!);
     },
     async readChecks(_: unknown, sha: string) {
+      beforeChecks?.();
       return [
         {
           name: "quality",
@@ -329,7 +331,7 @@ async function fixture() {
       reconcile,
       repositories: [target],
       reportError: (message) => errors.push(message),
-      coordinate: async (pull) => pr(pull, config, undefined, await plans.pullGate(pull)),
+      coordinate: (pull) => pr(pull, config, undefined, () => plans.pullGate(pull)),
       coordinatePlans: () => plans.coordinate(target, config),
     });
   }
@@ -373,6 +375,9 @@ async function fixture() {
     disconnect() {
       interruptBeforeClaim = true;
     },
+    onCheckRead(run: () => void) {
+      beforeChecks = run;
+    },
     fence(run: () => void) {
       beforeLaunch = run;
     },
@@ -383,6 +388,7 @@ async function fixture() {
       store.close();
       store = new WorkflowStore(dbPath);
       interruptBeforeClaim = false;
+      beforeChecks = undefined;
       controller = build();
     },
   };
@@ -561,7 +567,7 @@ it("runs two increments in order through the real Phase D coordinator and waits 
 });
 
 it.each(["pending", "delivered", "baseline", "invalidated"] as const)(
-  "reconfirms a held plan handoff with %s delivery history after resume",
+  "keeps or ends a %s notification episode when a hold starts during corroboration",
   async (delivery) => {
     const f = await fixture();
     await f.sweep();
@@ -580,9 +586,15 @@ it.each(["pending", "delivered", "baseline", "invalidated"] as const)(
       raw.prepare("DELETE FROM notification_outbox WHERE id=?").run(event!.id);
     }
 
-    f.operate({ kind: "stop", reason: "Hold for a deployment checkpoint." });
-    expect(f.store.notifications().pending()).toEqual([]);
-    expect(f.store.notifications().acknowledge(event!.id)).toBe(false);
+    let checkReads = 0;
+    f.onCheckRead(() => {
+      if (++checkReads !== 2) return;
+      f.operate({ kind: "stop", reason: "Hold during corroboration." });
+      expect(f.store.notifications().pending()).toEqual([]);
+      expect(f.store.notifications().acknowledge(event!.id)).toBe(false);
+    });
+    expect(await f.sweep()).toBe(true);
+    expect(checkReads).toBe(2);
     f.restart();
     await f.sweep();
     expect(f.store.getWorkflow(workflowId)?.state).toBe("awaiting_review");
@@ -618,6 +630,31 @@ it.each(["pending", "delivered", "baseline", "invalidated"] as const)(
     expect(f.calls).toHaveLength(2);
   },
 );
+
+it("discards a superseded gate result without retiring the current notification", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  await f.sweep();
+  await f.sweep();
+  const pending = f.store.notifications().pending();
+  expect(pending).toHaveLength(1);
+  let checkReads = 0;
+  f.onCheckRead(() => checkReads++);
+  const read = f.github.readPlanPullRequest;
+  const spy = vi.spyOn(f.github, "readPlanPullRequest").mockImplementation(async (...args) => {
+    const snapshot = await read(...args);
+    if (checkReads !== 2) return snapshot;
+    f.store.beginGitHubObservation(target.repository, 5);
+    return { ...snapshot, baseRef: "superseded-base" };
+  });
+
+  await f.reconcilePull(5);
+  expect(spy).toHaveBeenCalledTimes(2);
+  expect(f.store.findWorkflow(target.repository, 5)?.state).toBe("ready");
+  expect(f.store.notifications().pending()).toEqual(pending);
+});
 
 it("recovers an unclaimed reservation on restart and fences a stop issued before launch", async () => {
   const f = await fixture();

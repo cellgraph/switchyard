@@ -281,17 +281,21 @@ export class WorkflowStore {
     `,
       )
       .get(repository, pullRequest) as { generation: number };
-    return {
-      apply: (run: (observation: GitHubObservationWriter) => void): boolean =>
-        this.#transaction(() => {
-          const latest = this.#db
-            .prepare(
-              `
+    const isCurrent = () => {
+      const latest = this.#db
+        .prepare(
+          `
           SELECT generation FROM github_observation_generations WHERE repository=? AND pull_request=?
         `,
-            )
-            .get(repository, pullRequest);
-          if (latest?.generation !== generation) return false;
+        )
+        .get(repository, pullRequest);
+      return latest?.generation === generation;
+    };
+    return {
+      isCurrent,
+      apply: (run: (observation: GitHubObservationWriter) => void): boolean =>
+        this.#transaction(() => {
+          if (!isCurrent()) return false;
           run({
             transition: (id, command) => this.#transition(id, command),
           });

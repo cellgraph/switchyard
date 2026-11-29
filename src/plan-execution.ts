@@ -589,12 +589,10 @@ export function createPlanCoordinator({
       status: () => gateStatus(initial),
       confirm: async (headSha: string) => {
         const snapshot = await github.readPlanPullRequest(target, signal);
-        return (
-          snapshot.headSha === headSha &&
-          snapshot.state === "open" &&
-          !snapshot.draft &&
-          gateStatus(snapshot) === "allowed"
-        );
+        return () =>
+          snapshot.headSha === headSha && snapshot.state === "open" && !snapshot.draft
+            ? gateStatus(snapshot)
+            : ("invalid" as const);
       },
       ...(bound && increment
         ? {

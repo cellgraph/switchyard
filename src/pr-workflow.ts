@@ -23,6 +23,7 @@ import {
   verifyDisposition,
   type PublicationReader,
 } from "./pr-evidence.ts";
+import type { PrGateStatus } from "./pr-store.ts";
 import { PullRequestHeadChangedError, statusOf, type createReconciler } from "./reconcile.ts";
 import type { createRexExecution } from "./rex-execution.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -88,18 +89,25 @@ export function createPrCoordinator({
     target: PullRequestTarget,
     configuration?: PrWorkflowConfig,
     signal?: AbortSignal,
-    gate?: {
-      status: () => "allowed" | "held" | "invalid";
-      confirm: (headSha: string) => Promise<boolean>;
-      implementationExecutionId?: string;
-      implementationProducerId?: number;
-      context?: string;
-    },
+    readGate?: () => Promise<
+      | {
+          status: () => PrGateStatus;
+          confirm: (headSha: string) => Promise<() => PrGateStatus>;
+          implementationExecutionId?: string;
+          implementationProducerId?: number;
+          context?: string;
+        }
+      | undefined
+    >,
   ) => {
     const workflow = store.findWorkflow(target.repository, target.pullRequest);
     if (!workflow) return false;
     checkGitHubDrain(signal);
-    const guard = { workflow, version: pr.version(workflow.id) };
+    const observation = store.beginGitHubObservation(target.repository, target.pullRequest);
+    const guard = { workflow, version: pr.version(workflow.id), isCurrent: observation.isCurrent };
+    const gate = await readGate?.();
+    checkGitHubDrain(signal);
+    if (!observation.isCurrent()) return false;
     const assignments = pr.list(workflow.id);
     const pending = assignments.findLast((item) => !item.proof && !item.superseded);
     const gateStatus = gate?.status();
@@ -110,7 +118,16 @@ export function createPrCoordinator({
       (gateStatus && gateStatus !== "allowed")
     ) {
       if (isActive(workflow) && workflow.githubStatus === "eligible")
-        pr.setReady(guard, false, configuration && gateStatus === "held" ? true : undefined);
+        pr.setReady(
+          guard,
+          false,
+          configuration && gate
+            ? () => {
+                const status = gate.status();
+                return status === "allowed" ? undefined : status;
+              }
+            : undefined,
+        );
       if (pending && pr.needsExecutionRecovery(workflow.id)) {
         const observed = await inspectExisting(pending.executionId);
         if ("observation" in observed) {
@@ -135,7 +152,6 @@ export function createPrCoordinator({
     async function confirmHead() {
       checkGitHubDrain(signal);
       if (!pr.unchanged(guard) || (gate && gate.status() !== "allowed")) return false;
-      const observation = store.beginGitHubObservation(target.repository, target.pullRequest);
       const latest = await github.readPullRequest(target, signal);
       checkGitHubDrain(signal);
       const status = statusOf(latest, target.repository);
@@ -152,16 +168,30 @@ export function createPrCoordinator({
       });
       if (!applied || !current) return false;
       if (invalidates) throw new PullRequestHeadChangedError();
-      return !gate || (await gate.confirm(latest.headSha));
+      const statusForHead = await gate?.confirm(latest.headSha);
+      return pr.unchanged(guard) && (!statusForHead || statusForHead() === "allowed");
     }
 
     async function refreshChecks() {
       checkGitHubDrain(signal);
-      if (!pr.unchanged(guard) || (gate && gate.status() !== "allowed")) return false;
-      await reconcile(target, signal, false);
-      if (gate && !(await gate.confirm(guard.workflow.headSha))) return false;
-      checkGitHubDrain(signal);
-      return pr.unchanged(guard);
+      if (!pr.unchanged(guard)) return;
+      await reconcile(target, signal, false, observation);
+      try {
+        const statusForHead = await gate?.confirm(guard.workflow.headSha);
+        checkGitHubDrain(signal);
+        return statusForHead ?? (() => "allowed" as const);
+      } catch (error) {
+        checkGitHubDrain(signal);
+        pr.setReady(guard, false, gate?.status);
+        throw error;
+      }
+    }
+
+    async function finishReadiness() {
+      const statusForHead = await refreshChecks();
+      if (!statusForHead || !pr.unchanged(guard)) return false;
+      const confirmed = pr.setReady(guard, true, statusForHead);
+      return !confirmed && statusForHead() === "allowed";
     }
 
     async function dispatch(assignment: PrAssignment, priorReview?: PriorReview) {
@@ -242,7 +272,10 @@ export function createPrCoordinator({
         prompt: gate?.context ? `${turn.prompt}\n${gate.context}` : turn.prompt,
         ...(signal ? { signal } : {}),
         confirmLaunch: requiredFailures.length
-          ? async () => (await refreshChecks()) && ciStillApplies()
+          ? async () => {
+              const statusForHead = await refreshChecks();
+              return statusForHead?.() === "allowed" && pr.unchanged(guard) && ciStillApplies();
+            }
           : confirmHead,
         mayLaunch: () =>
           !signal?.aborted &&
@@ -688,11 +721,7 @@ export function createPrCoordinator({
       if (!next) {
         if (pending && (!execution || execution.status === "not_started"))
           pr.supersede(guard, pending);
-        if (requiredChecksPass(workflow) && !accepted.length && (await refreshChecks())) {
-          const passes = requiredChecksPass(store.getWorkflow(workflow.id)!);
-          pr.setReady(guard, passes);
-          return !passes;
-        }
+        if (requiredChecksPass(workflow) && !accepted.length) return finishReadiness();
         wait();
         return false;
       }
@@ -737,7 +766,7 @@ export function createPrCoordinator({
         : pr.reserve(guard, next, agent.agentName, producerId);
       return assignment ? await dispatch(assignment, priorReview) : false;
     } catch (error) {
-      wait();
+      pr.setReady(guard, false, gate?.status);
       throw error;
     }
   };
