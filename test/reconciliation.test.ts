@@ -357,6 +357,7 @@ describe("shared reconciliation", () => {
     "draft",
     "canceled",
     "canceled after failed CI",
+    "canceled after missing CI",
     "canceled after stale failed CI",
     "canceled after operator grant",
     "canceled after newer observation",
@@ -372,13 +373,17 @@ describe("shared reconciliation", () => {
       const deadline = new AbortController();
       const canceled = result.startsWith("canceled");
       const failed = result === "failed" || (canceled && result !== "canceled");
-      vi.mocked(reader.readChecks).mockImplementationOnce(async () => [
-        {
-          name: "CI",
-          sha: result === "canceled after stale failed CI" ? headB : headA,
-          outcome: failed ? "failed" : "passed",
-        },
-      ]);
+      vi.mocked(reader.readChecks).mockImplementationOnce(async () =>
+        result === "canceled after missing CI"
+          ? []
+          : [
+              {
+                name: "CI",
+                sha: result === "canceled after stale failed CI" ? headB : headA,
+                outcome: failed ? "failed" : "passed",
+              },
+            ],
+      );
       vi.mocked(reader.readPullRequest)
         .mockResolvedValueOnce(openPull(first.repository))
         .mockImplementationOnce(() => {
@@ -425,7 +430,9 @@ describe("shared reconciliation", () => {
       expect(reader.readPullRequest).toHaveBeenCalledTimes(
         result === "canceled after newer observation" ? 4 : 2,
       );
-      const revokedByCi = result === "failed" || result === "canceled after failed CI";
+      const missingCi =
+        result === "canceled after missing CI" || result === "canceled after stale failed CI";
+      const revokedByCi = missingCi || result === "failed" || result === "canceled after failed CI";
       expect(get()).toMatchObject({
         state:
           result === "merged" || result === "draft"
@@ -436,12 +443,30 @@ describe("shared reconciliation", () => {
         headSha: result === "changed" ? headB : headA,
       });
       if (revokedByCi)
-        expect(get()?.checks).toEqual([{ name: "CI", sha: headA, outcome: "failed" }]);
+        expect(get()?.checks).toEqual(
+          missingCi ? [] : [{ name: "CI", sha: headA, outcome: "failed" }],
+        );
       if (result === "merged")
         expect(store.transitions(current.id).at(-2)).toMatchObject({ to: "ready", headSha: headA });
       expect(workerStatus(store)).toMatchObject({ state: "stopped", lastPassSucceeded: false });
     },
   );
+
+  it("preserves the ready snapshot when the CI refresh itself is canceled", async () => {
+    const reconcile = createReconciler(store, reader, () => ["CI"]);
+    await reconcile(first);
+    const ready = store.transition(get()!.id, { type: "readiness", ready: true });
+    const deadline = new AbortController();
+    vi.mocked(reader.readPullRequest).mockClear();
+    vi.mocked(reader.readChecks).mockImplementationOnce(async () => {
+      deadline.abort();
+      throw new GitHubDrainError();
+    });
+
+    await expect(reconcile(first, deadline.signal)).rejects.toBeInstanceOf(GitHubDrainError);
+    expect(reader.readPullRequest).toHaveBeenCalledTimes(1);
+    expect(get()).toEqual(ready);
+  });
 
   it.each(["SIGINT", "SIGTERM"] as const)(
     "drains an in-flight discovery request when the CLI receives %s",

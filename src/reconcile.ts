@@ -4,6 +4,7 @@ import type { GitHubObservationWriter, WorkflowStore } from "./store.ts";
 import {
   isActive,
   isOperatorHeld,
+  requiredChecksPass,
   type CheckEvidence,
   type GitHubPullRequestStatus,
   type Workflow,
@@ -179,11 +180,13 @@ export function createReconciler(
         ) {
           const configuredNames = requiredChecks(target);
           const exactChecks = checks.filter(({ sha }) => sha === start.headSha);
-          // A canceled read cannot establish readiness, but it cannot erase contrary CI already observed.
+          // A complete CI refresh can disprove an existing handoff even if head revalidation is canceled.
           if (
-            exactChecks.some(
-              ({ name, outcome }) => configuredNames?.includes(name) && outcome !== "passed",
-            )
+            !requiredChecksPass({
+              ...readyGuard.workflow,
+              checks: exactChecks,
+              requiredChecks: configuredNames,
+            })
           ) {
             apply((observation) => {
               const current = findWorkflow();
