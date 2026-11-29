@@ -196,7 +196,7 @@ export function createPlanCoordinator({
     const executionId = assignment?.executionIds.at(-1);
     const reference = `https://github.com/${plan.repository}/blob/${plan.revision}/${plan.path}`;
     const update = (change: (next: PlanExecution) => void) => plans.update(plan!, change);
-    function pause(reason: string, action: string, references: string[] = []) {
+    function pause(reason: string, action: string, references: string[] = [], headSha?: string) {
       const attention = {
         reason,
         action,
@@ -205,6 +205,7 @@ export function createPlanCoordinator({
           ...(executionId ? [`execution:${executionId}`] : []),
           ...references,
         ],
+        ...(headSha ? { headSha } : {}),
       };
       plans.update(
         plan!,
@@ -258,6 +259,7 @@ export function createPlanCoordinator({
           "The associated PR no longer matches the assignment.",
           "Restore the recorded PR's branch, base and repository, then resume.",
           [url],
+          snapshot.headSha,
         );
         return;
       }
@@ -276,6 +278,7 @@ export function createPlanCoordinator({
             "GitHub reports a merge without a recorded Phase D handoff for the merged head.",
             "Inspect the PR and Phase D history before deciding how to continue the approved work.",
             [url],
+            snapshot.headSha,
           );
           return;
         }
@@ -284,6 +287,7 @@ export function createPlanCoordinator({
             "The merged PR still has an unresolved Phase D execution.",
             "Inspect the original PR workflow execution and resume after resolving it.",
             [url],
+            snapshot.headSha,
           );
           return;
         }
@@ -313,12 +317,14 @@ export function createPlanCoordinator({
           "The associated PR was closed without merging.",
           "Reopen the associated PR and resume, or stop the plan.",
           [url],
+          snapshot.headSha,
         );
       else if (!config)
         pause(
           "Phase D configuration is missing for the associated PR.",
           "Restore PR coordination in the controller configuration, then resume.",
           [url],
+          snapshot.headSha,
         );
       return;
     }
@@ -568,10 +574,9 @@ export function createPlanCoordinator({
     async function readGate() {
       const observation = store.beginGitHubObservation(target.repository, target.pullRequest);
       const snapshot = await github.readPlanPullRequest(target, signal, "gate");
-      checkGitHubDrain(signal);
       if (
         !observation.apply((writer) => {
-          // Preserve the handoff when the gate sees a merge before ordinary reconciliation.
+          // Record a merge already observed by the gate even if shutdown is draining the worker.
           // Plan progression separately corroborates the merge through GraphQL.
           const workflow = store.findWorkflow(target.repository, target.pullRequest);
           if (snapshot.merged && workflow)
@@ -585,6 +590,7 @@ export function createPlanCoordinator({
         throw new PullRequestHeadChangedError(
           "A newer GitHub reconciliation superseded the plan gate.",
         );
+      checkGitHubDrain(signal);
       return snapshot;
     }
     const initial = await readGate();

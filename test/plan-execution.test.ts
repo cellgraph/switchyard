@@ -10,6 +10,7 @@ import { loadApproval, parseIncrements } from "../src/approved-plan.ts";
 import type { PrWorkflowConfig } from "../src/config.ts";
 import { createController } from "../src/controller.ts";
 import { createGitHubReader, type PlanPullRequest } from "../src/github-api.ts";
+import { GitHubResponseError } from "../src/github-app.ts";
 import { runPlanCommand } from "../src/plan-command.ts";
 import { createPlanCoordinator, planBlockingExecutions } from "../src/plan-execution.ts";
 import type { PlanAssignment } from "../src/plan-store.ts";
@@ -311,7 +312,7 @@ async function fixture() {
     };
   };
 
-  function build() {
+  function build(signal?: AbortSignal) {
     const reconcile = createReconciler(store, github, () => ["quality"]);
     const plans = createPlanCoordinator({ store, github, execute, inspect, now: () => clock });
     const pr = createPrCoordinator({
@@ -329,8 +330,10 @@ async function fixture() {
       reconcile,
       repositories: [target],
       reportError: (message) => errors.push(message),
-      coordinate: async (pull) => pr(pull, config, undefined, await plans.pullGate(pull)),
-      coordinatePlans: () => plans.coordinate(target, config),
+      ...(signal ? { signal } : {}),
+      coordinate: async (pull, signal) =>
+        pr(pull, config, signal, await plans.pullGate(pull, signal)),
+      coordinatePlans: (_, signal) => plans.coordinate(target, config, signal),
     });
   }
 
@@ -379,11 +382,11 @@ async function fixture() {
     advance(ms: number) {
       clock += ms;
     },
-    restart() {
+    restart(signal?: AbortSignal) {
       store.close();
       store = new WorkflowStore(dbPath);
       interruptBeforeClaim = false;
-      controller = build();
+      controller = build(signal);
     },
   };
 }
@@ -1005,4 +1008,87 @@ it("records one PR event when plan inspection mirrors PR attention", async () =>
     throw new Error("Inspection should use the local database.");
   });
   expect(JSON.parse(String(out.mock.lastCall![0]))).toMatchObject([{ attention }]);
+});
+
+it("persists a confirming gate merge observed during drain and corroborates it after restart", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  await f.sweep();
+  await f.sweep();
+  const workflow = f.store.findWorkflow(target.repository, 5)!;
+  expect(workflow.state).toBe("ready");
+
+  const drain = new AbortController();
+  f.restart(drain.signal);
+  const read = f.github.readPlanPullRequest;
+  let reads = 0;
+  const spy = vi.spyOn(f.github, "readPlanPullRequest").mockImplementation(async (...args) => {
+    if (++reads !== 2) return read(...args);
+    f.merge(5);
+    const snapshot = await read(...args);
+    drain.abort();
+    return snapshot;
+  });
+  expect(await f.reconcilePull(5)).toBe(false);
+  expect(spy).toHaveBeenCalledTimes(2);
+  expect(f.store.transitions(workflow.id).at(-1)).toMatchObject({
+    from: "ready",
+    to: "stopped",
+    headSha: head,
+  });
+  expect(f.read().increments[0]!.merge).toBeNull();
+
+  f.restart();
+  await f.sweep();
+  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+});
+
+it("records the observed head for plan attention after an associated PR changes head", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  expect(f.read().increments[0]!.publication?.headSha).toBe(head);
+
+  const pull = f.pulls.get(5)!;
+  pull.headSha = secondHead;
+  pull.state = "closed";
+  await f.sweep();
+
+  expect(f.store.notifications().pending()).toMatchObject([
+    {
+      kind: "plan_attention",
+      payload: {
+        pullRequest: 5,
+        headSha: secondHead,
+        reason: "The associated PR was closed without merging.",
+      },
+    },
+  ]);
+});
+
+it("omits the head from plan attention when the associated PR cannot be read", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  expect(f.read().increments[0]!.publication?.headSha).toBe(head);
+  const read = f.github.readPlanPullRequest;
+  vi.spyOn(f.github, "readPlanPullRequest").mockImplementation(async (...args) => {
+    if (args[2] === "repository") throw new GitHubResponseError(404, "/pulls/5");
+    return read(...args);
+  });
+
+  await f.sweep();
+  const attention = f.store
+    .notifications()
+    .pending()
+    .find(({ kind }) => kind === "plan_attention");
+  expect(attention?.payload).toMatchObject({
+    pullRequest: 5,
+    reason: "GitHub no longer returns the associated PR.",
+  });
+  expect(attention?.payload).not.toHaveProperty("headSha");
 });

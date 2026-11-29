@@ -54,10 +54,12 @@ type OperatorAction =
       headSha: string;
     };
 
+type PlanAttention = Attention & { headSha?: string };
+
 type PlanEvent =
   | (OperatorAction & { increment?: number })
   | { kind: "approved" | "completed" }
-  | { kind: "attention"; attention: Attention }
+  | { kind: "attention"; attention: PlanAttention }
   | { kind: "assigned"; increment: number; assignmentId: string }
   | { kind: "associated"; increment: number; pullRequest: number }
   | { kind: "merged"; increment: number; pullRequest: number; headSha: string; mergeSha: string };
@@ -73,7 +75,7 @@ export type PlanExecution = Omit<Approval, "increments"> & {
   version: number;
   approvedAt: string;
   state: "running" | "attention" | "stopped" | "completed";
-  attention: Attention | null;
+  attention: PlanAttention | null;
   increments: PlanIncrement[];
   history: (PlanEvent & { at: string })[];
 };
@@ -131,7 +133,6 @@ export function createPlanStore(db: DatabaseSync, transaction: <T>(run: () => T)
       increment: increment.number,
       assignmentId: increment.assignments.at(-1)?.id,
       pullRequest: increment.publication?.pullRequest,
-      headSha: increment.publication?.headSha,
     };
     const notifications = createNotificationStore(db);
     if (
