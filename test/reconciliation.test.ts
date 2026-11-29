@@ -349,7 +349,18 @@ describe("shared reconciliation", () => {
     );
   });
 
-  it.each(["passed", "failed", "merged", "changed", "draft", "canceled"] as const)(
+  it.each([
+    "passed",
+    "failed",
+    "merged",
+    "changed",
+    "draft",
+    "canceled",
+    "canceled after failed CI",
+    "canceled after stale failed CI",
+    "canceled after operator grant",
+    "canceled after newer observation",
+  ] as const)(
     "drains the active PR through its final read (%s) and drops queued work",
     async (result) => {
       expect(await run(makeController())).toBe(true);
@@ -359,8 +370,14 @@ describe("shared reconciliation", () => {
       const entered = Promise.withResolvers<void>();
       const inFlight = Promise.withResolvers<PullRequestState>();
       const deadline = new AbortController();
+      const canceled = result.startsWith("canceled");
+      const failed = result === "failed" || (canceled && result !== "canceled");
       vi.mocked(reader.readChecks).mockImplementationOnce(async () => [
-        { name: "CI", sha: headA, outcome: result === "failed" ? "failed" : "passed" },
+        {
+          name: "CI",
+          sha: result === "canceled after stale failed CI" ? headB : headA,
+          outcome: failed ? "failed" : "passed",
+        },
       ]);
       vi.mocked(reader.readPullRequest)
         .mockResolvedValueOnce(openPull(first.repository))
@@ -383,7 +400,16 @@ describe("shared reconciliation", () => {
       controller.notify(second);
       controller.scheduleSweep();
       expect(workerStatus(store)).toMatchObject({ state: "running" });
-      if (result === "canceled") {
+      if (result === "canceled after operator grant")
+        store.prWorkflows().operate(current.id, {
+          kind: "grant",
+          reviews: 1,
+          revisions: 0,
+          reason: "New operator version.",
+        });
+      if (result === "canceled after newer observation")
+        await createReconciler(store, reader, () => ["CI"])(first);
+      if (canceled) {
         deadline.abort();
         inFlight.reject(new GitHubDrainError());
       } else {
@@ -396,16 +422,21 @@ describe("shared reconciliation", () => {
         );
       }
       await background;
-      expect(reader.readPullRequest).toHaveBeenCalledTimes(2);
+      expect(reader.readPullRequest).toHaveBeenCalledTimes(
+        result === "canceled after newer observation" ? 4 : 2,
+      );
+      const revokedByCi = result === "failed" || result === "canceled after failed CI";
       expect(get()).toMatchObject({
         state:
           result === "merged" || result === "draft"
             ? "stopped"
-            : result === "failed" || result === "changed"
+            : revokedByCi || result === "changed"
               ? "awaiting_review"
               : "ready",
         headSha: result === "changed" ? headB : headA,
       });
+      if (revokedByCi)
+        expect(get()?.checks).toEqual([{ name: "CI", sha: headA, outcome: "failed" }]);
       if (result === "merged")
         expect(store.transitions(current.id).at(-2)).toMatchObject({ to: "ready", headSha: headA });
       expect(workerStatus(store)).toMatchObject({ state: "stopped", lastPassSucceeded: false });

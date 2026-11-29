@@ -80,6 +80,10 @@ export function createReconciler(
     const { repository, pullRequest } = target;
     const findWorkflow = () => store.findWorkflow(repository, pullRequest);
     const generation = store.beginGitHubObservation(repository, pullRequest);
+    const pr = store.prWorkflows();
+    const workflow = findWorkflow();
+    const readyGuard =
+      workflow?.state === "ready" ? { workflow, version: pr.version(workflow.id) } : null;
     function apply(run: (observation: GitHubObservationWriter) => void): void {
       if (!generation.apply(run)) throw new SupersededObservationError();
     }
@@ -114,11 +118,12 @@ export function createReconciler(
       observation: GitHubObservationWriter,
       current: Workflow,
       evidence: CheckEvidence[],
+      configuredNames = requiredChecks(target),
     ) {
       observation.transition(current.id, {
         type: "checks_received",
         evidence,
-        configuredNames: requiredChecks(target),
+        configuredNames,
       });
     }
 
@@ -167,6 +172,26 @@ export function createReconciler(
         checkGitHubDrain(signal);
         latest = await github.readPullRequest(target, signal);
       } catch (error) {
+        if (
+          error instanceof GitHubDrainError &&
+          readyGuard?.workflow.headSha === start.headSha &&
+          checks
+        ) {
+          const configuredNames = requiredChecks(target);
+          const exactChecks = checks.filter(({ sha }) => sha === start.headSha);
+          // A canceled read cannot establish readiness, but it cannot erase contrary CI already observed.
+          if (
+            exactChecks.some(
+              ({ name, outcome }) => configuredNames?.includes(name) && outcome !== "passed",
+            )
+          ) {
+            apply((observation) => {
+              const current = findWorkflow();
+              if (current?.state === "ready" && pr.unchanged(readyGuard))
+                recordChecks(observation, current, exactChecks, configuredNames);
+            });
+          }
+        }
         throw githubRetryError([checkError, error]) ?? error;
       }
 

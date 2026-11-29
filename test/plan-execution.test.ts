@@ -585,6 +585,39 @@ it("recovers an unclaimed reservation on restart and fences a stop issued before
   expect(f.calls).toHaveLength(3);
 });
 
+it("discards the first plan gate observation after an operator changes the PR workflow", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const read = f.github.readPlanPullRequest;
+  vi.spyOn(f.github, "readPlanPullRequest").mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return read(...args);
+  });
+
+  const reconcile = f.reconcilePull(5);
+  await entered.promise;
+  const workflowId = `${target.repository}#5`;
+  try {
+    f.store.prWorkflows().operate(workflowId, { kind: "stop", reason: "Pause for inspection." });
+    f.pulls.get(5)!.draft = true;
+  } finally {
+    release.resolve();
+    await reconcile;
+  }
+  f.store.prWorkflows().operate(workflowId, { kind: "resume", reason: "Resume after inspection." });
+  expect(f.store.getWorkflow(workflowId)).toMatchObject({
+    state: "awaiting_review",
+    githubStatus: "eligible",
+    headSha: head,
+  });
+});
+
 it("stops associated PR dispatch and resumes into a Phase D revision using the original session", async () => {
   const f = await fixture();
   await f.sweep();
