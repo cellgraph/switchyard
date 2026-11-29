@@ -511,20 +511,20 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   expect(f.calls).toHaveLength(2);
   const evidence = f.mergeEvidence.get(5)!;
   f.mergeEvidence.set(5, { ...evidence, headRefOid: secondHead });
+  expect(await f.sweep()).toBe(true);
+  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
+  expect(f.read().increments[0]!.merge).toBeNull();
+  expect(f.calls).toHaveLength(2);
+  f.operate({ kind: "resume", reason: "Deployment checkpoint passed." });
   expect(await f.sweep()).toBe(false);
   expect(f.read().increments[0]!.merge).toBeNull();
   expect(f.read().increments[1]!.assignments).toEqual([]);
   expect(f.calls).toHaveLength(2);
   expect(f.errors.splice(0)).toEqual([
-    `${target.repository}#5: GitHub did not identify the PR merge.`,
+    `${target.repository}: GitHub did not identify the PR merge.`,
   ]);
   f.mergeEvidence.set(5, evidence);
   f.restart();
-  await f.sweep();
-  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
-  expect(f.read().increments[0]!.merge).toBeNull();
-  expect(f.calls).toHaveLength(2);
-  f.operate({ kind: "resume", reason: "Deployment checkpoint passed." });
   await f.sweep();
   expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha, mergedBy: 71 });
   expect(f.store.notifications().pending()).toEqual([]);
@@ -631,6 +631,82 @@ it.each(["pending", "delivered", "baseline", "invalidated"] as const)(
   },
 );
 
+it.each([1, 2])(
+  "keeps the ready handoff when gate read %s first sees a manual merge",
+  async (readNumber) => {
+    const f = await fixture();
+    await f.sweep();
+    f.publish(1, 5, head);
+    await f.sweep();
+    await f.sweep();
+    await f.sweep();
+    expect(f.store.notifications().pending()).toHaveLength(1);
+    const read = f.github.readPlanPullRequest;
+    let reads = 0;
+    vi.spyOn(f.github, "readPlanPullRequest").mockImplementation(async (...args) => {
+      if (++reads === readNumber) {
+        f.merge(5);
+        f.mergeEvidence.delete(5);
+      }
+      return read(...args);
+    });
+
+    await f.reconcilePull(5);
+    const workflow = f.store.findWorkflow(target.repository, 5)!;
+    expect(workflow).toMatchObject({ githubStatus: "merged", headSha: head });
+    expect(f.store.transitions(workflow.id).at(-1)).toMatchObject({
+      from: "ready",
+      to: "stopped",
+      headSha: head,
+    });
+    expect(f.store.notifications().pending()).toEqual([]);
+    expect(await f.sweep()).toBe(false);
+    expect(f.read().increments[0]!.merge).toBeNull();
+    f.merge(5);
+    await f.sweep();
+    expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+    expect(f.read().attention).toBeNull();
+  },
+);
+
+it.each(["draft", "different head"] as const)(
+  "ends a held notification episode when a gate read alone observes %s",
+  async (change) => {
+    const f = await fixture();
+    await f.sweep();
+    f.publish(1, 5, head);
+    await f.sweep();
+    await f.sweep();
+    await f.sweep();
+    const [event] = f.store.notifications().pending();
+    expect(event).toMatchObject({ kind: "pr_ready" });
+    f.operate({ kind: "stop", reason: "Pause acceptance." });
+    await f.reconcilePull(5);
+    const read = f.github.readPlanPullRequest;
+    const spy = vi
+      .spyOn(f.github, "readPlanPullRequest")
+      .mockImplementationOnce(async (...args) => {
+        const snapshot = await read(...args);
+        return change === "draft"
+          ? { ...snapshot, draft: true }
+          : { ...snapshot, headSha: secondHead };
+      });
+    await f.reconcilePull(5);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(f.store.findWorkflow(target.repository, 5)).toMatchObject(
+      change === "draft" ? { githubStatus: "draft" } : { headSha: secondHead },
+    );
+    expect(f.store.notifications().pending()).toEqual([]);
+    f.operate({ kind: "resume", reason: "Reevaluate acceptance." });
+    await f.reconcilePull(5);
+    const pending = f.store.notifications().pending();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({ kind: "pr_ready", payload: { headSha: head } });
+    expect(pending[0]!.id).not.toBe(event!.id);
+    expect(f.store.notifications().acknowledge(event!.id)).toBe(false);
+  },
+);
+
 it("discards a superseded gate result without retiring the current notification", async () => {
   const f = await fixture();
   await f.sweep();
@@ -647,7 +723,7 @@ it("discards a superseded gate result without retiring the current notification"
     const snapshot = await read(...args);
     if (checkReads !== 2) return snapshot;
     f.store.beginGitHubObservation(target.repository, 5);
-    return { ...snapshot, baseRef: "superseded-base" };
+    return { ...snapshot, draft: true };
   });
 
   await f.reconcilePull(5);

@@ -1,6 +1,6 @@
 import type { createAgentController } from "./agent-controller.ts";
 import type { PrWorkflowConfig } from "./config.ts";
-import type { GitHubReader, PullRequestTarget } from "./github-api.ts";
+import type { GitHubReader, PullRequestState, PullRequestTarget } from "./github-api.ts";
 import { checkGitHubDrain, GitHubResponseError } from "./github-app.ts";
 import {
   assignmentTurn,
@@ -28,6 +28,8 @@ import { PullRequestHeadChangedError, statusOf, type createReconciler } from "./
 import type { createRexExecution } from "./rex-execution.ts";
 import type { WorkflowStore } from "./store.ts";
 import { isActive, requiredChecksPass, type Workflow } from "./workflow.ts";
+
+type PrGateEvidence = { snapshot: PullRequestState; status: () => PrGateStatus };
 
 const retryDelayMs = 60_000;
 const publicationGraceMs = 120_000;
@@ -90,13 +92,12 @@ export function createPrCoordinator({
     configuration?: PrWorkflowConfig,
     signal?: AbortSignal,
     readGate?: () => Promise<
-      | {
-          status: () => PrGateStatus;
-          confirm: (headSha: string) => Promise<() => PrGateStatus>;
+      | (PrGateEvidence & {
+          confirm: () => Promise<PrGateEvidence>;
           implementationExecutionId?: string;
           implementationProducerId?: number;
           context?: string;
-        }
+        })
       | undefined
     >,
   ) => {
@@ -105,19 +106,44 @@ export function createPrCoordinator({
     checkGitHubDrain(signal);
     const observation = store.beginGitHubObservation(target.repository, target.pullRequest);
     const guard = { workflow, version: pr.version(workflow.id), isCurrent: observation.isCurrent };
+    let lifecycleWriteFailed = false;
+    function recordLifecycle(snapshot: PullRequestState): "current" | "changed" | "stale" {
+      const status = statusOf(snapshot, target.repository);
+      if (snapshot.headSha === guard.workflow.headSha && status === "eligible")
+        return pr.unchanged(guard) ? "current" : "stale";
+      let changed = false;
+      try {
+        observation.apply((writer) => {
+          if (!pr.unchanged(guard)) return;
+          writer.transition(guard.workflow.id, {
+            type: "github_pull_request",
+            status,
+            sha: snapshot.headSha,
+          });
+          changed = true;
+        });
+      } catch (error) {
+        lifecycleWriteFailed = true;
+        throw error;
+      }
+      return changed ? "changed" : "stale";
+    }
+
     const gate = await readGate?.();
     checkGitHubDrain(signal);
     if (!observation.isCurrent()) return false;
     const assignments = pr.list(workflow.id);
     const pending = assignments.findLast((item) => !item.proof && !item.superseded);
+    const lifecycle = gate ? recordLifecycle(gate.snapshot) : "current";
     const gateStatus = gate?.status();
     if (
+      lifecycle !== "current" ||
       !configuration ||
       !isActive(workflow) ||
       workflow.githubStatus !== "eligible" ||
       (gateStatus && gateStatus !== "allowed")
     ) {
-      if (isActive(workflow) && workflow.githubStatus === "eligible")
+      if (lifecycle === "current" && isActive(workflow) && workflow.githubStatus === "eligible")
         pr.setReady(
           guard,
           false,
@@ -154,37 +180,32 @@ export function createPrCoordinator({
       if (!pr.unchanged(guard) || (gate && gate.status() !== "allowed")) return false;
       const latest = await github.readPullRequest(target, signal);
       checkGitHubDrain(signal);
-      const status = statusOf(latest, target.repository);
-      const invalidates = latest.headSha !== guard.workflow.headSha || status !== "eligible";
-      let current = false;
-      const applied = observation.apply((writer) => {
-        current = pr.unchanged(guard);
-        if (current && invalidates)
-          writer.transition(guard.workflow.id, {
-            type: "github_pull_request",
-            status,
-            sha: latest.headSha,
-          });
-      });
-      if (!applied || !current) return false;
-      if (invalidates) throw new PullRequestHeadChangedError();
-      const statusForHead = await gate?.confirm(latest.headSha);
-      return pr.unchanged(guard) && (!statusForHead || statusForHead() === "allowed");
+      const lifecycle = recordLifecycle(latest);
+      if (lifecycle === "changed") throw new PullRequestHeadChangedError();
+      if (lifecycle === "stale") return false;
+      const statusForHead = await confirmGate();
+      return pr.unchanged(guard) && statusForHead?.() === "allowed";
+    }
+
+    async function confirmGate() {
+      if (!gate) return () => "allowed" as const;
+      let fresh: PrGateEvidence;
+      try {
+        fresh = await gate.confirm();
+      } catch (error) {
+        checkGitHubDrain(signal);
+        pr.setReady(guard, false, gate.status);
+        throw error;
+      }
+      checkGitHubDrain(signal);
+      if (recordLifecycle(fresh.snapshot) === "current") return fresh.status;
     }
 
     async function refreshChecks() {
       checkGitHubDrain(signal);
       if (!pr.unchanged(guard)) return;
       await reconcile(target, signal, false, observation);
-      try {
-        const statusForHead = await gate?.confirm(guard.workflow.headSha);
-        checkGitHubDrain(signal);
-        return statusForHead ?? (() => "allowed" as const);
-      } catch (error) {
-        checkGitHubDrain(signal);
-        pr.setReady(guard, false, gate?.status);
-        throw error;
-      }
+      return confirmGate();
     }
 
     async function finishReadiness() {
@@ -766,7 +787,7 @@ export function createPrCoordinator({
         : pr.reserve(guard, next, agent.agentName, producerId);
       return assignment ? await dispatch(assignment, priorReview) : false;
     } catch (error) {
-      pr.setReady(guard, false, gate?.status);
+      if (!lifecycleWriteFailed) pr.setReady(guard, false, gate?.status);
       throw error;
     }
   };

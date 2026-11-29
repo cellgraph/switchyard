@@ -564,7 +564,7 @@ export function createPlanCoordinator({
       )
     )
       return undefined;
-    const initial = await github.readPlanPullRequest(target, signal);
+    const initial = await github.readPlanPullRequest(target, signal, "gate");
     const increment = bound?.increments.find(
       (item) => item.publication?.pullRequest === target.pullRequest,
     );
@@ -585,15 +585,12 @@ export function createPlanCoordinator({
       }
       return "allowed";
     }
+    function evidence(snapshot: PlanPullRequest) {
+      return { snapshot, status: () => gateStatus(snapshot) };
+    }
     return {
-      status: () => gateStatus(initial),
-      confirm: async (headSha: string) => {
-        const snapshot = await github.readPlanPullRequest(target, signal);
-        return () =>
-          snapshot.headSha === headSha && snapshot.state === "open" && !snapshot.draft
-            ? gateStatus(snapshot)
-            : ("invalid" as const);
-      },
+      ...evidence(initial),
+      confirm: async () => evidence(await github.readPlanPullRequest(target, signal, "gate")),
       ...(bound && increment
         ? {
             implementationExecutionId: increment.assignments.at(-1)!.executionIds.at(-1)!,
