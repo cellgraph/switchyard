@@ -1010,40 +1010,48 @@ it("records one PR event when plan inspection mirrors PR attention", async () =>
   expect(JSON.parse(String(out.mock.lastCall![0]))).toMatchObject([{ attention }]);
 });
 
-it("persists a confirming gate merge observed during drain and corroborates it after restart", async () => {
-  const f = await fixture();
-  await f.sweep();
-  f.publish(1, 5, head);
-  await f.sweep();
-  await f.sweep();
-  await f.sweep();
-  const workflow = f.store.findWorkflow(target.repository, 5)!;
-  expect(workflow.state).toBe("ready");
+it.each(["confirming gate", "final check refresh read"] as const)(
+  "persists a merge first observed by the %s during drain and corroborates it after restart",
+  async (source) => {
+    const f = await fixture();
+    await f.sweep();
+    f.publish(1, 5, head);
+    await f.sweep();
+    await f.sweep();
+    await f.sweep();
+    const workflow = f.store.findWorkflow(target.repository, 5)!;
+    expect(workflow.state).toBe("ready");
 
-  const drain = new AbortController();
-  f.restart(drain.signal);
-  const read = f.github.readPlanPullRequest;
-  let reads = 0;
-  const spy = vi.spyOn(f.github, "readPlanPullRequest").mockImplementation(async (...args) => {
-    if (++reads !== 2) return read(...args);
-    f.merge(5);
-    const snapshot = await read(...args);
-    drain.abort();
-    return snapshot;
-  });
-  expect(await f.reconcilePull(5)).toBe(false);
-  expect(spy).toHaveBeenCalledTimes(2);
-  expect(f.store.transitions(workflow.id).at(-1)).toMatchObject({
-    from: "ready",
-    to: "stopped",
-    headSha: head,
-  });
-  expect(f.read().increments[0]!.merge).toBeNull();
+    const drain = new AbortController();
+    f.restart(drain.signal);
+    // The webhook pass reads the PR twice before coordination, then twice in refreshChecks.
+    const method = source === "confirming gate" ? "readPlanPullRequest" : "readPullRequest";
+    const read: typeof f.github.readPlanPullRequest = f.github[method];
+    const mergeRead = source === "confirming gate" ? 2 : 4;
+    let reads = 0;
+    const spy = vi
+      .spyOn(f.github, method)
+      .mockImplementation(async (...args: Parameters<typeof read>) => {
+        if (++reads !== mergeRead) return read(...args);
+        f.merge(5);
+        const snapshot = await read(...args);
+        drain.abort();
+        return snapshot;
+      });
+    expect(await f.reconcilePull(5)).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(mergeRead);
+    expect(f.store.transitions(workflow.id).at(-1)).toMatchObject({
+      from: "ready",
+      to: "stopped",
+      headSha: head,
+    });
+    expect(f.read().increments[0]!.merge).toBeNull();
 
-  f.restart();
-  await f.sweep();
-  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
-});
+    f.restart();
+    await f.sweep();
+    expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+  },
+);
 
 it("records the observed head for plan attention after an associated PR changes head", async () => {
   const f = await fixture();

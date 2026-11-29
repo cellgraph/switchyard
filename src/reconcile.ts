@@ -145,8 +145,9 @@ export function createReconciler(
         throw githubRetryError([checkError, error]) ?? error;
       }
 
-      checkGitHubDrain(signal);
       const latestStatus = statusOf(latest, repository);
+      // Persist an observed loss of eligibility before draining, preserving the merge handoff.
+      if (latestStatus === "eligible") checkGitHubDrain(signal);
       const headChanged = latest.headSha !== start.headSha;
       let activeAtEnd = false;
       apply((observation) => {
@@ -158,6 +159,7 @@ export function createReconciler(
         if (activeAtEnd && updated && !headChanged)
           recordChecks(observation, updated, checks ?? []);
       });
+      checkGitHubDrain(signal);
 
       const retry = githubRetryError([checkError]);
       if (retry) throw retry;
