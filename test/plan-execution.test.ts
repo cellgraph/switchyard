@@ -491,7 +491,6 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   expect(f.read().increments[1]!.assignments).toEqual([]);
   expect(f.calls).toHaveLength(2);
   expect(f.errors.splice(0)).toEqual([
-    `${target.repository}#5: GitHub did not identify the PR merge.`,
     `${target.repository}: GitHub did not identify the PR merge.`,
   ]);
   f.mergeEvidence.set(5, evidence);
@@ -888,4 +887,31 @@ it("adds plan tables to Phase D SQLite while preserving existing workflows", () 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("preserves the exact-head handoff when the confirmation gate first observes a merge", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  await f.sweep();
+  await f.sweep();
+  const workflow = f.store.findWorkflow(target.repository, 5)!;
+  expect(workflow.state).toBe("ready");
+  const read = f.github.readPlanPullRequest;
+  let reads = 0;
+  const spy = vi.spyOn(f.github, "readPlanPullRequest").mockImplementation(async (...args) => {
+    if (++reads === 2) f.merge(5);
+    return read(...args);
+  });
+
+  await f.reconcilePull(5);
+  expect(spy).toHaveBeenCalledTimes(2);
+  await f.sweep();
+  expect(f.store.transitions(workflow.id).at(-1)).toMatchObject({
+    from: "ready",
+    to: "stopped",
+    headSha: head,
+  });
+  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
 });

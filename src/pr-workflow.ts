@@ -730,7 +730,7 @@ export function createPrCoordinator({
         : pr.reserve(guard, next, agent.agentName, producerId);
       return assignment ? await dispatch(assignment, priorReview) : false;
     } catch (error) {
-      wait();
+      if (!(error instanceof PullRequestHeadChangedError)) wait();
       throw error;
     }
   };

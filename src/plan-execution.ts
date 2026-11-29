@@ -12,6 +12,7 @@ import {
   type PlanClaim,
   type PlanExecution,
 } from "./plan-store.ts";
+import { PullRequestHeadChangedError } from "./reconcile.ts";
 import type { createRexExecution } from "./rex-execution.ts";
 import type { WorkflowStore } from "./store.ts";
 
@@ -564,7 +565,29 @@ export function createPlanCoordinator({
       )
     )
       return undefined;
-    const initial = await github.readPlanPullRequest(target, signal);
+    async function readGate() {
+      const observation = store.beginGitHubObservation(target.repository, target.pullRequest);
+      const snapshot = await github.readPlanPullRequest(target, signal, "gate");
+      checkGitHubDrain(signal);
+      if (
+        !observation.apply((writer) => {
+          // Preserve the handoff when the gate sees a merge before ordinary reconciliation.
+          // Plan progression separately corroborates the merge through GraphQL.
+          const workflow = store.findWorkflow(target.repository, target.pullRequest);
+          if (snapshot.merged && workflow)
+            writer.transition(workflow.id, {
+              type: "github_pull_request",
+              status: "merged",
+              sha: snapshot.headSha,
+            });
+        })
+      )
+        throw new PullRequestHeadChangedError(
+          "A newer GitHub reconciliation superseded the plan gate.",
+        );
+      return snapshot;
+    }
+    const initial = await readGate();
     const increment = bound?.increments.find(
       (item) => item.publication?.pullRequest === target.pullRequest,
     );
@@ -587,7 +610,7 @@ export function createPlanCoordinator({
     return {
       allows: () => allows(initial),
       confirm: async (headSha: string) => {
-        const snapshot = await github.readPlanPullRequest(target, signal);
+        const snapshot = await readGate();
         return (
           snapshot.headSha === headSha &&
           snapshot.state === "open" &&

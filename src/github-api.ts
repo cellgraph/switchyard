@@ -184,8 +184,9 @@ export function createGitHubReader(
     async readPlanPullRequest(
       target: PullRequestTarget,
       signal?: AbortSignal,
-      retryScope?: "repository",
+      scope?: "repository" | "gate",
     ): Promise<PlanPullRequest> {
+      const retryScope = scope === "repository" ? scope : undefined;
       const data = await pullData(target, signal, retryScope);
       const snapshot = readPullRequestState(data, target);
       const pull = object(data)!;
@@ -204,7 +205,7 @@ export function createGitHubReader(
       )
         throw new Error("GitHub did not identify the PR branches or author.");
       let merge = null;
-      if (snapshot.merged) {
+      if (snapshot.merged && scope !== "gate") {
         if (!gitHubDate(mergedAt) || !positiveInteger(mergedBy))
           throw new Error("GitHub did not identify the PR merge.");
         // The versioned REST pull request omits merge_commit_sha.
