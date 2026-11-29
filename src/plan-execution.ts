@@ -568,31 +568,32 @@ export function createPlanCoordinator({
     const increment = bound?.increments.find(
       (item) => item.publication?.pullRequest === target.pullRequest,
     );
-    function allows(snapshot: PlanPullRequest) {
+    function gateStatus(snapshot: PlanPullRequest): "allowed" | "held" | "invalid" {
       const latestPlans = plans.list(target.repository);
       for (const plan of latestPlans) {
         for (const increment of plan.increments) {
           if (increment.publication?.pullRequest === target.pullRequest)
-            return (
-              !increment.merge &&
-              plan.state === "running" &&
-              matches(plan, increment.assignments.at(-1)!, snapshot, true)
-            );
+            return !increment.merge && matches(plan, increment.assignments.at(-1)!, snapshot, true)
+              ? plan.state === "running"
+                ? "allowed"
+                : "held"
+              : "invalid";
           // Association is specific to one PR. Every assignment branch stays reserved.
-          if (increment.assignments.some(({ branch }) => snapshot.headRef === branch)) return false;
+          if (increment.assignments.some(({ branch }) => snapshot.headRef === branch))
+            return "invalid";
         }
       }
-      return true;
+      return "allowed";
     }
     return {
-      allows: () => allows(initial),
+      status: () => gateStatus(initial),
       confirm: async (headSha: string) => {
         const snapshot = await github.readPlanPullRequest(target, signal);
         return (
           snapshot.headSha === headSha &&
           snapshot.state === "open" &&
           !snapshot.draft &&
-          allows(snapshot)
+          gateStatus(snapshot) === "allowed"
         );
       },
       ...(bound && increment

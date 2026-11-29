@@ -23,7 +23,7 @@ export type WorkflowCommand =
   | { type: "head_changed"; sha: string }
   | { type: "github_pull_request"; sha: string; status: GitHubPullRequestStatus }
   | { type: "checks_received"; evidence: CheckEvidence[]; configuredNames: string[] | null }
-  | { type: "readiness"; ready: boolean }
+  | { type: "readiness"; ready: boolean; planHeld?: true }
   | { type: "resume"; reason: string }
   | { type: "escalate"; reason: string }
   | { type: "stop"; reason: string };

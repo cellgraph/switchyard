@@ -9,6 +9,7 @@ import { createPlanStore, planSchema } from "./plan-store.ts";
 import { createPrStore, prSchema } from "./pr-store.ts";
 import { createReviewStore, reviewSchema } from "./review-store.ts";
 import {
+  requiredChecksPass,
   transitionWorkflow,
   type CheckEvidence,
   type Workflow,
@@ -64,6 +65,7 @@ const schema = `
     state TEXT NOT NULL, head_sha TEXT NOT NULL, required_checks TEXT,
     checks TEXT NOT NULL DEFAULT '[]', github_status TEXT,
     escalation_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    readiness_suspended INTEGER NOT NULL DEFAULT 0,
     UNIQUE(repository, pull_request)
   );
   CREATE TABLE transitions (
@@ -307,12 +309,36 @@ export class WorkflowStore {
     if (!current) throw new Error(`Workflow ${id} does not exist.`);
     const result = transitionWorkflow(current, command);
     const w = result.workflow;
+    const planHeld = command.type === "readiness" && !command.ready && command.planHeld;
+    const confirmed =
+      command.type === "readiness" && command.ready && w.githubStatus === "eligible";
+    const invalidated =
+      w.headSha !== current.headSha ||
+      w.githubStatus !== "eligible" ||
+      (command.type === "checks_received" && !requiredChecksPass(w)) ||
+      (command.type === "readiness" && !command.ready && !planHeld) ||
+      command.type === "stop" ||
+      command.type === "escalate";
+    const notifications = createNotificationStore(this.#db);
+    // Remember the episode even when the handoff predates the outbox or its event was delivered.
+    const suspended =
+      (confirmed || invalidated) &&
+      Boolean(
+        this.#db
+          .prepare(
+            "UPDATE workflows SET readiness_suspended=0 WHERE id=? AND readiness_suspended=1",
+          )
+          .run(id).changes,
+      );
+    if (invalidated && (suspended || current.state === "ready"))
+      notifications.retire("pr_ready", id);
+    if (confirmed && (suspended || current.state === "ready"))
+      notifications.restorePlanReadiness(w);
     if (JSON.stringify(w) === JSON.stringify(current)) {
-      // A plan hold can suppress delivery while preserving the recorded handoff for merge reconciliation.
-      if (command.type === "readiness" && command.ready && w.githubStatus === "eligible")
-        createNotificationStore(this.#db).restorePlanReadiness(w);
       return w;
     }
+    if (planHeld && current.state === "ready")
+      this.#db.prepare("UPDATE workflows SET readiness_suspended=1 WHERE id=?").run(id);
     const now = new Date().toISOString();
     this.#db
       .prepare(
@@ -333,17 +359,9 @@ export class WorkflowStore {
         "INSERT INTO transitions (workflow_id, from_state, to_state, reason, head_sha, created_at) VALUES (?, ?, ?, ?, ?, ?)",
       )
       .run(id, result.from, result.to, result.reason, result.headSha, now);
-    const notifications = createNotificationStore(this.#db);
-    if (current.state === "ready" && (w.state !== "ready" || current.headSha !== w.headSha))
-      notifications.retire("pr_ready", id);
     if (current.state === "escalated" && w.state !== "escalated")
       notifications.retire("pr_attention", id);
-    if (
-      command.type === "readiness" &&
-      current.state !== "ready" &&
-      w.state === "ready" &&
-      w.githubStatus === "eligible"
-    ) {
+    if (confirmed && current.state !== "ready" && !suspended) {
       const { context, accepts } = notifications.forPullRequest(w);
       if (accepts)
         notifications.enqueue("pr_ready", id, Number(transition.lastInsertRowid), {
@@ -411,6 +429,7 @@ export class WorkflowStore {
         if (version < 24)
           this.#db.exec("ALTER TABLE agent_sessions ADD COLUMN reasoning_effort TEXT");
         this.#db.exec(`
+          ALTER TABLE workflows ADD COLUMN readiness_suspended INTEGER NOT NULL DEFAULT 0;
           ${notificationSchema}
           PRAGMA user_version = ${schemaVersion};
         `);

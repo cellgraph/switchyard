@@ -272,12 +272,19 @@ export function createPrStore(
         });
       });
     },
-    setReady(guard: Guard, ready: boolean) {
+    setReady(guard: Guard, ready: boolean, planHeld?: true) {
       transaction(() => {
         if (!unchanged(guard)) return;
         const current = findWorkflow(guard.workflow.id)!;
-        if (ready && !createNotificationStore(db).forPullRequest(current).accepts) return;
-        transition(current.id, { type: "readiness", ready: ready && requiredChecksPass(current) });
+        if (ready || planHeld) {
+          const { accepts } = createNotificationStore(db).forPullRequest(current);
+          if ((ready && !accepts) || (planHeld && accepts)) return;
+        }
+        transition(current.id, {
+          type: "readiness",
+          ready: ready && requiredChecksPass(current),
+          ...(planHeld && !ready ? { planHeld } : {}),
+        });
       });
     },
     list(workflowId: string): PrAssignment[] {

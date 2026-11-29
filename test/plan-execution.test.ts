@@ -560,7 +560,7 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   expect(f.errors).toEqual([]);
 });
 
-it.each(["pending", "delivered", "baseline"] as const)(
+it.each(["pending", "delivered", "baseline", "invalidated"] as const)(
   "reconfirms a held plan handoff with %s delivery history after resume",
   async (delivery) => {
     const f = await fixture();
@@ -584,12 +584,37 @@ it.each(["pending", "delivered", "baseline"] as const)(
     expect(f.store.notifications().pending()).toEqual([]);
     expect(f.store.notifications().acknowledge(event!.id)).toBe(false);
     f.restart();
+    await f.sweep();
+    expect(f.store.getWorkflow(workflowId)?.state).toBe("awaiting_review");
+    expect(f.store.notifications().pending()).toEqual([]);
+    if (delivery === "invalidated") {
+      f.failedChecks.add(head);
+      await f.sweep();
+      f.failedChecks.delete(head);
+      await f.sweep();
+    }
+    f.restart();
     f.operate({ kind: "resume", reason: "The merge was postponed." });
     expect(f.store.notifications().pending()).toEqual([]);
     await f.sweep();
     await f.sweep();
-    expect(f.store.notifications().pending()).toEqual(delivery === "pending" ? [event] : []);
-    expect(f.store.transitions(workflowId)).toEqual(history);
+    const pending = f.store.notifications().pending();
+    if (delivery === "invalidated") {
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ kind: "pr_ready", payload: { headSha: head } });
+      expect(pending[0]!.id).not.toBe(event!.id);
+      expect(f.store.notifications().acknowledge(event!.id)).toBe(false);
+    } else {
+      expect(pending).toEqual(delivery === "pending" ? [event] : []);
+    }
+    expect(f.store.transitions(workflowId).slice(0, history.length)).toEqual(history);
+    expect(
+      f.store
+        .transitions(workflowId)
+        .slice(history.length)
+        .filter(({ from, to }) => from !== to)
+        .map(({ to }) => to),
+    ).toEqual(["awaiting_review", "ready"]);
     expect(f.calls).toHaveLength(2);
   },
 );
@@ -959,7 +984,7 @@ it("adds plan tables to Phase D SQLite while preserving existing workflows", () 
     original.close();
     const raw = new DatabaseSync(dbPath);
     raw.exec(
-      "DROP TABLE plan_pull_requests; DROP TABLE plan_executions; DROP TABLE notification_outbox; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
+      "DROP TABLE plan_pull_requests; DROP TABLE plan_executions; DROP TABLE notification_outbox; ALTER TABLE workflows DROP COLUMN readiness_suspended; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
     );
     raw.close();
     const upgraded = new WorkflowStore(dbPath);

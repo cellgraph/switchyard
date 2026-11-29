@@ -89,7 +89,7 @@ export function createPrCoordinator({
     configuration?: PrWorkflowConfig,
     signal?: AbortSignal,
     gate?: {
-      allows: () => boolean;
+      status: () => "allowed" | "held" | "invalid";
       confirm: (headSha: string) => Promise<boolean>;
       implementationExecutionId?: string;
       implementationProducerId?: number;
@@ -102,13 +102,15 @@ export function createPrCoordinator({
     const guard = { workflow, version: pr.version(workflow.id) };
     const assignments = pr.list(workflow.id);
     const pending = assignments.findLast((item) => !item.proof && !item.superseded);
+    const gateStatus = gate?.status();
     if (
       !configuration ||
       !isActive(workflow) ||
       workflow.githubStatus !== "eligible" ||
-      gate?.allows() === false
+      (gateStatus && gateStatus !== "allowed")
     ) {
-      if (workflow.state === "ready") pr.setReady(guard, false);
+      if (isActive(workflow) && workflow.githubStatus === "eligible")
+        pr.setReady(guard, false, configuration && gateStatus === "held" ? true : undefined);
       if (pending && pr.needsExecutionRecovery(workflow.id)) {
         const observed = await inspectExisting(pending.executionId);
         if ("observation" in observed) {
@@ -132,7 +134,7 @@ export function createPrCoordinator({
 
     async function confirmHead() {
       checkGitHubDrain(signal);
-      if (!pr.unchanged(guard) || gate?.allows() === false) return false;
+      if (!pr.unchanged(guard) || (gate && gate.status() !== "allowed")) return false;
       const observation = store.beginGitHubObservation(target.repository, target.pullRequest);
       const latest = await github.readPullRequest(target, signal);
       checkGitHubDrain(signal);
@@ -155,7 +157,7 @@ export function createPrCoordinator({
 
     async function refreshChecks() {
       checkGitHubDrain(signal);
-      if (!pr.unchanged(guard) || gate?.allows() === false) return false;
+      if (!pr.unchanged(guard) || (gate && gate.status() !== "allowed")) return false;
       await reconcile(target, signal, false);
       if (gate && !(await gate.confirm(guard.workflow.headSha))) return false;
       checkGitHubDrain(signal);
@@ -244,7 +246,7 @@ export function createPrCoordinator({
           : confirmHead,
         mayLaunch: () =>
           !signal?.aborted &&
-          gate?.allows() !== false &&
+          (!gate || gate.status() === "allowed") &&
           pr.unchanged(guard) &&
           (!requiredFailures.length || ciStillApplies()),
         waitForResult: false,

@@ -148,7 +148,9 @@ it("starts an empty outbox on schema 24 and preserves existing readiness, holds 
   store.close();
   {
     using raw = new DatabaseSync(path);
-    raw.exec("DROP TABLE notification_outbox; PRAGMA user_version=24;");
+    raw.exec(
+      "DROP TABLE notification_outbox; ALTER TABLE workflows DROP COLUMN readiness_suspended; PRAGMA user_version=24;",
+    );
   }
   store = new WorkflowStore(path);
   expect(store.listWorkflows()).toEqual(snapshot);
