@@ -133,18 +133,23 @@ export function createPrCoordinator({
     async function confirmHead() {
       checkGitHubDrain(signal);
       if (!pr.unchanged(guard) || gate?.allows() === false) return false;
+      const observation = store.beginGitHubObservation(target.repository, target.pullRequest);
       const latest = await github.readPullRequest(target, signal);
       checkGitHubDrain(signal);
-      if (!pr.unchanged(guard)) return false;
       const status = statusOf(latest, target.repository);
-      if (latest.headSha !== guard.workflow.headSha || status !== "eligible") {
-        store.transition(guard.workflow.id, {
-          type: "github_pull_request",
-          status,
-          sha: latest.headSha,
-        });
-        throw new PullRequestHeadChangedError();
-      }
+      const invalidates = latest.headSha !== guard.workflow.headSha || status !== "eligible";
+      let current = false;
+      const applied = observation.apply((writer) => {
+        current = pr.unchanged(guard);
+        if (current && invalidates)
+          writer.transition(guard.workflow.id, {
+            type: "github_pull_request",
+            status,
+            sha: latest.headSha,
+          });
+      });
+      if (!applied || !current) return false;
+      if (invalidates) throw new PullRequestHeadChangedError();
       return !gate || (await gate.confirm(latest.headSha));
     }
 

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { createNotificationStore } from "./notification-store.ts";
 import {
   parseClaim,
   type AssignmentClaim,
@@ -252,14 +253,30 @@ export function createPrStore(
     pause(guard: Guard, entry: Attention) {
       transaction(() => {
         if (!unchanged(guard)) return;
-        transition(guard.workflow.id, { type: "escalate", reason: entry.reason });
-        writeAttention(guard.workflow.id, entry);
+        const workflow = transition(guard.workflow.id, { type: "escalate", reason: entry.reason });
+        writeAttention(workflow.id, entry);
+        const { id: episode } = db
+          .prepare("SELECT id FROM transitions WHERE workflow_id=? ORDER BY id DESC LIMIT 1")
+          .get(workflow.id)!;
+        const executions = new Set(entry.references.filter((ref) => ref.startsWith("execution:")));
+        const assignment = executions.size
+          ? this.list(workflow.id).findLast(({ executionId }) =>
+              executions.has(`execution:${executionId}`),
+            )
+          : undefined;
+        const notifications = createNotificationStore(db);
+        notifications.enqueue("pr_attention", workflow.id, Number(episode), {
+          ...notifications.forPullRequest(workflow).context,
+          prAssignmentId: assignment?.id,
+          ...entry,
+        });
       });
     },
     setReady(guard: Guard, ready: boolean) {
       transaction(() => {
         if (!unchanged(guard)) return;
         const current = findWorkflow(guard.workflow.id)!;
+        if (ready && !createNotificationStore(db).forPullRequest(current).accepts) return;
         transition(current.id, { type: "readiness", ready: ready && requiredChecksPass(current) });
       });
     },

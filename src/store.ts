@@ -4,6 +4,7 @@ import { statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { agentSchema, createAgentStore } from "./agent-store.ts";
 import type { GitHubRateLimits, GitHubRateLimitState, GitHubRepository } from "./github-app.ts";
+import { createNotificationStore, notificationSchema } from "./notification-store.ts";
 import { createPlanStore, planSchema } from "./plan-store.ts";
 import { createPrStore, prSchema } from "./pr-store.ts";
 import { createReviewStore, reviewSchema } from "./review-store.ts";
@@ -44,7 +45,8 @@ export function localProcessAlive(pid: number | null): boolean {
 }
 
 const applicationId = 0x53575944; // SWYD
-const schemaVersion = 24;
+const schemaVersion = 25;
+const upgradeVersions = [22, 23, 24];
 const unsupportedDatabase =
   "Unsupported Switchyard database identity or schema version. Use a fresh SWITCHYARD_DB_PATH for this implementation.";
 
@@ -87,6 +89,7 @@ const schema = `
   ${reviewSchema}
   ${prSchema}
   ${planSchema}
+  ${notificationSchema}
   PRAGMA application_id = ${applicationId};
   PRAGMA user_version = ${schemaVersion};
 `;
@@ -253,6 +256,11 @@ export class WorkflowStore {
     );
   }
 
+  notifications() {
+    const { pending, acknowledge } = createNotificationStore(this.#db);
+    return { pending, acknowledge };
+  }
+
   plans() {
     return createPlanStore(this.#db, (run) => this.#transaction(run));
   }
@@ -315,11 +323,31 @@ export class WorkflowStore {
         now,
         id,
       );
-    this.#db
+    const transition = this.#db
       .prepare(
         "INSERT INTO transitions (workflow_id, from_state, to_state, reason, head_sha, created_at) VALUES (?, ?, ?, ?, ?, ?)",
       )
       .run(id, result.from, result.to, result.reason, result.headSha, now);
+    const notifications = createNotificationStore(this.#db);
+    if (current.state === "ready" && (w.state !== "ready" || current.headSha !== w.headSha))
+      notifications.retire("pr_ready", id);
+    if (current.state === "escalated" && w.state !== "escalated")
+      notifications.retire("pr_attention", id);
+    if (
+      command.type === "readiness" &&
+      current.state !== "ready" &&
+      w.state === "ready" &&
+      w.githubStatus === "eligible"
+    ) {
+      const { context, accepts } = notifications.forPullRequest(w);
+      if (accepts)
+        notifications.enqueue("pr_ready", id, Number(transition.lastInsertRowid), {
+          ...context,
+          reason: "The PR is ready for human acceptance.",
+          action: "Inspect the exact head and merge in GitHub when accepted.",
+          references: [`https://github.com/${context.repository}/pull/${context.pullRequest}`],
+        });
+    }
     if (command.type === "checks_received")
       for (const check of command.evidence)
         this.#db
@@ -366,17 +394,19 @@ export class WorkflowStore {
       url.searchParams.set("immutable", "1");
       using probe = new DatabaseSync(url.href, { readOnly: true });
       const { id, version } = databaseIdentity(probe);
-      if (id !== applicationId || (version !== 22 && version !== 23 && version !== schemaVersion))
+      if (id !== applicationId || (version !== schemaVersion && !upgradeVersions.includes(version)))
         throw new Error(unsupportedDatabase);
     }
 
     this.#transaction(() => {
       const { id, version } = databaseIdentity(this.#db);
       if (id === applicationId && version === schemaVersion) return;
-      if (id === applicationId && (version === 22 || version === 23)) {
+      if (id === applicationId && upgradeVersions.includes(version)) {
         if (version === 22) this.#db.exec(planSchema);
+        if (version < 24)
+          this.#db.exec("ALTER TABLE agent_sessions ADD COLUMN reasoning_effort TEXT");
         this.#db.exec(`
-          ALTER TABLE agent_sessions ADD COLUMN reasoning_effort TEXT;
+          ${notificationSchema}
           PRAGMA user_version = ${schemaVersion};
         `);
         return;

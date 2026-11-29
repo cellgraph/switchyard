@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { createNotificationStore } from "./notification-store.ts";
 import type { Attention } from "./pr-store.ts";
 
 export const planSchema = `
@@ -117,11 +118,52 @@ export function createPlanStore(db: DatabaseSync, transaction: <T>(run: () => T)
         .get(next.repository, next.id)
     )
       throw new Error("This repository already has an active plan execution.");
-    return db
+    const { changes } = db
       .prepare("UPDATE plan_executions SET state=?, version=?, record=? WHERE id=? AND version=?")
-      .run(next.state, next.version, JSON.stringify(next), next.id, previous.version).changes
-      ? next
-      : null;
+      .run(next.state, next.version, JSON.stringify(next), next.id, previous.version);
+    if (!changes) return null;
+
+    const notifications = createNotificationStore(db);
+    const attentionChanged = JSON.stringify(previous.attention) !== JSON.stringify(next.attention);
+    if (previous.state === "attention" && (next.state !== "attention" || attentionChanged))
+      notifications.retire("plan_attention", next.id);
+    if (next.state !== "running") notifications.retirePlanReadiness(next.id);
+
+    const unfinished = currentIncrement(next);
+    const increment = unfinished ?? next.increments.at(-1);
+    const context = {
+      planId: next.id,
+      repository: next.repository,
+      planRevision: next.revision,
+      increment: increment?.number,
+      assignmentId: increment?.assignments.at(-1)?.id,
+      pullRequest: increment?.publication?.pullRequest,
+    };
+    if (
+      next.state === "attention" &&
+      next.attention &&
+      (previous.state !== "attention" || attentionChanged)
+    )
+      notifications.enqueue("plan_attention", next.id, next.version, {
+        ...context,
+        ...next.attention,
+      });
+    if (
+      next.state === "completed" &&
+      previous.state !== "completed" &&
+      !unfinished &&
+      increment?.merge
+    ) {
+      notifications.enqueue("plan_completed", next.id, next.version, {
+        ...context,
+        headSha: increment.merge.headSha,
+        mergeSha: increment.merge.mergeSha,
+        reason: "The final increment was merged. The approved plan is complete.",
+        action: "No action required.",
+        references: [`https://github.com/${next.repository}/blob/${next.revision}/${next.path}`],
+      });
+    }
+    return next;
   }
 
   return {

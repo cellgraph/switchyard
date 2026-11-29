@@ -1267,6 +1267,11 @@ describe("autonomous PR coordination", () => {
     await f.tick();
     expect(f.roles).toEqual(["reviewer", "reviewer", "reviewer"]);
     expect(f.attention?.reason).toMatch(/No Reviewer round/);
+    const [exhausted] = f.store.notifications().pending();
+    expect(exhausted).toMatchObject({
+      kind: "pr_attention",
+      payload: { reason: f.attention?.reason },
+    });
     f.store
       .prWorkflows()
       .operate(id, { kind: "grant", reviews: 1, revisions: 0, reason: "One more review." });
@@ -1306,6 +1311,12 @@ describe("autonomous PR coordination", () => {
     f.store.prWorkflows().operate(id, { kind: "resume", reason: "Additional review authorized." });
     await f.tick();
     expect(f.attention?.reason).toMatch(/No Implementer revision/);
+    expect(f.store.notifications().pending()).toEqual([
+      expect.objectContaining({
+        kind: "pr_attention",
+        payload: expect.objectContaining({ reason: f.attention?.reason }),
+      }),
+    ]);
   });
 
   it("reuses a reservation on confirmed non-execution and recovers a completed result after restart", async () => {
@@ -1516,6 +1527,15 @@ describe("autonomous PR coordination", () => {
     await f.tick();
     await f.tick();
     f.restart();
+    const pending = f.store.notifications().pending();
+    expect(pending).toEqual([
+      expect.objectContaining({
+        kind: "pr_attention",
+        payload: expect.objectContaining({ prAssignmentId: f.store.prWorkflows().list(id)[0]!.id }),
+      }),
+    ]);
+    expect(f.store.notifications().acknowledge(pending[0]!.id)).toBe(true);
+    expect(f.store.notifications().pending()).toEqual([]);
     const output = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       expect(runPrCommand(["workflow", "attention"], f.path)).toBe(true);

@@ -481,9 +481,28 @@ it("runs two increments in order through the real Phase D coordinator and waits 
       attention: expect.objectContaining({ headSha: head }),
     }),
   ]);
+  const [ready] = f.store.notifications().pending();
+  expect(f.store.notifications().pending()).toEqual([
+    expect.objectContaining({
+      kind: "pr_ready",
+      payload: expect.objectContaining({
+        planId: f.read().id,
+        increment: 1,
+        assignmentId: first.id,
+        headSha: head,
+      }),
+    }),
+  ]);
+  f.restart();
   await f.sweep();
+  expect(f.store.notifications().pending()).toEqual([ready]);
   expect(f.calls).toHaveLength(2);
+  f.operate({ kind: "stop", reason: "Deployment checkpoint while the controller is offline." });
+  expect(f.store.notifications().pending()).toEqual([]);
+  expect(f.store.findWorkflow(target.repository, 5)?.state).toBe("ready");
   f.merge(5);
+  expect(f.read().increments[0]!.merge).toBeNull();
+  expect(f.calls).toHaveLength(2);
   const evidence = f.mergeEvidence.get(5)!;
   f.mergeEvidence.set(5, { ...evidence, headRefOid: secondHead });
   expect(await f.sweep()).toBe(false);
@@ -492,12 +511,17 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   expect(f.calls).toHaveLength(2);
   expect(f.errors.splice(0)).toEqual([
     `${target.repository}#5: GitHub did not identify the PR merge.`,
-    `${target.repository}: GitHub did not identify the PR merge.`,
   ]);
   f.mergeEvidence.set(5, evidence);
   f.restart();
   await f.sweep();
+  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
+  expect(f.read().increments[0]!.merge).toBeNull();
+  expect(f.calls).toHaveLength(2);
+  f.operate({ kind: "resume", reason: "Deployment checkpoint passed." });
+  await f.sweep();
   expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha, mergedBy: 71 });
+  expect(f.store.notifications().pending()).toEqual([]);
   expect(f.calls[2]!.prompt).toContain(mergeSha);
   expect(f.calls[2]!.prompt).toContain("Second scoped change.");
   expect(f.calls[2]!.prompt).not.toContain("First scoped change.");
@@ -508,10 +532,22 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   f.merge(6);
   await f.sweep();
   expect(f.read()).toMatchObject({ state: "completed", revision, blobSha });
+  const completion = f.store.notifications().pending();
+  expect(completion).toEqual([
+    expect.objectContaining({
+      kind: "plan_completed",
+      payload: expect.objectContaining({ increment: 2, headSha: secondHead, mergeSha }),
+    }),
+  ]);
+  f.restart();
+  await f.sweep();
+  expect(f.store.notifications().pending()).toEqual(completion);
   expect(f.read().history.map(({ kind }) => kind)).toEqual([
     "approved",
     "assigned",
     "associated",
+    "stop",
+    "resume",
     "merged",
     "assigned",
     "associated",
@@ -595,6 +631,15 @@ it("holds unknown execution until an operator points to a verified PR and Rex co
   f.restart();
   await f.sweep();
   expect(f.read().attention?.reason).toContain("uncertain outcome");
+  const pending = f.store.notifications().pending();
+  expect(pending).toEqual([
+    expect.objectContaining({
+      kind: "plan_attention",
+      payload: expect.objectContaining({ increment: 1, assignmentId: selected.id }),
+    }),
+  ]);
+  expect(f.store.notifications().acknowledge(pending[0]!.id)).toBe(true);
+  expect(f.read().state).toBe("attention");
   f.operate({ kind: "retry", assignmentId: selected.id, reason: "Try again." });
   f.operate({ kind: "resume", reason: "Reconcile before retrying." });
   await f.sweep();
@@ -802,8 +847,13 @@ it("records consequential direction and requires a fresh grant for a terminal as
   });
   await f.sweep();
   expect(f.read().attention?.reason).toContain("Choose the supported data format.");
+  const original = f.store.notifications().pending()[0]!;
+  expect(original.kind).toBe("plan_attention");
+  expect(original.payload.reason).toContain("Choose the supported data format.");
   f.operate({ kind: "direction", reason: "Use the format specified in the approved design." });
   f.operate({ kind: "resume", reason: "Direction recorded." });
+  expect(f.store.notifications().pending()).toEqual([]);
+  expect(f.store.notifications().acknowledge(original.id)).toBe(false);
   await f.sweep();
   expect(f.calls).toHaveLength(1);
   f.operate({
@@ -875,7 +925,7 @@ it("adds plan tables to Phase D SQLite while preserving existing workflows", () 
     original.close();
     const raw = new DatabaseSync(dbPath);
     raw.exec(
-      "DROP TABLE plan_pull_requests; DROP TABLE plan_executions; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
+      "DROP TABLE plan_pull_requests; DROP TABLE plan_executions; DROP TABLE notification_outbox; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
     );
     raw.close();
     const upgraded = new WorkflowStore(dbPath);
