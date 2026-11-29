@@ -48,7 +48,13 @@ beforeEach(async () => {
     now: () => Date.now(),
   });
   notify = vi.fn(controller.notify);
-  server = createWebhookServer({ secret, notify, reportError: vi.fn(), maxBodyBytes: 4096 });
+  server = createWebhookServer({
+    secret,
+    notify,
+    reportError: vi.fn(),
+    admission: abort.signal,
+    maxBodyBytes: 4096,
+  });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -90,6 +96,12 @@ function workflow() {
 }
 
 describe("authenticated transient GitHub notifications", () => {
+  it("rejects authenticated deliveries after admission closes", async () => {
+    abort.abort();
+    expect((await send("opened")).status).toBe(503);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it("rejects invalid signatures, delivery and event headers, bodies and routing fields", async () => {
     const errors = [
       [{ signature: null }, 401],

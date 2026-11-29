@@ -10,9 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { createController, runController, workerStatus } from "../src/controller.ts";
 import type { GitHubReader, PullRequestState } from "../src/github-api.ts";
+import { GitHubDrainError } from "../src/github-app.ts";
 import { createReconciler } from "../src/reconcile.ts";
 import { WorkflowStore } from "../src/store.ts";
-import type { CheckEvidence } from "../src/workflow.ts";
 import { crashAfterSession } from "./fixtures/execution.ts";
 import { headA, headB, openPull } from "./fixtures/github.ts";
 
@@ -349,29 +349,68 @@ describe("shared reconciliation", () => {
     );
   });
 
-  it("drains an in-flight CI result without writing it or starting another target", async () => {
-    const entered = Promise.withResolvers<void>();
-    const inFlight = Promise.withResolvers<CheckEvidence[]>();
-    vi.mocked(reader.readChecks).mockImplementationOnce(() => {
-      entered.resolve();
-      return inFlight.promise;
-    });
-    const background = run(makeController(), false);
-    try {
+  it.each(["passed", "failed", "merged", "changed", "draft", "canceled"] as const)(
+    "drains the active PR through its final read (%s) and drops queued work",
+    async (result) => {
+      expect(await run(makeController())).toBe(true);
+      const current = get()!;
+      store.transition(current.id, { type: "readiness", ready: true });
+      vi.mocked(reader.readPullRequest).mockClear();
+      const entered = Promise.withResolvers<void>();
+      const inFlight = Promise.withResolvers<PullRequestState>();
+      const deadline = new AbortController();
+      vi.mocked(reader.readChecks).mockImplementationOnce(async () => [
+        { name: "CI", sha: headA, outcome: result === "failed" ? "failed" : "passed" },
+      ]);
+      vi.mocked(reader.readPullRequest)
+        .mockResolvedValueOnce(openPull(first.repository))
+        .mockImplementationOnce(() => {
+          entered.resolve();
+          return inFlight.promise;
+        });
+      const controller = createController({
+        store,
+        repositories,
+        github: reader,
+        reconcile: createReconciler(store, reader, () => ["CI"]),
+        signal: abort.signal,
+        deadline: deadline.signal,
+        reportError,
+      });
+      const background = run(controller, false);
       await entered.promise;
       abort.abort();
+      controller.notify(second);
+      controller.scheduleSweep();
       expect(workerStatus(store)).toMatchObject({ state: "running" });
-      expect(reader.readPullRequest).toHaveBeenCalledTimes(1);
-    } finally {
-      abort.abort();
-      inFlight.resolve([{ name: "CI", sha: headA, outcome: "passed" }]);
+      if (result === "canceled") {
+        deadline.abort();
+        inFlight.reject(new GitHubDrainError());
+      } else {
+        inFlight.resolve(
+          openPull(first.repository, {
+            ...(result === "merged" ? { state: "closed", merged: true } : {}),
+            ...(result === "draft" ? { draft: true } : {}),
+            ...(result === "changed" ? { headSha: headB } : {}),
+          }),
+        );
+      }
       await background;
-    }
-    expect(reader.listOpenPullRequests).toHaveBeenCalledTimes(1);
-    expect(reader.readPullRequest).toHaveBeenCalledTimes(1);
-    expect(get()).toBeNull();
-    expect(workerStatus(store)).toMatchObject({ state: "stopped", lastPassSucceeded: false });
-  });
+      expect(reader.readPullRequest).toHaveBeenCalledTimes(2);
+      expect(get()).toMatchObject({
+        state:
+          result === "merged" || result === "draft"
+            ? "stopped"
+            : result === "failed" || result === "changed"
+              ? "awaiting_review"
+              : "ready",
+        headSha: result === "changed" ? headB : headA,
+      });
+      if (result === "merged")
+        expect(store.transitions(current.id).at(-2)).toMatchObject({ to: "ready", headSha: headA });
+      expect(workerStatus(store)).toMatchObject({ state: "stopped", lastPassSucceeded: false });
+    },
+  );
 
   it.each(["SIGINT", "SIGTERM"] as const)(
     "drains an in-flight discovery request when the CLI receives %s",
@@ -422,6 +461,65 @@ describe("shared reconciliation", () => {
         expect.objectContaining({ event: "worker_stopped", interrupted: true }),
       );
       expect(workerStatus(store)).toMatchObject({ state: "stopped", pullRequests: [] });
+    },
+  );
+
+  it.each([false, true])(
+    "bounds a stalled PR read (ignores deadline: %s)",
+    async (ignoresDeadline) => {
+      const configPath = join(root, "config.json");
+      writeFileSync(configPath, JSON.stringify({ repositories }));
+      const keyPath = join(root, "app.pem");
+      const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      writeFileSync(keyPath, privateKey.export({ format: "pem", type: "pkcs8" }));
+      const mockPath = join(root, "stall.mjs");
+      writeFileSync(
+        mockPath,
+        `
+      const original = globalThis.setTimeout;
+      globalThis.setTimeout = (fn, ms, ...args) =>
+        original(fn, ms === 60000 ? 30 : ms === 65000 ? 90 : ms, ...args);
+      globalThis.fetch = async (url, { signal }) => {
+        if (url.pathname.endsWith("/access_tokens"))
+          return Response.json({ token: "fixture", expires_at: "2099-01-01T00:00:00Z" });
+        if (url.pathname.endsWith("/pulls")) return Response.json([{ number: 1 }]);
+        return new Promise((_resolve, reject) => {
+          if (!${ignoresDeadline}) signal.addEventListener("abort", () => reject(signal.reason));
+          console.log(JSON.stringify({ event: "fixture_stalled" }));
+        });
+      };
+    `,
+      );
+      const child = spawn(process.execPath, ["--import", mockPath, "src/main.ts", configPath], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          GITHUB_WEBHOOK_SECRET: "",
+          SWITCHYARD_DB_PATH: path,
+          GITHUB_APP_CLIENT_ID: "fixture",
+          GITHUB_APP_PRIVATE_KEY_PATH: keyPath,
+        },
+      });
+      child.stderr.resume();
+      const closed = once(child, "close");
+      const events = [];
+      try {
+        for await (const line of createInterface({ input: child.stdout })) {
+          const entry = JSON.parse(line);
+          events.push(entry.event);
+          if (entry.event === "fixture_stalled") child.kill("SIGTERM");
+        }
+        expect(await closed).toEqual([ignoresDeadline ? 1 : 0, null]);
+        expect(events).toContain("fixture_stalled");
+        expect(events.includes("worker_stopped")).toBe(!ignoresDeadline);
+        expect(workerStatus(store)).toMatchObject({
+          state: ignoresDeadline ? "interrupted" : "stopped",
+        });
+        expect(get()).toBeNull();
+      } finally {
+        child.kill("SIGKILL");
+        await closed;
+      }
     },
   );
 

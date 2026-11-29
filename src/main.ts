@@ -114,8 +114,25 @@ async function main(): Promise<void> {
   const store = new WorkflowStore(dbPath);
   const secret = process.env.GITHUB_WEBHOOK_SECRET;
   const reportError = (message: string) => console.error(message);
-  const abort = new AbortController();
-  const stop = () => abort.abort();
+  const admission = new AbortController();
+  const deadline = new AbortController();
+  let drainTimer: NodeJS.Timeout | undefined;
+  let exitTimer: NodeJS.Timeout | undefined;
+  const stop = () => {
+    if (admission.signal.aborted) return;
+    admission.abort();
+    server?.close();
+    server?.closeAllConnections();
+    drainTimer = setTimeout(() => {
+      reportError("Controller drain deadline reached. Canceling outstanding I/O.");
+      deadline.abort();
+    }, 60_000);
+    // A dependency that ignores cancellation must leave recovery to the next worker.
+    exitTimer = setTimeout(() => {
+      reportError("Controller shutdown stalled after I/O cancellation. Exiting for recovery.");
+      process.exit(1);
+    }, 65_000);
+  };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   let server: ReturnType<typeof createWebhookServer> | undefined;
@@ -123,7 +140,7 @@ async function main(): Promise<void> {
   try {
     const github = makeReader(store, config.repositories, config.checkApps);
     const executions = store.agentExecutions();
-    const rex = createRexExecution(executions);
+    const rex = createRexExecution(executions, undefined, deadline.signal);
     const execute = createAgentController(executions, undefined, rex).execute;
     const reconcile = createReconciler(
       store,
@@ -136,33 +153,50 @@ async function main(): Promise<void> {
       reconcile,
       execute,
       inspect: rex.inspect,
+      admission: admission.signal,
       otherExecutions: () => planBlockingExecutions(store),
     });
-    const planCoordinator = createPlanCoordinator({ store, github, execute, inspect: rex.inspect });
+    const planCoordinator = createPlanCoordinator({
+      store,
+      github,
+      execute,
+      inspect: rex.inspect,
+      admission: admission.signal,
+    });
     const controller = createController({
       store,
       repositories: config.repositories,
       github,
       reconcile,
-      coordinate: async (target, signal) =>
-        coordinator(
-          target,
-          config.workflows.get(target.repository),
-          signal,
-          await planCoordinator.pullGate(target, signal),
+      coordinate: (target, signal) =>
+        coordinator(target, config.workflows.get(target.repository), signal, () =>
+          planCoordinator.pullGate(target, signal),
         ),
       coordinatePlans: (target, signal) =>
         planCoordinator.coordinate(target, config.workflows.get(target.repository), signal),
       reportError,
-      signal: abort.signal,
+      deadline: deadline.signal,
+      signal: admission.signal,
     });
 
     if (!onceOnly && secret) {
       const port = Number(process.env.SWITCHYARD_WEBHOOK_PORT ?? "3000");
       if (!positiveInteger(port) || port > 65_535) throw new Error("Invalid webhook port.");
-      server = createWebhookServer({ secret, notify: controller.notify, reportError });
-      server.listen(port, "127.0.0.1");
-      await once(server, "listening");
+      server = createWebhookServer({
+        secret,
+        notify: controller.notify,
+        reportError,
+        admission: admission.signal,
+      });
+      const listening = once(server, "listening", { signal: admission.signal });
+      server.listen({ port, host: "127.0.0.1", signal: admission.signal });
+      try {
+        await listening;
+      } catch (error) {
+        if (admission.signal.aborted && (error as NodeJS.ErrnoException).code === "ABORT_ERR")
+          return;
+        throw error;
+      }
       console.info(`GitHub webhook receiver listening on 127.0.0.1:${port}.`);
     }
     const succeeded = await runController({
@@ -171,17 +205,21 @@ async function main(): Promise<void> {
       repositories: config.repositories,
       reconcileIntervalMs: config.reconcileIntervalMs,
       onceOnly,
-      signal: abort.signal,
+      signal: admission.signal,
       log: (entry) => console.info(JSON.stringify(entry)),
     });
     if (onceOnly && !succeeded) process.exitCode = 1;
   } finally {
     try {
       if (server?.listening) {
+        const closed = once(server, "close");
         server.close();
-        await once(server, "close");
+        server.closeAllConnections();
+        await closed;
       }
     } finally {
+      clearTimeout(drainTimer);
+      clearTimeout(exitTimer);
       store.close();
       process.removeListener("SIGINT", stop);
       process.removeListener("SIGTERM", stop);

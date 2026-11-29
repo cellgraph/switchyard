@@ -65,6 +65,7 @@ export function createController({
   coordinatePlans,
   reportError,
   signal,
+  deadline = signal,
   now = Date.now,
 }: {
   store: WorkflowStore;
@@ -75,6 +76,7 @@ export function createController({
   coordinatePlans?: (target: GitHubRepository, signal?: AbortSignal) => Promise<void>;
   reportError: (message: string) => void;
   signal?: AbortSignal;
+  deadline?: AbortSignal;
   now?: () => number;
 }) {
   const enabled = new Map(repositories.map((target) => [target.repository, target]));
@@ -98,10 +100,10 @@ export function createController({
         : pullRequestRetryKey(target, pullRequest);
     const label =
       pullRequest === undefined ? target.repository : `${target.repository}#${pullRequest}`;
-    const deadline = retries.get(key) ?? 0;
-    if (deadline > now()) {
+    const retryDeadline = retries.get(key) ?? 0;
+    if (retryDeadline > now()) {
       reportError(
-        `${label}: GitHub reconciliation deferred until ${new Date(deadline).toISOString()}.`,
+        `${label}: GitHub reconciliation deferred until ${new Date(retryDeadline).toISOString()}.`,
       );
       return false;
     }
@@ -110,7 +112,7 @@ export function createController({
       retries.delete(key);
       return true;
     } catch (error) {
-      if (error instanceof GitHubDrainError && signal?.aborted) return false;
+      if (error instanceof GitHubDrainError && (signal?.aborted || deadline?.aborted)) return false;
       if (error instanceof GitHubTransientError || error instanceof PullRequestHeadChangedError)
         retries.extend(
           [key],
@@ -121,11 +123,11 @@ export function createController({
         error instanceof GitHubRateLimitError || error instanceof GitHubTransientError
           ? error.retryAt
           : undefined;
-      const deadline =
+      const retryMessage =
         retryAt !== undefined && retryAt > now()
           ? ` Retry deadline ${new Date(retryAt).toISOString()}.`
           : "";
-      reportError(`${label}: ${describeError(error)}${deadline}`);
+      reportError(`${label}: ${describeError(error)}${retryMessage}`);
       return false;
     }
   }
@@ -144,9 +146,9 @@ export function createController({
         if (workflow.githubStatus !== "merged") selectionEntry.pullRequests.add(pullRequest);
         else if (coordinate && pr.needsExecutionRecovery(workflow.id)) {
           try {
-            await coordinate({ ...target, pullRequest }, signal);
+            await coordinate({ ...target, pullRequest }, deadline);
           } catch (error) {
-            if (signal?.aborted) return false;
+            if (error instanceof GitHubDrainError && deadline?.aborted) return false;
             reportError(`${workflow.id}: ${describeError(error)}`);
             succeeded = false;
           }
@@ -198,10 +200,10 @@ export function createController({
         if (
           !(await attempt(target, pullRequest, async () => {
             const selected = { ...target, pullRequest };
-            await reconcile(selected, signal, !coordinate);
+            await reconcile(selected, deadline, !coordinate);
             pr.acknowledge(target.repository, pullRequest);
             if (coordinate) {
-              if (await coordinate(selected, signal)) schedule(target, pullRequest);
+              if (await coordinate(selected, deadline)) schedule(target, pullRequest);
               github.completeReconciliation(target, pullRequest);
             }
           }))
@@ -212,7 +214,7 @@ export function createController({
         coordinatePlans &&
         discover &&
         !(await attempt(target, undefined, async () => {
-          await coordinatePlans(target, signal);
+          await coordinatePlans(target, deadline);
           // Both discovery steps share the repository secondary-rate-limit retry owner.
           if (discovered) github.completeReconciliation(target);
         }))
@@ -224,6 +226,7 @@ export function createController({
   }
 
   function schedule(target: GitHubRepository, pullRequest: number | null) {
+    if (signal?.aborted) return;
     let selection = pending.get(target);
     if (!selection) {
       selection = { discover: false, pullRequests: new Set() };
@@ -298,6 +301,8 @@ export async function runController({
   const periodic = onceOnly
     ? undefined
     : setInterval(controller.scheduleSweep, reconcileIntervalMs);
+  const stopTimer = () => clearInterval(periodic);
+  signal.addEventListener("abort", stopTimer, { once: true });
   try {
     report("worker_started", {
       pid: process.pid,
@@ -316,7 +321,8 @@ export async function runController({
     }
     return false;
   } finally {
-    clearInterval(periodic);
+    signal.removeEventListener("abort", stopTimer);
+    stopTimer();
     store.updateWorker(workerId, { stoppedAt: at() });
     report("worker_stopped", { interrupted: signal.aborted });
   }

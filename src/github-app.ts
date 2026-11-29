@@ -303,15 +303,19 @@ export function createGitHubAppClient({
       "user-agent": "switchyard",
       "x-github-api-version": "2026-03-10",
     };
+    const timeout = AbortSignal.timeout(10_000);
+    const requestSignal = drainSignal ? AbortSignal.any([drainSignal, timeout]) : timeout;
     let response: Response;
     try {
       response = await fetcher(new URL(path, "https://api.github.com"), {
         headers,
         ...(method ? { method, body: body! } : {}),
         redirect: "error",
-        signal: AbortSignal.timeout(10_000),
+        signal: requestSignal,
       });
     } catch (cause) {
+      if (drainSignal?.aborted && requestSignal.reason === drainSignal.reason)
+        throw new GitHubDrainError();
       throw new GitHubTransientError("GitHub API request failed or timed out.", { cause });
     }
     const primaryLimited = response.headers.get("x-ratelimit-remaining") === "0";
@@ -450,7 +454,7 @@ export function createGitHubAppClient({
     if (response.status === 401) rejectAuthentication(target);
     if (!response.ok)
       throw new Error(`GitHub installation token request failed (HTTP ${response.status}).`);
-    const data = object(await readJson(response));
+    const data = object(await readJson(response, drainSignal));
     const expiresAt = typeof data?.expires_at === "string" ? Date.parse(data.expires_at) : NaN;
     if (!data || typeof data.token !== "string" || !data.token || !(expiresAt > now()))
       throw new Error("GitHub returned an invalid installation token response.");
@@ -514,7 +518,7 @@ export function createGitHubAppClient({
         });
         if (!response.ok)
           throw new Error(`GitHub plan merge query failed (HTTP ${response.status}).`);
-        const payload = object(await readJson(response));
+        const payload = object(await readJson(response, drainSignal));
         if (payload?.errors !== undefined)
           throw new Error("GitHub returned errors for the plan merge query.");
         return payload?.data;
@@ -524,6 +528,7 @@ export function createGitHubAppClient({
     readReviewThread(
       target: GitHubRepository & { pullRequest: number },
       rootCommentId: number,
+      drainSignal?: AbortSignal,
     ): Promise<{ id: string; resolved: boolean; outdated: boolean } | null> {
       const query = `query SwitchyardReviewThread($owner: String!, $repo: String!, $pr: Int!, $after: String) {
         repository(owner: $owner, name: $repo) {
@@ -541,7 +546,7 @@ export function createGitHubAppClient({
         for (let page = 1; page <= 100; page += 1) {
           checkRetryDeadline(pullRequestRetryKey(target, target.pullRequest));
           const cacheKey = `${target.installationId}:${target.repository}`;
-          const token = await tokenFor(target, cacheKey, target.pullRequest);
+          const token = await tokenFor(target, cacheKey, target.pullRequest, drainSignal);
           const response = await request(
             target,
             {
@@ -549,6 +554,7 @@ export function createGitHubAppClient({
               method: "POST",
               reconcilePullRequest: target.pullRequest,
               reviewThread: true,
+              drainSignal,
               body: JSON.stringify({
                 query,
                 variables: { owner, repo, pr: target.pullRequest, after },
@@ -558,7 +564,7 @@ export function createGitHubAppClient({
           );
           if (!response.ok)
             throw new Error(`GitHub thread query failed (HTTP ${response.status}).`);
-          const payload = object(await readJson(response));
+          const payload = object(await readJson(response, drainSignal));
           if (Array.isArray(payload?.errors) && payload.errors.length)
             throw new Error("GitHub returned errors for the review thread query.");
           const pullRequest = object(object(object(payload?.data)?.repository)?.pullRequest);
@@ -633,7 +639,7 @@ export function createGitHubAppClient({
         const response = await installationRead(target, read);
         if (!response.ok) throw new GitHubResponseError(response.status, path);
         return {
-          data: await readJson(response),
+          data: await readJson(response, drainSignal),
           hasNext: /;\s*rel="next"/.test(response.headers.get("link") ?? ""),
         };
       });
@@ -663,12 +669,13 @@ async function reportsSecondaryLimit(response: Response): Promise<boolean> {
   }
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response, signal?: AbortSignal): Promise<unknown> {
   try {
     return await response.json();
   } catch (cause) {
     if (cause instanceof SyntaxError)
       throw new Error("GitHub API response could not be read as JSON.", { cause });
+    if (signal?.aborted && cause === signal.reason) throw new GitHubDrainError();
     throw new GitHubTransientError("GitHub API response body could not be read.", { cause });
   }
 }

@@ -79,6 +79,8 @@ async function fixture() {
   });
   const pulls = new Map<number, PlanPullRequest>();
   const mergeEvidence = new Map<number, Record<string, unknown>>();
+  let admission = new AbortController();
+  let onMergeRead: (() => void) | undefined;
   const planReader = createGitHubReader({
     completeReconciliation() {},
     async get({ repository }, _suffix, pullRequest) {
@@ -100,6 +102,7 @@ async function fixture() {
       };
     },
     async readPlanMerge({ repository, pullRequest }) {
+      onMergeRead?.();
       return {
         repository: { nameWithOwner: repository, pullRequest: mergeEvidence.get(pullRequest) },
       };
@@ -313,7 +316,14 @@ async function fixture() {
 
   function build() {
     const reconcile = createReconciler(store, github, () => ["quality"]);
-    const plans = createPlanCoordinator({ store, github, execute, inspect, now: () => clock });
+    const plans = createPlanCoordinator({
+      store,
+      github,
+      execute,
+      inspect,
+      admission: admission.signal,
+      now: () => clock,
+    });
     const pr = createPrCoordinator({
       store,
       github,
@@ -322,15 +332,19 @@ async function fixture() {
       inspect,
       now: () => clock,
       otherExecutions: () => planBlockingExecutions(store),
+      admission: admission.signal,
     });
     return createController({
       store,
       github,
       reconcile,
       repositories: [target],
+      signal: admission.signal,
+      deadline: new AbortController().signal,
       reportError: (message) => errors.push(message),
-      coordinate: async (pull) => pr(pull, config, undefined, await plans.pullGate(pull)),
-      coordinatePlans: () => plans.coordinate(target, config),
+      coordinate: (pull, signal) =>
+        pr(pull, config, signal, (unchanged) => plans.pullGate(pull, signal, unchanged)),
+      coordinatePlans: (_, signal) => plans.coordinate(target, config, signal),
     });
   }
 
@@ -379,7 +393,12 @@ async function fixture() {
     advance(ms: number) {
       clock += ms;
     },
+    stopOnMergeRead() {
+      onMergeRead = () => admission.abort();
+    },
     restart() {
+      admission = new AbortController();
+      onMergeRead = undefined;
       store.close();
       store = new WorkflowStore(dbPath);
       interruptBeforeClaim = false;
@@ -491,13 +510,23 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   expect(f.read().increments[1]!.assignments).toEqual([]);
   expect(f.calls).toHaveLength(2);
   expect(f.errors.splice(0)).toEqual([
-    `${target.repository}#5: GitHub did not identify the PR merge.`,
     `${target.repository}: GitHub did not identify the PR merge.`,
   ]);
+  expect(
+    f.store
+      .transitions(`${target.repository}#5`)
+      .slice(-2)
+      .map(({ to }) => to),
+  ).toEqual(["ready", "stopped"]);
   f.mergeEvidence.set(5, evidence);
   f.restart();
-  await f.sweep();
+  f.stopOnMergeRead();
+  expect(await f.sweep()).toBe(false);
   expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha, mergedBy: 71 });
+  expect(f.read().increments[1]!.assignments).toEqual([]);
+  expect(f.calls).toHaveLength(2);
+  f.restart();
+  await f.sweep();
   expect(f.calls[2]!.prompt).toContain(mergeSha);
   expect(f.calls[2]!.prompt).toContain("Second scoped change.");
   expect(f.calls[2]!.prompt).not.toContain("First scoped change.");
@@ -641,7 +670,7 @@ it("holds multiple candidates and invalid evidence, then honors an explicit veri
   expect(readCommit).toHaveBeenCalledWith(
     { ...target, pullRequest: 6 },
     secondHead,
-    undefined,
+    expect.any(AbortSignal),
     "repository",
   );
   expect(f.read().increments[0]!.publication).toBeNull();

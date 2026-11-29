@@ -1,5 +1,5 @@
 import type { GitHubReader, PullRequestState, PullRequestTarget } from "./github-api.ts";
-import { checkGitHubDrain, githubRetryError } from "./github-app.ts";
+import { checkGitHubDrain, GitHubDrainError, githubRetryError } from "./github-app.ts";
 import type { GitHubObservationWriter, WorkflowStore } from "./store.ts";
 import {
   isActive,
@@ -34,6 +34,36 @@ export function statusOf(snapshot: PullRequestState, repository: string): GitHub
   if (snapshot.state === "closed") return "closed";
   if (snapshot.headRepository !== repository) return "fork";
   return snapshot.draft ? "draft" : "eligible";
+}
+
+export function observePullRefresh(
+  store: WorkflowStore,
+  { repository, pullRequest }: PullRequestTarget,
+  unchanged: () => boolean = () => true,
+) {
+  const generation = store.beginGitHubObservation(repository, pullRequest);
+  return (snapshot: PullRequestState) => {
+    const status = statusOf(snapshot, repository);
+    if (
+      !generation.apply((observation) => {
+        const workflow = store.findWorkflow(repository, pullRequest);
+        if (
+          workflow &&
+          unchanged() &&
+          (status !== "eligible" || workflow.headSha !== snapshot.headSha)
+        ) {
+          // The reconciliation path owns enrollment and reactivation.
+          if (status === "eligible" && !isActive(workflow) && !isOperatorHeld(workflow)) return;
+          observation.transition(workflow.id, {
+            type: "github_pull_request",
+            status,
+            sha: snapshot.headSha,
+          });
+        }
+      })
+    )
+      throw new SupersededObservationError();
+  };
 }
 
 export function createReconciler(
@@ -102,12 +132,6 @@ export function createReconciler(
     try {
       const start = await github.readPullRequest(target, signal);
       const status = statusOf(start, repository);
-      const current = findWorkflow();
-      // An observed closure, eligibility loss or head change invalidates current evidence
-      // even if shutdown or a failed GitHub request prevents a second read.
-      const invalidatesCurrent =
-        current && (status !== "eligible" || start.headSha !== current.headSha);
-      if (!invalidatesCurrent) checkGitHubDrain(signal);
       let active = status === "eligible";
       apply((observation) => {
         const tracked = findWorkflow();
@@ -118,7 +142,6 @@ export function createReconciler(
           observe(start, status, observation);
         }
       });
-      checkGitHubDrain(signal);
       if (!active) {
         if (complete) github.completeReconciliation(target, pullRequest);
         return;
@@ -127,12 +150,13 @@ export function createReconciler(
       let checks: CheckEvidence[] | undefined;
       let checkError: unknown;
       try {
+        checkGitHubDrain(signal);
         checks = await github.readChecks(target, start.headSha, signal);
       } catch (error) {
         checkError = error;
       }
 
-      checkGitHubDrain(signal);
+      if (checkError instanceof GitHubDrainError) throw checkError;
       if (isOperatorHeld(findWorkflow())) {
         const retry = githubRetryError([checkError]);
         if (retry) throw retry;
@@ -140,12 +164,12 @@ export function createReconciler(
       }
       let latest: PullRequestState;
       try {
+        checkGitHubDrain(signal);
         latest = await github.readPullRequest(target, signal);
       } catch (error) {
         throw githubRetryError([checkError, error]) ?? error;
       }
 
-      checkGitHubDrain(signal);
       const latestStatus = statusOf(latest, repository);
       const headChanged = latest.headSha !== start.headSha;
       let activeAtEnd = false;
@@ -165,8 +189,8 @@ export function createReconciler(
       if (activeAtEnd && !checks) throw checkError;
       if (complete) github.completeReconciliation(target, pullRequest);
     } catch (error) {
-      if (error instanceof SupersededObservationError) throw error;
-      checkGitHubDrain(signal);
+      if (error instanceof SupersededObservationError || error instanceof GitHubDrainError)
+        throw error;
       clearCurrentChecks();
       throw error;
     }

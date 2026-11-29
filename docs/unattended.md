@@ -28,6 +28,10 @@ npm start -- --once /absolute/path/to/config.json
 
 ## Stop and restart
 
-Press Ctrl-C or send SIGINT or SIGTERM to the worker PID. Shutdown allows a sent request to settle, including any rate-limit headers, and skips queued reads, later pages and unstarted targets. The worker records its stop in SQLite. A second reconciliation process cannot claim the database while the recorded worker is live. A replacement can claim it after the owner exits.
+Press Ctrl-C or send SIGINT or SIGTERM to the worker PID. The worker closes the webhook listener and its connections, stops periodic scheduling, and skips queued targets and discovery. It drains the current PR reconciliation through evidence coordination, including merged PR execution recovery, or the current plan operation. Validated evidence can still be recorded. New reservations, Rex launch authorizations and continuation into the next plan increment require admission to remain open.
+
+The drain deadline cancels outstanding controller I/O after 60 seconds. If a dependency fails to settle, the process exits after a further five seconds. The deployment's effective stop timeout must allow at least that much time plus margin. A clean exit records the worker stop and closes SQLite. After a forced exit, a replacement claims the database and reconciles from the last committed state, including GitHub changes missed during shutdown.
+
+An authorized Rex launch can still record its acknowledgement during the drain. Native assignments run independently of the controller. Restart recovers the original attempt from its correlated Rex evidence, including when the launch acknowledgement was lost. Uncertainty does not authorize another launch. Standalone `agent run` still requests cancellation on its selected placement when signaled.
 
 Restart runs a full sweep and rediscovers work missed while the process was stopped. SQLite preserves GitHub retry deadlines and operator holds. Local claims with lost owners become unknown. Run `agent recover` separately after a controller restart to reconcile unresolved Rex attempts. The [agent CLI](agent-sessions.md) also supports individual inspection and targeted Rex interruption. Enable role dispatch and follow the separate [cutover procedure](autonomous-pr-workflow.md#cutover-and-rollback) when deploying autonomous coordination.

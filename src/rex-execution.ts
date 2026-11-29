@@ -8,15 +8,17 @@ import { promisify } from "node:util";
 import { record, validRexId, type RexPlacement } from "./agent-config.ts";
 import type { createAgentStore, ExecutionRecord, SessionRecord } from "./agent-store.ts";
 import type { AgentResult, AgentTurn } from "./agent.ts";
+import { checkGitHubDrain } from "./github-app.ts";
 import { readEvidence, type ExecutionCorrelation } from "./remote-execution.ts";
 
-type RexCommand = (binary: string, args: string[]) => Promise<string>;
+type RexCommand = (binary: string, args: string[], signal?: AbortSignal) => Promise<string>;
 const exec = promisify(execFile);
 const blockLabel = (key: string) => "Switchyard " + key;
 
-async function runRex(binary: string, args: string[]): Promise<string> {
+async function runRex(binary: string, args: string[], signal?: AbortSignal): Promise<string> {
   const { stdout } = await exec(binary, args, {
     encoding: "utf8",
+    ...(signal ? { signal } : {}),
     timeout: 30_000,
     maxBuffer: 256 * 1024,
   });
@@ -40,9 +42,11 @@ async function temporary<T>(useDirectory: (directory: string) => Promise<T>): Pr
 export function createRexExecution(
   executions: ReturnType<typeof createAgentStore>,
   run: RexCommand = runRex,
+  deadline?: AbortSignal,
 ) {
   function command(rex: RexPlacement, ...args: string[]): Promise<string> {
-    return run(rex.executable, ["--autostart=false", "-S", rex.endpoint, ...args]);
+    checkGitHubDrain(deadline);
+    return run(rex.executable, ["--autostart=false", "-S", rex.endpoint, ...args], deadline);
   }
 
   function attempt(id: string) {
@@ -92,6 +96,7 @@ export function createRexExecution(
       if (reply?.last_exit === null && Number.isInteger(record(reply.child)?.pid))
         return { state: "running" };
     } catch {
+      checkGitHubDrain(deadline);
       // A missing block or a broken connection cannot establish process exit.
     }
     return { state: "unavailable" };
@@ -106,6 +111,7 @@ export function createRexExecution(
     observation: { process: ProcessEvidence; evidence: "valid" | "unavailable" | "conflicting" };
     result?: Extract<AgentResult, { outcome: "completed" }>;
   }> {
+    checkGitHubDrain(deadline);
     const { execution, session, rex, correlation, directory } = attempt(id);
     const remote = execution.remote!;
     if (!remote.launchAuthorized)
@@ -137,19 +143,28 @@ export function createRexExecution(
           }
         });
       } catch {
+        checkGitHubDrain(deadline);
         return { state: "unavailable" } as const;
       }
     }
     let observed = await read();
-    if (!remote.blockId && observed.state === "valid") {
+    if (!deadline?.aborted && !remote.blockId && observed.state === "valid") {
       const observedBlock = observed.evidence.blockId;
       if (observedBlock !== processBlockId) {
         processBlockId = observedBlock;
-        process = await processEvidence(rex, processBlockId);
+        try {
+          process = await processEvidence(rex, processBlockId);
+        } catch (error) {
+          if (!deadline?.aborted) throw error;
+          process = { state: "unavailable" };
+        }
       }
       // If the executor exited since the first read, a final atomic replacement may be available.
-      if (process.state === "exited" && !observed.evidence.result) {
-        const latest = await read();
+      if (!deadline?.aborted && process.state === "exited" && !observed.evidence.result) {
+        const latest = await read().catch((error: unknown) => {
+          if (!deadline?.aborted) throw error;
+          return { state: "unavailable" } as const;
+        });
         if (latest.state === "valid" && latest.evidence.blockId !== observedBlock)
           observed = { state: "conflicting" };
         else if (latest.state !== "unavailable") observed = latest;
@@ -174,7 +189,7 @@ export function createRexExecution(
     }
 
     if (state === "conflicting") hold(id, "Remote execution evidence conflicts with the claim.");
-    else if (process.state !== "running" && !finalObserved)
+    else if (!deadline?.aborted && process.state !== "running" && !finalObserved)
       hold(
         id,
         process.state === "exited" && (remote.blockId || state === "valid")
@@ -187,7 +202,13 @@ export function createRexExecution(
     if (verifiedBlockId !== processBlockId && (verifiedBlockId || process.state !== "running"))
       process = { state: "unavailable" };
     // A concurrent observer can commit final evidence while this read holds an interim snapshot.
-    if (reread && !finalObserved && !remote.resultDigest && current.remote!.resultDigest)
+    if (
+      reread &&
+      !deadline?.aborted &&
+      !finalObserved &&
+      !remote.resultDigest &&
+      current.remote!.resultDigest
+    )
       return inspect(id, false);
     return {
       execution: current,
@@ -277,7 +298,7 @@ export function createRexExecution(
         return saved();
       };
 
-      if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
+      if (signal?.aborted || deadline?.aborted) return notStarted("Canceled before Rex dispatch.");
       try {
         await temporary(async (local) => {
           const source = join(local, correlation.key);
@@ -292,7 +313,7 @@ export function createRexExecution(
       } catch {
         return notStarted("Could not stage the Rex request before dispatch.");
       }
-      if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
+      if (signal?.aborted || deadline?.aborted) return notStarted("Canceled before Rex dispatch.");
       if (confirmLaunch) {
         try {
           if (!(await confirmLaunch()))
@@ -302,7 +323,7 @@ export function createRexExecution(
           throw error;
         }
       }
-      if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
+      if (signal?.aborted || deadline?.aborted) return notStarted("Canceled before Rex dispatch.");
       if (!executions.authorizeRemoteDispatch(id, mayLaunch))
         return notStarted("Rex dispatch authorization no longer applies.");
 

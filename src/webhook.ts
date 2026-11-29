@@ -106,15 +106,21 @@ export function createWebhookServer({
   secret,
   notify,
   reportError,
+  admission,
   maxBodyBytes = 25 * 1024 * 1024,
 }: {
   secret: string;
   notify: (hint: ReconcileHint) => void;
   reportError: (message: string) => void;
+  admission?: AbortSignal;
   maxBodyBytes?: number;
 }) {
   if (!secret) throw new Error("A GitHub webhook secret is required.");
   const route = async (request: IncomingMessage, response: ServerResponse) => {
+    if (admission?.aborted) {
+      response.writeHead(503, { connection: "close" }).end();
+      return;
+    }
     if (request.url !== "/webhooks/github") {
       response.writeHead(404, { connection: "close" }).end();
       return;
@@ -137,6 +143,7 @@ export function createWebhookServer({
       const event = header(request, "x-github-event");
       if (!event || !/^[a-z][a-z0-9_]{0,63}$/.test(event)) throw new InvalidDelivery(400);
       const body = await readBody(request, maxBodyBytes);
+      if (admission?.aborted) throw new InvalidDelivery(503);
       const expected = createHmac("sha256", secret).update(body).digest();
       if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), "hex")))
         throw new InvalidDelivery(401);
@@ -153,7 +160,8 @@ export function createWebhookServer({
       response.writeHead(202).end();
     } catch (error) {
       const status = error instanceof InvalidDelivery ? error.status : 503;
-      if (status === 503) reportError("Unable to signal GitHub reconciliation.");
+      if (!(error instanceof InvalidDelivery) && !admission?.aborted)
+        reportError("Unable to signal GitHub reconciliation.");
       response.writeHead(status, { connection: "close" }).end();
     }
   };

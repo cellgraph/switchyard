@@ -347,6 +347,79 @@ it.each([20, 21])("rejects pre-Phase D database schema %s without upgrading it",
   expect(old.prepare("PRAGMA user_version").get()?.user_version).toBe(version);
 });
 
+it.each(["staging", "acknowledgement", "deadline"] as const)(
+  "shuts down during Rex %s without interrupting a native execution",
+  async (stage) => {
+    const admission = new AbortController();
+    const deadline = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pause = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    if (stage === "staging") pauseStage = pause;
+    else pauseAck = pause;
+    const executions = store.agentExecutions();
+    const remote = createRexExecution(
+      executions,
+      async (binary, args, signal) => {
+        const output = await transport(binary, args);
+        signal?.throwIfAborted();
+        return output;
+      },
+      deadline.signal,
+    );
+    const dispatch = createAgentController(executions, undefined, remote).execute({
+      ...intent("execution", "wait for release"),
+      mayLaunch: () => !admission.signal.aborted,
+      waitForResult: false,
+    });
+    try {
+      await entered.promise;
+      admission.abort();
+      if (stage === "deadline") deadline.abort();
+    } finally {
+      release.resolve();
+    }
+    const launched = await dispatch;
+    expect(targetBlock).toBeUndefined();
+    if (stage === "staging") {
+      expect(launched.execution).toMatchObject({
+        status: "not_started",
+        remote: { launchAuthorized: false, acknowledgedBlockId: null },
+      });
+      expect(runs.size).toBe(0);
+      return;
+    }
+    expect(launched.execution).toMatchObject({
+      status: "running",
+      remote: {
+        launchAuthorized: true,
+        acknowledgedBlockId: stage === "deadline" ? null : expect.any(String),
+      },
+    });
+    await waiting("execution");
+    const [blockId, block] = [...runs.entries()][0]!;
+    store.close();
+    store = new WorkflowStore(db);
+    const restarted = subsystem();
+    const running = await restarted.inspect("execution");
+    expect(running).toMatchObject({
+      session: { nativeId: expect.any(String) },
+      observation: { process: { state: "running" } },
+    });
+    await writeFile(join(statePath(launched.execution), "release"), "");
+    await block.exited;
+    expect(await restarted.inspect("execution")).toMatchObject({
+      session: { nativeId: running.session.nativeId },
+      execution: { status: "completed", remote: { blockId, key: launched.execution.remote!.key } },
+    });
+    expect(runs.size).toBe(1);
+    expect(targetBlock).toBeUndefined();
+  },
+);
+
 it("reconciles a lost launch acknowledgement after restart without replay and retrieves the same result", async () => {
   loseAck = true;
   const first = subsystem();

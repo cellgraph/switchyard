@@ -12,6 +12,7 @@ import {
   type PlanClaim,
   type PlanExecution,
 } from "./plan-store.ts";
+import { observePullRefresh, statusOf } from "./reconcile.ts";
 import type { createRexExecution } from "./rex-execution.ts";
 import type { WorkflowStore } from "./store.ts";
 
@@ -114,6 +115,7 @@ export function createPlanCoordinator({
   github,
   execute,
   inspect,
+  admission,
   now = Date.now,
 }: {
   store: WorkflowStore;
@@ -123,6 +125,7 @@ export function createPlanCoordinator({
   >;
   execute: ReturnType<typeof createAgentController>["execute"];
   inspect: ReturnType<typeof createRexExecution>["inspect"];
+  admission?: AbortSignal;
   now?: () => number;
 }) {
   const plans = store.plans();
@@ -147,7 +150,8 @@ export function createPlanCoordinator({
     const increment = currentIncrement(plan)!;
     const id = assignment.executionIds.at(-1)!;
     const previous = plan.increments[increment.number - 2]?.merge;
-    const mayLaunch = () => !signal?.aborted && plans.get(plan.id)?.version === plan.version;
+    const mayLaunch = () =>
+      !admission?.aborted && !signal?.aborted && plans.get(plan.id)?.version === plan.version;
     return execute({
       id,
       assignmentId: assignment.id,
@@ -241,7 +245,9 @@ export function createPlanCoordinator({
       const url = pullUrl(selected);
       let snapshot;
       try {
-        snapshot = await github.readPlanPullRequest(selected, signal, "repository");
+        snapshot = await github.readPlanPullRequest(selected, signal, "repository", {
+          observe: observePullRefresh(store, selected),
+        });
       } catch (error) {
         if (!(error instanceof GitHubResponseError) || error.status !== 404) throw error;
         pause(
@@ -251,7 +257,6 @@ export function createPlanCoordinator({
         );
         return;
       }
-      checkGitHubDrain(signal);
       if (!matches(plan, assignment!, snapshot, true)) {
         pause(
           "The associated PR no longer matches the assignment.",
@@ -304,7 +309,8 @@ export function createPlanCoordinator({
             },
             ...(last ? [{ kind: "completed" as const }] : []),
           ) ?? undefined;
-        if (!last && plan) await coordinate(target, config, signal);
+        if (!last && plan && !admission?.aborted && !signal?.aborted)
+          await coordinate(target, config, signal);
         return;
       }
       if (snapshot.state === "closed")
@@ -325,7 +331,6 @@ export function createPlanCoordinator({
     const execution = executionId ? executions.get(executionId) : null;
     const observed =
       execution && execution.status !== "not_started" ? await observe(execution.id) : null;
-    checkGitHubDrain(signal);
     const latest = observed?.execution ?? execution;
     let claim = assignment?.claim ?? null;
     if (
@@ -346,8 +351,8 @@ export function createPlanCoordinator({
     }
 
     if (assignment) {
-      const candidates = await github.listBranchPullRequests(target, assignment.branch, signal);
       checkGitHubDrain(signal);
+      const candidates = await github.listBranchPullRequests(target, assignment.branch, signal);
       const urls = candidates.map((pullRequest) => pullUrl({ ...target, pullRequest }));
       const direction = plan.history.findLast(
         (entry) =>
@@ -405,7 +410,6 @@ export function createPlanCoordinator({
             } catch (error) {
               if (!(error instanceof GitHubResponseError) || error.status !== 404) throw error;
             }
-            checkGitHubDrain(signal);
             if (
               verified &&
               plans.associate(plan, {
@@ -511,6 +515,7 @@ export function createPlanCoordinator({
         return;
     }
     checkGitHubDrain(signal);
+    if (admission?.aborted) return;
     const authorized = plan.history.findLast(
       (entry) => entry.kind === "retry" && entry.assignmentId === assignment?.id,
     );
@@ -550,7 +555,11 @@ export function createPlanCoordinator({
       await dispatch(plan, currentIncrement(plan)!.assignments.at(-1)!, target, config, signal);
   }
 
-  async function pullGate(target: PullRequestTarget, signal?: AbortSignal) {
+  async function pullGate(
+    target: PullRequestTarget,
+    signal?: AbortSignal,
+    unchanged?: () => boolean,
+  ) {
     const repositoryPlans = plans.list(target.repository);
     const bound = repositoryPlans.find((plan) =>
       plan.increments.some(
@@ -564,11 +573,18 @@ export function createPlanCoordinator({
       )
     )
       return undefined;
-    const initial = await github.readPlanPullRequest(target, signal);
+    async function readGate(unchanged?: () => boolean) {
+      return github.readPlanPullRequest(target, signal, undefined, {
+        corroborateMerge: false,
+        observe: observePullRefresh(store, target, unchanged),
+      });
+    }
+    const initial = await readGate(unchanged);
     const increment = bound?.increments.find(
       (item) => item.publication?.pullRequest === target.pullRequest,
     );
     function allows(snapshot: PlanPullRequest) {
+      if (statusOf(snapshot, target.repository) !== "eligible") return false;
       const latestPlans = plans.list(target.repository);
       for (const plan of latestPlans) {
         for (const increment of plan.increments) {
@@ -586,14 +602,9 @@ export function createPlanCoordinator({
     }
     return {
       allows: () => allows(initial),
-      confirm: async (headSha: string) => {
-        const snapshot = await github.readPlanPullRequest(target, signal);
-        return (
-          snapshot.headSha === headSha &&
-          snapshot.state === "open" &&
-          !snapshot.draft &&
-          allows(snapshot)
-        );
+      confirm: async (headSha: string, unchanged: () => boolean) => {
+        const snapshot = await readGate(unchanged);
+        return snapshot.headSha === headSha && allows(snapshot);
       },
       ...(bound && increment
         ? {

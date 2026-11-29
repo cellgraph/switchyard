@@ -1,7 +1,7 @@
 import type { createAgentController } from "./agent-controller.ts";
 import type { PrWorkflowConfig } from "./config.ts";
 import type { GitHubReader, PullRequestTarget } from "./github-api.ts";
-import { checkGitHubDrain, GitHubResponseError } from "./github-app.ts";
+import { checkGitHubDrain, GitHubDrainError, GitHubResponseError } from "./github-app.ts";
 import {
   assignmentTurn,
   findingUrl,
@@ -23,7 +23,12 @@ import {
   verifyDisposition,
   type PublicationReader,
 } from "./pr-evidence.ts";
-import { PullRequestHeadChangedError, statusOf, type createReconciler } from "./reconcile.ts";
+import {
+  observePullRefresh,
+  PullRequestHeadChangedError,
+  statusOf,
+  type createReconciler,
+} from "./reconcile.ts";
 import type { createRexExecution } from "./rex-execution.ts";
 import type { WorkflowStore } from "./store.ts";
 import { isActive, requiredChecksPass, type Workflow } from "./workflow.ts";
@@ -37,6 +42,7 @@ type Dependencies = {
   reconcile: ReturnType<typeof createReconciler>;
   execute: ReturnType<typeof createAgentController>["execute"];
   inspect: ReturnType<typeof createRexExecution>["inspect"];
+  admission?: AbortSignal;
   otherExecutions?: () => string[];
   now?: () => number;
 };
@@ -57,6 +63,7 @@ export function createPrCoordinator({
   reconcile,
   execute,
   inspect,
+  admission,
   otherExecutions = () => [],
   now = Date.now,
 }: Dependencies) {
@@ -88,18 +95,30 @@ export function createPrCoordinator({
     target: PullRequestTarget,
     configuration?: PrWorkflowConfig,
     signal?: AbortSignal,
-    gate?: {
-      allows: () => boolean;
-      confirm: (headSha: string) => Promise<boolean>;
-      implementationExecutionId?: string;
-      implementationProducerId?: number;
-      context?: string;
-    },
+    loadGate?: (unchanged: () => boolean) => Promise<
+      | {
+          allows: () => boolean;
+          confirm: (headSha: string, unchanged: () => boolean) => Promise<boolean>;
+          implementationExecutionId?: string;
+          implementationProducerId?: number;
+          context?: string;
+        }
+      | undefined
+    >,
   ) => {
     const workflow = store.findWorkflow(target.repository, target.pullRequest);
     if (!workflow) return false;
-    checkGitHubDrain(signal);
     const guard = { workflow, version: pr.version(workflow.id) };
+    const wait = () => pr.setReady(guard, false);
+    function coordinationFailed(error: unknown): never {
+      if (!(error instanceof GitHubDrainError || error instanceof PullRequestHeadChangedError))
+        wait();
+      throw error;
+    }
+    const gate =
+      configuration && isActive(workflow) && workflow.githubStatus === "eligible"
+        ? await loadGate?.(() => pr.unchanged(guard)).catch(coordinationFailed)
+        : undefined;
     const assignments = pr.list(workflow.id);
     const pending = assignments.findLast((item) => !item.proof && !item.superseded);
     if (
@@ -118,6 +137,7 @@ export function createPrCoordinator({
       }
       return false;
     }
+    if (!pr.unchanged(guard)) return false;
     const config = configuration;
     const events = pr.events(workflow.id);
     const direction = events.findLast(
@@ -127,33 +147,31 @@ export function createPrCoordinator({
 
     const pause = (reason: string, action: string, references: string[] = []) =>
       pr.pause(guard, { reason, action, references: [reference, ...references] });
-    const wait = () => pr.setReady(guard, false);
     const assignmentRef = (assignment: PrAssignment) => `execution:${assignment.executionId}`;
 
     async function confirmHead() {
       checkGitHubDrain(signal);
       if (!pr.unchanged(guard) || gate?.allows() === false) return false;
+      const observe = observePullRefresh(store, target, () => pr.unchanged(guard));
       const latest = await github.readPullRequest(target, signal);
-      checkGitHubDrain(signal);
-      if (!pr.unchanged(guard)) return false;
+      observe(latest);
       const status = statusOf(latest, target.repository);
       if (latest.headSha !== guard.workflow.headSha || status !== "eligible") {
-        store.transition(guard.workflow.id, {
-          type: "github_pull_request",
-          status,
-          sha: latest.headSha,
-        });
         throw new PullRequestHeadChangedError();
       }
-      return !gate || (await gate.confirm(latest.headSha));
+      return (
+        pr.unchanged(guard) &&
+        (!gate || (await gate.confirm(latest.headSha, () => pr.unchanged(guard))))
+      );
     }
 
     async function refreshChecks() {
       checkGitHubDrain(signal);
       if (!pr.unchanged(guard) || gate?.allows() === false) return false;
       await reconcile(target, signal, false);
-      if (gate && !(await gate.confirm(guard.workflow.headSha))) return false;
-      checkGitHubDrain(signal);
+      if (!pr.unchanged(guard)) return false;
+      if (gate && !(await gate.confirm(guard.workflow.headSha, () => pr.unchanged(guard))))
+        return false;
       return pr.unchanged(guard);
     }
 
@@ -234,10 +252,11 @@ export function createPrCoordinator({
         ...turn,
         prompt: gate?.context ? `${turn.prompt}\n${gate.context}` : turn.prompt,
         ...(signal ? { signal } : {}),
-        confirmLaunch: requiredFailures.length
-          ? async () => (await refreshChecks()) && ciStillApplies()
-          : confirmHead,
+        confirmLaunch: async () =>
+          !admission?.aborted &&
+          (requiredFailures.length ? (await refreshChecks()) && ciStillApplies() : confirmHead()),
         mayLaunch: () =>
+          !admission?.aborted &&
           !signal?.aborted &&
           gate?.allows() !== false &&
           pr.unchanged(guard) &&
@@ -247,7 +266,12 @@ export function createPrCoordinator({
       const claim = parseClaim(assignment, result.result?.structuredOutput);
       if (claim) pr.capture(assignment, claim);
       if (result.execution.status === "not_started" && ciChanged) return pr.unchanged(guard);
-      if (result.execution.status === "not_started" && !signal?.aborted && pr.unchanged(guard))
+      if (
+        result.execution.status === "not_started" &&
+        !admission?.aborted &&
+        !signal?.aborted &&
+        pr.unchanged(guard)
+      )
         throw new Error(
           `Rex assignment ${assignment.executionId} did not start: ${result.execution.reason ?? "No launch evidence."}`,
         );
@@ -683,7 +707,7 @@ export function createPrCoordinator({
           pr.supersede(guard, pending);
         if (requiredChecksPass(workflow) && !accepted.length && (await refreshChecks())) {
           const passes = requiredChecksPass(store.getWorkflow(workflow.id)!);
-          pr.setReady(guard, passes);
+          pr.setReady(guard, passes && gate?.allows() !== false);
           return !passes;
         }
         wait();
@@ -721,7 +745,14 @@ export function createPrCoordinator({
         now() - Date.parse(execution.finishedAt) < retryDelayMs
       )
         return false;
-      if (!(await confirmHead())) return false;
+      if (
+        admission?.aborted ||
+        !(await confirmHead()) ||
+        admission?.aborted ||
+        signal?.aborted ||
+        gate?.allows() === false
+      )
+        return false;
       const { agent, producerId } = config[next.role];
       const assignment = sameTask
         ? execution
@@ -730,8 +761,7 @@ export function createPrCoordinator({
         : pr.reserve(guard, next, agent.agentName, producerId);
       return assignment ? await dispatch(assignment, priorReview) : false;
     } catch (error) {
-      wait();
-      throw error;
+      coordinationFailed(error);
     }
   };
 }
