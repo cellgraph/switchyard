@@ -683,7 +683,7 @@ export function createPrCoordinator({
           pr.supersede(guard, pending);
         if (requiredChecksPass(workflow) && !accepted.length && (await refreshChecks())) {
           const passes = requiredChecksPass(store.getWorkflow(workflow.id)!);
-          pr.setReady(guard, passes);
+          pr.setReady(guard, passes, gate?.allows);
           return !passes;
         }
         wait();

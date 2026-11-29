@@ -507,6 +507,11 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   f.merge(6);
   await f.sweep();
   expect(f.read()).toMatchObject({ state: "completed", revision, blobSha });
+  expect(f.store.notifications().pending()).toMatchObject([
+    { kind: "pr_ready", payload: { increment: 1, assignmentId: first.id, headSha: head } },
+    { kind: "pr_ready", payload: { increment: 2, headSha: secondHead } },
+    { kind: "plan_completed", payload: { increment: 2, headSha: secondHead, mergeSha } },
+  ]);
   expect(f.read().history.map(({ kind }) => kind)).toEqual([
     "approved",
     "assigned",
@@ -594,6 +599,12 @@ it("holds unknown execution until an operator points to a verified PR and Rex co
   f.restart();
   await f.sweep();
   expect(f.read().attention?.reason).toContain("uncertain outcome");
+  expect(f.store.notifications().pending()).toMatchObject([
+    {
+      kind: "plan_attention",
+      payload: { assignmentId: selected.id, reason: f.read().attention?.reason },
+    },
+  ]);
   f.operate({ kind: "retry", assignmentId: selected.id, reason: "Try again." });
   f.operate({ kind: "resume", reason: "Reconcile before retrying." });
   await f.sweep();
@@ -801,6 +812,12 @@ it("records consequential direction and requires a fresh grant for a terminal as
   });
   await f.sweep();
   expect(f.read().attention?.reason).toContain("Choose the supported data format.");
+  expect(f.store.notifications().pending()).toMatchObject([
+    {
+      kind: "plan_attention",
+      payload: { increment: 1, assignmentId: first.id, reason: f.read().attention?.reason },
+    },
+  ]);
   f.operate({ kind: "direction", reason: "Use the format specified in the approved design." });
   f.operate({ kind: "resume", reason: "Direction recorded." });
   await f.sweep();
@@ -874,7 +891,7 @@ it("adds plan tables to Phase D SQLite while preserving existing workflows", () 
     original.close();
     const raw = new DatabaseSync(dbPath);
     raw.exec(
-      "DROP TABLE plan_pull_requests; DROP TABLE plan_executions; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
+      "DROP TABLE notification_outbox; DROP TABLE plan_pull_requests; DROP TABLE plan_executions; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
     );
     raw.close();
     const upgraded = new WorkflowStore(dbPath);
@@ -889,7 +906,14 @@ it("adds plan tables to Phase D SQLite while preserving existing workflows", () 
   }
 });
 
-it("preserves the exact-head handoff when the confirmation gate first observes a merge", async () => {
+it.each([
+  "initial gate",
+  "confirmation gate",
+  "mismatched head",
+  "missing handoff",
+  "unresolved execution",
+  "uncorroborated merge",
+] as const)("reconciles a merge first seen by the plan gate with %s", async (scenario) => {
   const f = await fixture();
   await f.sweep();
   f.publish(1, 5, head);
@@ -898,20 +922,87 @@ it("preserves the exact-head handoff when the confirmation gate first observes a
   await f.sweep();
   const workflow = f.store.findWorkflow(target.repository, 5)!;
   expect(workflow.state).toBe("ready");
+  if (scenario === "missing handoff") {
+    const pr = f.store.prWorkflows();
+    pr.setReady({ workflow, version: pr.version(workflow.id) }, false);
+  }
+  if (scenario === "unresolved execution") {
+    const executionId = f.store.prWorkflows().list(workflow.id)[0]!.executionId;
+    using raw = new DatabaseSync(f.dbPath);
+    raw
+      .prepare("UPDATE agent_executions SET status='unknown', remote_result_digest=NULL WHERE id=?")
+      .run(executionId);
+    raw.prepare("UPDATE pr_assignments SET proof=NULL WHERE execution_id=?").run(executionId);
+  }
+
   const read = f.github.readPlanPullRequest;
   let reads = 0;
+  const gateRead = scenario === "confirmation gate" ? 2 : 1;
   const spy = vi.spyOn(f.github, "readPlanPullRequest").mockImplementation(async (...args) => {
-    if (++reads === 2) f.merge(5);
+    if (++reads === gateRead) {
+      if (scenario === "mismatched head") f.pulls.get(5)!.headSha = secondHead;
+      f.merge(5);
+      if (scenario === "uncorroborated merge") f.mergeEvidence.delete(5);
+    }
     return read(...args);
   });
 
   await f.reconcilePull(5);
-  expect(spy).toHaveBeenCalledTimes(2);
+  expect(spy).toHaveBeenCalledTimes(gateRead);
   await f.sweep();
-  expect(f.store.transitions(workflow.id).at(-1)).toMatchObject({
-    from: "ready",
-    to: "stopped",
-    headSha: head,
+  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
+  if (scenario === "initial gate" || scenario === "confirmation gate") {
+    expect(f.store.transitions(workflow.id).at(-1)).toMatchObject({
+      from: "ready",
+      to: "stopped",
+      headSha: head,
+    });
+    expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+  } else {
+    expect(f.read().increments[0]!.merge).toBeNull();
+    expect(f.read().increments[1]!.assignments).toEqual([]);
+    if (scenario === "uncorroborated merge") {
+      expect(f.errors).toContain(`${target.repository}: GitHub did not identify the PR merge.`);
+      f.merge(5);
+      await f.sweep();
+      expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+      return;
+    }
+    expect(f.read().attention?.reason).toContain(
+      scenario === "unresolved execution"
+        ? "unresolved Phase D execution"
+        : "without a recorded Phase D handoff",
+    );
+  }
+});
+
+it("records one PR event when plan inspection mirrors PR attention", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  const pr = f.store.prWorkflows();
+  const workflow = f.store.findWorkflow(target.repository, 5)!;
+  const attention = {
+    reason: "Review execution needs intervention.",
+    action: "Inspect the execution.",
+    references: [],
+  };
+  pr.pause({ workflow, version: pr.version(workflow.id) }, attention);
+
+  await f.reconcilePull(5);
+  await f.reconcilePull(5);
+  await f.sweep();
+  const [event] = f.store.notifications().pending();
+  expect(f.store.notifications().pending()).toHaveLength(1);
+  expect(event).toMatchObject({
+    kind: "pr_attention",
+    payload: { ...attention, pullRequest: 5, planId: f.read().id, increment: 1, headSha: head },
   });
-  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+  expect(f.store.notifications().acknowledge(event!.id)).toBe(true);
+  const out = vi.spyOn(console, "info").mockImplementation(() => {});
+  await runPlanCommand(["plan", "attention"], f.dbPath, () => {
+    throw new Error("Inspection should use the local database.");
+  });
+  expect(JSON.parse(String(out.mock.lastCall![0]))).toMatchObject([{ attention }]);
 });

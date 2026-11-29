@@ -246,7 +246,9 @@ it.each(["named overrides", "legacy defaults"])(
     expect(JSON.parse(started.result.response).args).toEqual(nativeArgs);
     if (mode === "legacy defaults") {
       using db = new DatabaseSync(join(directory, "local.sqlite"));
-      db.exec("ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version = 23;");
+      db.exec(
+        "DROP TABLE notification_outbox; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version = 23;",
+      );
     }
     writeFileSync(
       agents,

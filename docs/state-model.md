@@ -16,7 +16,7 @@ Phase B2 observes current state and evidence. Review corroboration, autonomous a
 
 ## SQLite baseline
 
-Point `SWITCHYARD_DB_PATH` at an unused or empty file. The store uses application ID `SWYD` and schema version 24. Opening a Phase D schema 22 database adds the approved-plan tables. Upgrading either schema 22 or 23 also adds the optional session reasoning effort in the same transaction and preserves existing records. It rejects incompatible and foreign databases before persistent modification. Archive the previous database and keep it alongside the prior service release for rollback. See the [cutover procedure](autonomous-pr-workflow.md#cutover-and-rollback).
+Point `SWITCHYARD_DB_PATH` at an unused or empty file. The store uses application ID `SWYD` and schema version 25. Opening a Phase D schema 22 database adds the approved-plan tables. Upgrading either schema 22 or 23 also adds the optional session reasoning effort in the same transaction and preserves existing records. Opening schema 22, 23 or 24 adds an empty notification outbox in the upgrade transaction. Existing readiness, attention and history remain visible through the workflow and plan commands. It rejects incompatible and foreign databases before persistent modification. Archive the previous database and keep it alongside the prior service release for rollback. See the [cutover procedure](autonomous-pr-workflow.md#cutover-and-rollback).
 
 SQLite retains workflow identity and history, check snapshots, GitHub observation generations and retry state, review metadata, and native session and execution records. The delivery inbox and replay state were removed. Startup and periodic sweeps recover missed notifications by reading current GitHub state. On restart, live local owners retain their claims. Local claims with lost owners become unknown. For Rex attempts, the controller retrieves the recorded attempt's files and observes the correlated block when available. A valid final file can resolve a held attempt. Missing or conflicting evidence keeps the assignment and session held. See [execution recovery](agent-sessions.md#recovery).
 
@@ -29,3 +29,9 @@ The PR workflow records reserved assignments before dispatch, then uses the exis
 ## Approved plans
 
 An approved-plan record stores the repository, exact commit and blob SHA, approved increment scopes, and operator history. Each increment keeps its assignment and execution references, corroborated PR, and observed merge. SQLite permits one running or attention-held plan per repository and one increment per associated PR. The plan reuses Phase D's current-head readiness and GitHub lifecycle observations before advancing. See the [approved-plan operating guide](approved-plan-workflow.md).
+
+## Notification outbox
+
+Readiness and PR attention events use the recorded workflow transition ID. Plan attention and final completion use the committed plan version. The source change and the event commit together. Associated PR attention is shown in both workflow and plan inspection and produces one PR event.
+
+Each event retains its transition time and context. Pending events remain eligible until delivery is acknowledged, including after a hold, head change or resolution. Delivery acknowledgments update the outbox only. The workflow and plan records govern dispatch, current attention and acceptance.
