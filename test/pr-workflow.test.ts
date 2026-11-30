@@ -1198,6 +1198,12 @@ describe("autonomous PR coordination", () => {
     await f.tick();
     await f.tick();
 
+    expect(f.calls[1]?.prompt).toMatch(
+      /published commit SHA as publishedHeadSha, even if the PR head has advanced since publication/,
+    );
+    expect(f.calls[1]?.prompt).toContain(
+      "Return null as publishedHeadSha only if you cannot establish verified publication.",
+    );
     const revision = f.assignments.at(-1)!;
     const mergeCommit = {
       ...(f.commits.get(published!) as object),
