@@ -330,31 +330,58 @@ export async function runController({
   const workerId = claim.record.id;
   const report = (event: string, details = {}) =>
     log({ timestamp: at(), workerId, event, ...details });
-  const periodic = onceOnly
-    ? undefined
-    : setInterval(controller.scheduleSweep, reconcileIntervalMs);
+  const work = { sweepPending: false };
+  let unavailableSince = claim.record.fullSweepUnavailableSince ?? null;
+  const scheduleSweep = () => {
+    work.sweepPending = true;
+    controller.scheduleSweep();
+  };
+  const periodic = onceOnly ? undefined : setInterval(scheduleSweep, reconcileIntervalMs);
   const stopTimer = () => clearInterval(periodic);
-  signal.addEventListener("abort", stopTimer, { once: true });
+  const recordStopping = () => {
+    stopTimer();
+    store.updateWorker(workerId, { stoppingAt: at() });
+  };
+  signal.addEventListener("abort", recordStopping, { once: true });
   try {
     report("worker_started", {
       pid: process.pid,
       repositories,
       interruptedRun: claim.interruptedRun,
     });
-    controller.scheduleSweep();
+    scheduleSweep();
     while (!signal.aborted) {
       await controller.waitForWork();
       if (signal.aborted) break;
-      store.updateWorker(workerId, { lastPassStartedAt: at() });
+      const full = work.sweepPending;
+      work.sweepPending = false;
+      const started = at();
+      if (full) unavailableSince ??= started;
+      store.updateWorker(workerId, {
+        lastPassStartedAt: started,
+        ...(full && { fullSweepUnavailableSince: unavailableSince }),
+      });
       const succeeded = await controller.runPass();
-      store.updateWorker(workerId, { lastPassFinishedAt: at(), lastPassSucceeded: succeeded });
+      const finished = at();
+      if (full && succeeded && !signal.aborted) unavailableSince = null;
+      store.updateWorker(workerId, {
+        lastPassFinishedAt: finished,
+        lastPassSucceeded: succeeded,
+        ...(full &&
+          !signal.aborted && {
+            lastFullSweepAt: finished,
+            lastFullSweepSucceeded: succeeded,
+            fullSweepUnavailableSince: unavailableSince,
+            ...(succeeded && { lastSuccessfulFullSweepAt: finished }),
+          }),
+      });
       report("reconciliation_finished", { succeeded });
       if (onceOnly) return succeeded;
     }
     return false;
   } finally {
     stopTimer();
-    signal.removeEventListener("abort", stopTimer);
+    signal.removeEventListener("abort", recordStopping);
     store.updateWorker(workerId, { stoppedAt: at() });
     report("worker_stopped", { interrupted: signal.aborted });
   }

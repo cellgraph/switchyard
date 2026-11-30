@@ -9,6 +9,8 @@ import { createRexExecution } from "./rex-execution.ts";
 import { WorkflowStore } from "./store.ts";
 
 const usage = [
+  "Usage (JSON output):",
+  "Read-only: status. Changes state: run (dispatch), inspect (reconcile), cancel, recover.",
   "agent run --provider codex|claude-code [--cwd DIR] [--model MODEL] [--config-dir DIR] --prompt FILE [--schema FILE]",
   "agent run --agent NAME --agents FILE --prompt FILE [--schema FILE]",
   "agent run --session SESSION_ID --prompt FILE [--schema FILE]",
@@ -16,12 +18,17 @@ const usage = [
   "agent inspect EXECUTION_ID",
   "agent cancel EXECUTION_ID",
   "agent recover",
+  "Run also accepts --assignment ID and --execution ID. Read the guide with switchyard --guide (docs/cli.md).",
 ].join("\n");
 
 export async function runAgentCommand(args: string[], dbPath: string): Promise<boolean> {
   if (args[0] !== "agent") return false;
 
   const [, command, ...rest] = args;
+  if (!command || command === "--help" || command === "-h" || rest[0] === "--help") {
+    console.info(usage);
+    return true;
+  }
   if (command === "run") {
     const { values } = parseArgs({
       args: rest,
@@ -113,7 +120,7 @@ export async function runAgentCommand(args: string[], dbPath: string): Promise<b
     (command !== "recover" || rest.length !== 0)
   )
     throw new Error(usage);
-  const store = new WorkflowStore(dbPath);
+  const store = new WorkflowStore(dbPath, command === "status", true);
   try {
     const executions = store.agentExecutions();
     const remote = createRexExecution(executions);

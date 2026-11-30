@@ -247,7 +247,7 @@ it.each(["named overrides", "legacy defaults"])(
     if (mode === "legacy defaults") {
       using db = new DatabaseSync(join(directory, "local.sqlite"));
       db.exec(
-        "DROP TABLE notification_outbox; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version = 23;",
+        "DROP TABLE notification_outbox; DROP TABLE notification_sender; ALTER TABLE workflows DROP COLUMN github_observed_at; ALTER TABLE workflows DROP COLUMN checks_observed_at; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version = 23;",
       );
     }
     writeFileSync(

@@ -1103,7 +1103,7 @@ it("adds plan tables to Phase D SQLite while preserving existing workflows", () 
     original.close();
     const raw = new DatabaseSync(dbPath);
     raw.exec(
-      "DROP TABLE notification_outbox; DROP TABLE plan_pull_requests; DROP TABLE plan_executions; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
+      "DROP TABLE notification_outbox; DROP TABLE notification_sender; ALTER TABLE workflows DROP COLUMN github_observed_at; ALTER TABLE workflows DROP COLUMN checks_observed_at; DROP TABLE plan_pull_requests; DROP TABLE plan_executions; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
     );
     raw.close();
     const upgraded = new WorkflowStore(dbPath);
@@ -1141,7 +1141,7 @@ it("records one PR event when plan inspection mirrors PR attention", async () =>
     kind: "pr_attention",
     payload: { ...attention, pullRequest: 5, planId: f.read().id, increment: 1, headSha: head },
   });
-  expect(f.store.notifications().acknowledge(event!.id)).toBe(true);
+  expect(f.store.notifications().delivered(event!.id, 1, new Date().toISOString())).toBe(true);
   const out = vi.spyOn(console, "info").mockImplementation(() => {});
   await runPlanCommand(["plan", "attention"], f.dbPath, () => {
     throw new Error("Inspection should use the local database.");

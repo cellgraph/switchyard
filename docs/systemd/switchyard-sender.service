@@ -1,0 +1,27 @@
+[Unit]
+Description=Switchyard Telegram notification sender
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=switchyard
+Group=switchyard
+WorkingDirectory=/opt/switchyard/current
+Environment=SWITCHYARD_DB_PATH=/var/lib/switchyard/phase-d.sqlite
+EnvironmentFile=/etc/switchyard/telegram.env
+RuntimeDirectory=switchyard-sender
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/flock --no-fork --nonblock /run/switchyard-sender/consumer.lock /opt/switchyard/toolchain/bin/node src/sender.ts
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/switchyard
+
+[Install]
+WantedBy=multi-user.target

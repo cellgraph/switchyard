@@ -643,3 +643,56 @@ describe("repository configuration", () => {
     expect(() => loadConfig(configPath)).toThrow();
   });
 });
+
+it("records only completed full sweeps as recovery and retains a failed sweep across a restart", async () => {
+  const origin = Date.parse("2026-11-30T00:00:00Z");
+  let now = origin;
+  let finished = Promise.withResolvers<void>();
+  const runWorker = (controller: ReturnType<typeof createController>, onceOnly: boolean) =>
+    runController({
+      controller,
+      store,
+      repositories,
+      onceOnly,
+      signal: abort.signal,
+      reconcileIntervalMs: 60_000,
+      now: () => now,
+      log: ({ event }) => {
+        if (event === "reconciliation_finished") finished.resolve();
+      },
+    });
+  const listing = vi.mocked(reader.listOpenPullRequests);
+  listing.mockRejectedValue(new Error("Unavailable discovery"));
+  const controller = makeController();
+  const initial = runWorker(controller, false);
+  try {
+    await finished.promise;
+    expect(store.workerRecord()).toMatchObject({
+      lastFullSweepSucceeded: false,
+      lastFullSweepAt: new Date(origin).toISOString(),
+      fullSweepUnavailableSince: new Date(origin).toISOString(),
+    });
+    finished = Promise.withResolvers<void>();
+    now += 60_000;
+    controller.notify({ ...first, pullRequest: 1 });
+    await finished.promise;
+    expect(store.workerRecord()).toMatchObject({
+      lastPassSucceeded: true,
+      lastFullSweepSucceeded: false,
+      fullSweepUnavailableSince: new Date(origin).toISOString(),
+    });
+  } finally {
+    abort.abort();
+    await initial;
+  }
+  now += 60_000;
+  abort = new AbortController();
+  expect(await runWorker(makeController(), true)).toBe(false);
+  expect(store.workerRecord()?.fullSweepUnavailableSince).toBe(new Date(origin).toISOString());
+  listing.mockResolvedValue([]);
+  now += 60_000;
+  abort = new AbortController();
+  expect(await runWorker(makeController(), true)).toBe(true);
+  expect(store.workerRecord()?.fullSweepUnavailableSince).toBeFalsy();
+  expect(store.workerRecord()?.lastSuccessfulFullSweepAt).toBe(new Date(now).toISOString());
+});

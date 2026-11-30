@@ -4,11 +4,13 @@ import { statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { agentSchema, createAgentStore } from "./agent-store.ts";
 import type { GitHubRateLimits, GitHubRateLimitState, GitHubRepository } from "./github-app.ts";
+import { controllerHealth } from "./operational-health.ts";
 import { createNotificationStore, notificationSchema } from "./notification-store.ts";
 import { createPlanStore, planSchema } from "./plan-store.ts";
 import { createPrStore, prSchema } from "./pr-store.ts";
 import { createReviewStore, reviewSchema } from "./review-store.ts";
 import {
+  isActive,
   transitionWorkflow,
   type CheckEvidence,
   type Workflow,
@@ -19,7 +21,7 @@ export type GitHubObservationWriter = {
   transition(id: string, command: WorkflowCommand): Workflow;
 };
 
-type WorkerRecord = {
+export type WorkerRecord = {
   id: string;
   pid: number;
   startedAt: string;
@@ -29,6 +31,11 @@ type WorkerRecord = {
   lastPassStartedAt: string | null;
   lastPassFinishedAt: string | null;
   lastPassSucceeded: boolean | null;
+  lastFullSweepAt?: string;
+  lastFullSweepSucceeded?: boolean;
+  lastSuccessfulFullSweepAt?: string;
+  fullSweepUnavailableSince?: string | null;
+  stoppingAt?: string;
 };
 
 export function localProcessAlive(pid: number | null): boolean {
@@ -45,8 +52,8 @@ export function localProcessAlive(pid: number | null): boolean {
 }
 
 const applicationId = 0x53575944; // SWYD
-const schemaVersion = 25;
-const upgradeVersions = [22, 23, 24];
+const schemaVersion = 26;
+const upgradeVersions = [22, 23, 24, 25];
 const unsupportedDatabase =
   "Unsupported Switchyard database identity or schema version. Use a fresh SWITCHYARD_DB_PATH for this implementation.";
 
@@ -64,6 +71,7 @@ const schema = `
     state TEXT NOT NULL, head_sha TEXT NOT NULL, required_checks TEXT,
     checks TEXT NOT NULL DEFAULT '[]', github_status TEXT,
     escalation_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    github_observed_at TEXT, checks_observed_at TEXT,
     UNIQUE(repository, pull_request)
   );
   CREATE TABLE transitions (
@@ -96,10 +104,23 @@ const schema = `
 
 export class WorkflowStore {
   readonly #db: DatabaseSync;
+  #hasReasoningEffort = true;
 
-  constructor(path = ":memory:") {
-    this.#db = new DatabaseSync(path, { timeout: 5_000 });
+  constructor(path = ":memory:", readOnly = false, allowLegacyRead = false) {
+    this.#db = new DatabaseSync(path, { timeout: 5_000, readOnly });
+
     try {
+      if (readOnly) {
+        const { id, version } = databaseIdentity(this.#db);
+        if (
+          id !== applicationId ||
+          (version !== schemaVersion && !(allowLegacyRead && upgradeVersions.includes(version)))
+        )
+          throw new Error(unsupportedDatabase);
+        this.#hasReasoningEffort = version >= 24;
+        this.#db.exec("BEGIN");
+        return;
+      }
       this.#initialize();
       this.#db.exec(
         "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
@@ -112,6 +133,18 @@ export class WorkflowStore {
 
   close(): void {
     this.#db.close();
+  }
+
+  recordSenderProgress(now: number) {
+    this.#transaction(() => {
+      const at = new Date(now).toISOString();
+      const outbox = this.notifications();
+      const health = controllerHealth(this.workerRecord(), now);
+      if (health.staleOnset !== null) outbox.health("stale_progress", health.staleOnset, at);
+      if (health.unavailableOnset !== null)
+        outbox.health("full_sweep_unavailable", health.unavailableOnset, at);
+      outbox.senderProgress(at);
+    });
   }
 
   workerRecord(): WorkerRecord | null {
@@ -133,6 +166,14 @@ export class WorkflowStore {
         lastPassStartedAt: null,
         lastPassFinishedAt: null,
         lastPassSucceeded: null,
+        ...(previous?.lastFullSweepAt && { lastFullSweepAt: previous.lastFullSweepAt }),
+        ...(previous?.lastFullSweepSucceeded !== undefined && {
+          lastFullSweepSucceeded: previous.lastFullSweepSucceeded,
+        }),
+        ...(previous?.lastSuccessfulFullSweepAt && {
+          lastSuccessfulFullSweepAt: previous.lastSuccessfulFullSweepAt,
+        }),
+        fullSweepUnavailableSince: previous?.fullSweepUnavailableSince ?? null,
       };
       this.#db
         .prepare("INSERT OR REPLACE INTO controller_worker VALUES (1, ?)")
@@ -144,10 +185,7 @@ export class WorkflowStore {
   updateWorker(
     id: string,
     updates: Partial<
-      Pick<
-        WorkerRecord,
-        "stoppedAt" | "lastPassStartedAt" | "lastPassFinishedAt" | "lastPassSucceeded"
-      >
+      Omit<WorkerRecord, "id" | "pid" | "startedAt" | "repositories" | "reconcileIntervalMs">
     >,
   ): void {
     const result = this.#db
@@ -247,6 +285,14 @@ export class WorkflowStore {
     return this.#transaction(() => this.#transition(id, command));
   }
 
+  workflowObservation(id: string) {
+    return this.#db
+      .prepare(
+        "SELECT github_observed_at AS githubObservedAt, checks_observed_at AS checksObservedAt FROM workflows WHERE id=?",
+      )
+      .get(id) as { githubObservedAt: string | null; checksObservedAt: string | null };
+  }
+
   prWorkflows() {
     return createPrStore(
       this.#db,
@@ -257,8 +303,7 @@ export class WorkflowStore {
   }
 
   notifications() {
-    const { pending, acknowledge } = createNotificationStore(this.#db);
-    return { pending, acknowledge };
+    return createNotificationStore(this.#db);
   }
 
   plans() {
@@ -299,7 +344,12 @@ export class WorkflowStore {
   }
 
   agentExecutions() {
-    return createAgentStore(this.#db, (run) => this.#transaction(run), localProcessAlive);
+    return createAgentStore(
+      this.#db,
+      (run) => this.#transaction(run),
+      localProcessAlive,
+      this.#hasReasoningEffort,
+    );
   }
 
   #transition(id: string, command: WorkflowCommand): Workflow {
@@ -307,8 +357,16 @@ export class WorkflowStore {
     if (!current) throw new Error(`Workflow ${id} does not exist.`);
     const result = transitionWorkflow(current, command);
     const w = result.workflow;
-    if (JSON.stringify(w) === JSON.stringify(current)) return w;
     const now = new Date().toISOString();
+    if (command.type === "github_pull_request")
+      this.#db.prepare("UPDATE workflows SET github_observed_at=? WHERE id=?").run(now, id);
+    if (command.type === "head_changed")
+      this.#db.prepare("UPDATE workflows SET github_observed_at=NULL WHERE id=?").run(id);
+    if (w.headSha !== current.headSha || !isActive(w) || command.type === "resume")
+      this.#db.prepare("UPDATE workflows SET checks_observed_at=NULL WHERE id=?").run(id);
+    if (command.type === "checks_received")
+      this.#db.prepare("UPDATE workflows SET checks_observed_at=? WHERE id=?").run(now, id);
+    if (JSON.stringify(w) === JSON.stringify(current)) return w;
     this.#db
       .prepare(
         `UPDATE workflows SET state=?, head_sha=?, required_checks=?, checks=?, escalation_reason=?, github_status=?, updated_at=? WHERE id=?`,
@@ -402,9 +460,20 @@ export class WorkflowStore {
         if (version < 24)
           this.#db.exec("ALTER TABLE agent_sessions ADD COLUMN reasoning_effort TEXT");
         this.#db.exec(`
-          ${notificationSchema}
-          PRAGMA user_version = ${schemaVersion};
+          ALTER TABLE workflows ADD COLUMN github_observed_at TEXT;
+          ALTER TABLE workflows ADD COLUMN checks_observed_at TEXT;
         `);
+        if (version === 25) {
+          this.#db.exec(`
+            DROP INDEX pending_notifications;
+            ALTER TABLE notification_outbox RENAME TO previous_outbox;
+            ${notificationSchema}
+            INSERT INTO notification_outbox(id, kind, source_id, episode, payload, created_at, delivered_at)
+              SELECT id, kind, source_id, episode, payload, created_at, delivered_at FROM previous_outbox;
+            DROP TABLE previous_outbox;
+          `);
+        } else this.#db.exec(notificationSchema);
+        this.#db.exec(`PRAGMA user_version = ${schemaVersion}`);
         return;
       }
       if (

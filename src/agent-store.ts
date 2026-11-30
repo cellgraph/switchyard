@@ -85,6 +85,7 @@ export function createAgentStore(
   db: DatabaseSync,
   transaction: <T>(run: () => T) => T,
   ownerAlive: (pid: number) => boolean,
+  hasReasoningEffort = true,
 ) {
   function get(id: string): ExecutionRecord | null {
     const row = db
@@ -144,7 +145,7 @@ export function createAgentStore(
       .prepare(
         `
       SELECT id, agent_name AS agentName, rex_config AS rex, provider, working_directory AS workingDirectory, model,
-             reasoning_effort AS reasoningEffort, config_directory AS configDirectory, native_id AS nativeId, created_at AS createdAt
+             ${hasReasoningEffort ? "reasoning_effort" : "NULL"} AS reasoningEffort, config_directory AS configDirectory, native_id AS nativeId, created_at AS createdAt
       FROM agent_sessions WHERE id=?
     `,
       )
@@ -227,6 +228,14 @@ export function createAgentStore(
         .prepare("SELECT id FROM agent_executions WHERE assignment_id=? ORDER BY rowid")
         .all(assignmentId)
         .map((row) => get(String(row.id))!);
+    },
+    active(): ExecutionRecord[] {
+      return db
+        .prepare(
+          "SELECT id FROM agent_executions WHERE status IN ('running','unknown') ORDER BY rowid",
+        )
+        .all()
+        .map(({ id }) => get(String(id))!);
     },
     unresolvedRemote(): string[] {
       return db

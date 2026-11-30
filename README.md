@@ -18,6 +18,8 @@ The [agent CLI](docs/agent-sessions.md) supports explicit local and Rex-placed C
 
 Development and testing use a separate SQLite database. See the [state model](docs/state-model.md#sqlite-baseline) for database compatibility.
 
+See the [CLI operating guide](docs/cli.md) for local inspection, JSON output, operator actions and Telegram delivery.
+
 ## Development environment
 
 - Node.js 26 LTS (see `.node-version`).

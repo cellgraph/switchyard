@@ -2,7 +2,9 @@ import { loadConfig } from "./config.ts";
 import { positiveInteger, repositoryName } from "./github-data.ts";
 import { WorkflowStore } from "./store.ts";
 
-const usage = `Usage:
+const usage = `Usage (JSON output):
+Read-only: list, attention, inspect. All other operations change state.
+Read the guide with switchyard --guide (docs/cli.md).
   workflow list
   workflow attention
   workflow inspect OWNER/REPO#NUMBER
@@ -18,11 +20,11 @@ const usage = `Usage:
 export function runPrCommand(args: string[], dbPath: string): boolean {
   if (args[0] !== "workflow") return false;
   const [, command, locator, ...details] = args;
-  if (!command || command === "--help") {
+  if (!command || command === "--help" || command === "-h" || locator === "--help") {
     console.info(usage);
     return true;
   }
-  const store = new WorkflowStore(dbPath);
+  const store = new WorkflowStore(dbPath, ["list", "attention", "inspect"].includes(command));
   try {
     const pr = store.prWorkflows();
     const summary = (workflow: NonNullable<ReturnType<WorkflowStore["getWorkflow"]>>) => ({
