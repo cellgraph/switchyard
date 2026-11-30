@@ -107,7 +107,7 @@ export function createReconciler(
     function recordChecks(
       observation: GitHubObservationWriter,
       current: Workflow,
-      evidence: CheckEvidence[],
+      evidence: CheckEvidence[] | null,
     ) {
       observation.transition(current.id, {
         type: "checks_received",
@@ -119,7 +119,7 @@ export function createReconciler(
     function clearCurrentChecks() {
       apply((observation) => {
         const current = findWorkflow();
-        if (isActive(current)) recordChecks(observation, current, []);
+        if (isActive(current)) recordChecks(observation, current, null);
       });
     }
 
@@ -175,7 +175,7 @@ export function createReconciler(
         if (activeAtEnd && headChanged && !isActive(tracked)) return;
         const updated = observe(latest, latestStatus, observation);
         if (activeAtEnd && updated && !headChanged)
-          recordChecks(observation, updated, checks ?? []);
+          recordChecks(observation, updated, checks ?? null);
       });
 
       const retry = githubRetryError([checkError]);

@@ -68,13 +68,27 @@ it("reports the same exact-head checks and attention in text and JSON from a rea
         ci: {
           headSha: fixture.headSha,
           observedAt: expect.any(String),
+          state: "observed",
           requiredChecks: [
             { name: "Quality checks", outcome: "passed" },
             { name: "Release smoke test", outcome: "missing" },
           ],
         },
         attention: fixture.attention,
-        assignments: [{ executions: [{ id: fixture.executionId, status: "unknown" }] }],
+        assignments: [
+          {
+            role: "reviewer",
+            executions: [
+              {
+                id: fixture.executionId,
+                status: "unknown",
+                startedAt: expect.any(String),
+                reason: "Connection lost during publication.",
+                sessionId: expect.any(String),
+              },
+            ],
+          },
+        ],
       },
     ],
     reconciliation: { startedAt: null, lastCompletedAt: null, lastOutcome: null },
@@ -90,6 +104,8 @@ it("reports the same exact-head checks and attention in text and JSON from a rea
     "Quality checks: passed",
     "Exact-head review evidence missing",
     "reviews 1/3",
+    "Connection lost during publication.",
+    "(reviewer)",
     "Release smoke test: missing",
   ])
     expect(text.stdout).toContain(evidence);
@@ -152,6 +168,7 @@ it("includes committed live WAL observations and invalidates evidence when the h
       ci: {
         headSha: newHead,
         observedAt: null,
+        state: "unrecorded",
         requiredChecks: [{ outcome: "missing" }, { outcome: "missing" }],
       },
     });

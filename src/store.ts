@@ -307,7 +307,7 @@ export class WorkflowStore {
       ci:
         typeof row?.checks_observation === "string"
           ? (JSON.parse(row.checks_observation) as {
-              observedAt: string;
+              observedAt: string | null;
               checks: CheckEvidence[];
               requiredChecks: string[] | null;
             })
@@ -387,12 +387,14 @@ export class WorkflowStore {
     if (w.headSha !== current.headSha)
       this.#db.prepare("UPDATE workflows SET checks_observation=NULL WHERE id=?").run(id);
     if (command.type === "checks_received")
-      this.#db
-        .prepare("UPDATE workflows SET checks_observation=? WHERE id=?")
-        .run(
-          JSON.stringify({ observedAt: now, checks: w.checks, requiredChecks: w.requiredChecks }),
-          id,
-        );
+      this.#db.prepare("UPDATE workflows SET checks_observation=? WHERE id=?").run(
+        JSON.stringify({
+          observedAt: command.evidence === null ? null : now,
+          checks: w.checks,
+          requiredChecks: w.requiredChecks,
+        }),
+        id,
+      );
     if (JSON.stringify(w) === JSON.stringify(current)) return w;
     this.#db
       .prepare(
@@ -430,7 +432,7 @@ export class WorkflowStore {
       );
     }
     if (command.type === "checks_received")
-      for (const check of command.evidence)
+      for (const check of command.evidence ?? [])
         this.#db
           .prepare(
             "INSERT INTO check_snapshots (workflow_id, name, sha, outcome, captured_at) VALUES (?, ?, ?, ?, ?)",

@@ -42,6 +42,7 @@ export function operationalStatus(store: WorkflowStore, now = Date.now()) {
     const { githubObservedAt, ci } = store.workflowObservation(id);
     const requiredChecks = ci ? ci.requiredChecks : workflow.requiredChecks;
     const checks = ci?.checks ?? workflow.checks;
+    const ciUnavailable = ci?.observedAt === null;
     const inspect = `workflow inspect ${identity.repository}#${identity.pullRequest}`;
     const recordedAttention = pr.attention(id);
     const assignments = pr.list(id);
@@ -83,12 +84,13 @@ export function operationalStatus(store: WorkflowStore, now = Date.now()) {
         ci: {
           headSha,
           observedAt: ci?.observedAt ?? null,
+          state: ciUnavailable ? "unavailable" : ci ? "observed" : "unrecorded",
           requiredChecks:
             requiredChecks?.map((name) => ({
               name,
               outcome:
                 checks.find((check) => check.name === name && check.sha === headSha)?.outcome ??
-                "missing",
+                (ciUnavailable ? "unavailable" : "missing"),
             })) ?? null,
         },
         attention:
@@ -244,7 +246,7 @@ export function statusText(status: ReturnType<typeof operationalStatus>) {
   for (const workflow of status.workflows) {
     lines.push(
       `PR ${workflow.repository}#${workflow.pullRequest} (${workflow.githubStatus ?? "unknown"}, ${workflow.state}), head ${workflow.headSha}.`,
-      `  GitHub observation ${workflow.githubObservedAt ?? "unknown"}. CI observation ${workflow.ci.observedAt ?? "unknown"}.`,
+      `  GitHub observation ${workflow.githubObservedAt ?? "unknown"}. CI observation ${workflow.ci.observedAt ?? workflow.ci.state}.`,
       `  Inspect with ${workflow.inspect}.`,
     );
     const { review, allowances } = workflow;

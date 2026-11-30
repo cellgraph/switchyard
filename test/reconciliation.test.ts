@@ -12,6 +12,7 @@ import { createController, runController, workerStatus } from "../src/controller
 import { pullRequestRetryKey } from "../src/github-app.ts";
 import type { GitHubReader, PullRequestState } from "../src/github-api.ts";
 import { createReconciler } from "../src/reconcile.ts";
+import { operationalStatus, statusText } from "../src/status.ts";
 import { WorkflowStore } from "../src/store.ts";
 import type { CheckEvidence } from "../src/workflow.ts";
 import { crashAfterSession } from "./fixtures/execution.ts";
@@ -308,20 +309,46 @@ describe("shared reconciliation", () => {
     },
   );
 
-  it.each(["CI", "final PR read"] as const)(
-    "clears current checks when the %s fails",
+  it.each(["initial PR read", "CI", "final PR read"] as const)(
+    "invalidates passing checks and reports CI unavailable when the %s fails",
     async (read) => {
-      const reconcile = createReconciler(store, reader);
+      const reconcile = createReconciler(store, reader, () => ["CI"]);
       await reconcile(first);
-      expect(get()?.checks).toHaveLength(1);
-      if (read === "CI")
+      store
+        .prWorkflows()
+        .setReady({ workflow: get()!, version: store.prWorkflows().version(get()!.id) }, true);
+      expect(get()).toMatchObject({ state: "ready", checks: [{ outcome: "passed" }] });
+      vi.mocked(reader.readChecks).mockClear();
+      if (read === "initial PR read")
+        vi.mocked(reader.readPullRequest).mockRejectedValueOnce(new Error("read failed"));
+      else if (read === "CI")
         vi.mocked(reader.readChecks).mockRejectedValueOnce(new Error("read failed"));
       else
         vi.mocked(reader.readPullRequest)
           .mockResolvedValueOnce(openPull(first.repository))
           .mockRejectedValueOnce(new Error("read failed"));
       await expect(reconcile(first)).rejects.toThrow("read failed");
+      if (read === "initial PR read") expect(reader.readChecks).not.toHaveBeenCalled();
       expect(get()).toMatchObject({ state: "awaiting_review", headSha: headA, checks: [] });
+      const unavailable = operationalStatus(store);
+      expect(unavailable.workflows[0]?.ci).toEqual({
+        headSha: headA,
+        state: "unavailable",
+        observedAt: null,
+        requiredChecks: [{ name: "CI", outcome: "unavailable" }],
+      });
+      expect(statusText(unavailable)).toContain("CI observation unavailable.");
+
+      vi.mocked(reader.readChecks).mockResolvedValueOnce([]);
+      await reconcile(first);
+      const observed = operationalStatus(store);
+      expect(observed.workflows[0]?.ci).toEqual({
+        headSha: headA,
+        state: "observed",
+        observedAt: expect.any(String),
+        requiredChecks: [{ name: "CI", outcome: "missing" }],
+      });
+      expect(statusText(observed)).toContain("Required CI CI: missing.");
     },
   );
 

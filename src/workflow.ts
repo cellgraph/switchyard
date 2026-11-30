@@ -22,7 +22,7 @@ export type Workflow = {
 export type WorkflowCommand =
   | { type: "head_changed"; sha: string }
   | { type: "github_pull_request"; sha: string; status: GitHubPullRequestStatus }
-  | { type: "checks_received"; evidence: CheckEvidence[]; configuredNames: string[] | null }
+  | { type: "checks_received"; evidence: CheckEvidence[] | null; configuredNames: string[] | null }
   | { type: "readiness"; ready: boolean }
   | { type: "resume"; reason: string }
   | { type: "escalate"; reason: string }
@@ -84,9 +84,9 @@ export function transitionWorkflow(current: Workflow, command: WorkflowCommand):
     case "checks_received":
       if (!isActive(current))
         throw new InvalidTransitionError("Cannot record current checks for an inactive workflow.");
-      if (command.evidence.some((check) => check.sha !== current.headSha))
+      if (command.evidence?.some((check) => check.sha !== current.headSha))
         throw new InvalidTransitionError("Check evidence must match the current head SHA.");
-      next.checks = command.evidence;
+      next.checks = command.evidence ?? [];
       next.requiredChecks = command.configuredNames;
       if (next.state === "ready" && !requiredChecksPass(next)) next.state = "awaiting_review";
       break;
@@ -158,6 +158,7 @@ function transitionReason(command: WorkflowCommand, headSha: string): string {
     case "github_pull_request":
       return `github_pull_request ${command.status} at ${command.sha}`;
     case "checks_received":
+      if (command.evidence === null) return `checks unavailable for ${headSha}`;
       return `checks_received for ${headSha}: ${command.evidence.map((check) => `${check.name}=${check.outcome}`).join(", ") || "no check evidence"}`;
     case "readiness":
       return command.ready
