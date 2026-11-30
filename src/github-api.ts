@@ -44,6 +44,12 @@ export type PlanGitHubReader = Pick<
   | "readComparison"
 >;
 
+export class GitHubMergeEvidenceError extends Error {
+  constructor() {
+    super("GitHub did not identify the PR merge.");
+  }
+}
+
 function readPullRequestState(data: unknown, target: PullRequestTarget): PullRequestState {
   const pullRequest = object(data);
   const head = object(pullRequest?.head);
@@ -185,9 +191,11 @@ export function createGitHubReader(
       target: PullRequestTarget,
       signal?: AbortSignal,
       retryScope?: "repository",
+      observeMerge?: (snapshot: PullRequestState) => void,
     ): Promise<PlanPullRequest> {
       const data = await pullData(target, signal, retryScope);
       const snapshot = readPullRequestState(data, target);
+      if (snapshot.merged) observeMerge?.(snapshot);
       const pull = object(data)!;
       const headRef = object(pull.head)?.ref;
       const baseRef = object(pull.base)?.ref;
@@ -206,7 +214,7 @@ export function createGitHubReader(
       let merge = null;
       if (snapshot.merged) {
         if (!gitHubDate(mergedAt) || !positiveInteger(mergedBy))
-          throw new Error("GitHub did not identify the PR merge.");
+          throw new GitHubMergeEvidenceError();
         // The versioned REST pull request omits merge_commit_sha.
         const evidence = object(await client.readPlanMerge(target, signal, retryScope));
         const repository = object(evidence?.repository);
@@ -219,9 +227,10 @@ export function createGitHubReader(
           commitSha(mergedPull.headRefOid) !== snapshot.headSha ||
           !gitHubDate(mergedPull.mergedAt) ||
           Date.parse(mergedPull.mergedAt) !== Date.parse(mergedAt) ||
-          !mergeSha
+          !mergeSha ||
+          (pull.merge_commit_sha != null && commitSha(pull.merge_commit_sha) !== mergeSha)
         )
-          throw new Error("GitHub did not identify the PR merge.");
+          throw new GitHubMergeEvidenceError();
         merge = { mergeSha, mergedAt, mergedBy };
       }
       return { ...snapshot, headRef, baseRef, authorId, createdAt, merge };

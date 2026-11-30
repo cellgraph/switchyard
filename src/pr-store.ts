@@ -156,6 +156,18 @@ export function createPrStore(
         return { ...event, reason: recovery.reason, recovery };
       });
     },
+    resumedOutcomeRecovery(id: string, executionId: string) {
+      const events = this.events(id);
+      const request = events.findLast(
+        (event) => event.recovery?.executionId === executionId && !event.recovery.confirmedBy,
+      );
+      // A new resume after a refused recovery needs fresh operator evidence.
+      if (
+        request &&
+        events.filter((event) => event.kind === "resume" && event.id > request.id).length === 1
+      )
+        return request;
+    },
     operate(id: string, action: OperatorAction) {
       return transaction(() => {
         const workflow = findWorkflow(id);
@@ -256,11 +268,14 @@ export function createPrStore(
         writeAttention(guard.workflow.id, entry);
       });
     },
-    setReady(guard: Guard, ready: boolean) {
+    setReady(guard: Guard, ready: boolean, allows: () => boolean = () => true) {
       transaction(() => {
         if (!unchanged(guard)) return;
         const current = findWorkflow(guard.workflow.id)!;
-        transition(current.id, { type: "readiness", ready: ready && requiredChecksPass(current) });
+        transition(current.id, {
+          type: "readiness",
+          ready: ready && allows() && requiredChecksPass(current),
+        });
       });
     },
     list(workflowId: string): PrAssignment[] {
@@ -349,7 +364,15 @@ export function createPrStore(
       recovery?: { id: number; claim: AssignmentClaim; confirmedBy: Quiescence },
     ): boolean {
       return transaction(() => {
-        if (!unchanged(guard)) return false;
+        const current = findWorkflow(guard.workflow.id);
+        const mergedRecovery =
+          recovery &&
+          guard.workflow.githubStatus === "merged" &&
+          current?.githubStatus === "merged" &&
+          current.headSha === guard.workflow.headSha &&
+          !isOperatorHeld(current) &&
+          version(current.id) === guard.version;
+        if (!mergedRecovery && !unchanged(guard)) return false;
         if (recovery) {
           const execution = db
             .prepare(

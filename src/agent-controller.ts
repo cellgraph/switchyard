@@ -20,6 +20,7 @@ type Assignment = ExecutionIntent &
   Pick<AgentTurn, "prompt" | "outputSchema" | "signal"> & {
     confirmLaunch?: () => Promise<boolean>;
     mayLaunch?: () => boolean;
+    canAdmit?: () => boolean;
     waitForResult?: boolean;
   };
 

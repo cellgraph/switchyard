@@ -1,3 +1,4 @@
+import { GitHubTransientError } from "../src/github-app.ts";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,6 +80,7 @@ async function fixture() {
   });
   const pulls = new Map<number, PlanPullRequest>();
   const mergeEvidence = new Map<number, Record<string, unknown>>();
+  let failMergeRead = false;
   const planReader = createGitHubReader({
     completeReconciliation() {},
     async get({ repository }, _suffix, pullRequest) {
@@ -100,6 +102,7 @@ async function fixture() {
       };
     },
     async readPlanMerge({ repository, pullRequest }) {
+      if (failMergeRead) throw new GitHubTransientError("Merge query unavailable.");
       return {
         repository: { nameWithOwner: repository, pullRequest: mergeEvidence.get(pullRequest) },
       };
@@ -112,6 +115,7 @@ async function fixture() {
   const blockedSignatures = new Set<string>();
   const failedChecks = new Set<string>();
   const parents = new Map<string, string>();
+  let deferReview = false;
   let processState: "running" | "exited" | "unavailable" = "running";
   let interruptBeforeClaim = false;
   let beforeLaunch: (() => void) | undefined;
@@ -266,6 +270,7 @@ async function fixture() {
         };
       }
       expect(phaseD.input.role).toBe("reviewer");
+      if (deferReview) return { execution: agent.get(request.id)!, session: claim.session };
       const previousReviews = reviews.get(pullRequest) ?? [];
       const reviewId = 100 + calls.length;
       reviews.set(pullRequest, [
@@ -311,9 +316,17 @@ async function fixture() {
     };
   };
 
+  let admission = new AbortController();
   function build() {
     const reconcile = createReconciler(store, github, () => ["quality"]);
-    const plans = createPlanCoordinator({ store, github, execute, inspect, now: () => clock });
+    const plans = createPlanCoordinator({
+      store,
+      github,
+      execute,
+      inspect,
+      now: () => clock,
+      canAdmit: () => !admission.signal.aborted,
+    });
     const pr = createPrCoordinator({
       store,
       github,
@@ -331,6 +344,7 @@ async function fixture() {
       reportError: (message) => errors.push(message),
       coordinate: async (pull) => pr(pull, config, undefined, await plans.pullGate(pull)),
       coordinatePlans: () => plans.coordinate(target, config),
+      admission: admission.signal,
     });
   }
 
@@ -350,7 +364,11 @@ async function fixture() {
     publish,
     merge,
     mergeEvidence,
+    failMergeRead() {
+      failMergeRead = true;
+    },
     pulls,
+    reviews,
     calls,
     errors,
     sweep,
@@ -379,7 +397,14 @@ async function fixture() {
     advance(ms: number) {
       clock += ms;
     },
+    deferReview() {
+      deferReview = true;
+    },
+    stopAdmission() {
+      admission.abort();
+    },
     restart() {
+      admission = new AbortController();
       store.close();
       store = new WorkflowStore(dbPath);
       interruptBeforeClaim = false;
@@ -486,18 +511,20 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   f.merge(5);
   const evidence = f.mergeEvidence.get(5)!;
   f.mergeEvidence.set(5, { ...evidence, headRefOid: secondHead });
-  expect(await f.sweep()).toBe(false);
+  await f.sweep();
   expect(f.read().increments[0]!.merge).toBeNull();
   expect(f.read().increments[1]!.assignments).toEqual([]);
   expect(f.calls).toHaveLength(2);
-  expect(f.errors.splice(0)).toEqual([
-    `${target.repository}#5: GitHub did not identify the PR merge.`,
-    `${target.repository}: GitHub did not identify the PR merge.`,
-  ]);
+  expect(f.errors).toEqual([]);
+  expect(f.read().attention?.reason).toContain("did not corroborate");
+  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
   f.mergeEvidence.set(5, evidence);
+  f.operate({ kind: "resume", reason: "Restore corroborating evidence." });
   f.restart();
   await f.sweep();
   expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha, mergedBy: 71 });
+  expect(f.read().increments[1]!.assignments).toEqual([]);
+  await f.sweep();
   expect(f.calls[2]!.prompt).toContain(mergeSha);
   expect(f.calls[2]!.prompt).toContain("Second scoped change.");
   expect(f.calls[2]!.prompt).not.toContain("First scoped change.");
@@ -512,6 +539,8 @@ it("runs two increments in order through the real Phase D coordinator and waits 
     "approved",
     "assigned",
     "associated",
+    "attention",
+    "resume",
     "merged",
     "assigned",
     "associated",
@@ -658,6 +687,7 @@ it("holds multiple candidates and invalid evidence, then honors an explicit veri
   f.merge(6);
   await f.sweep();
   expect(f.read().increments[0]!.merge?.headSha).toBe(secondHead);
+  await f.sweep();
   await f.reconcilePull(5);
   expect(f.store.findWorkflow(target.repository, 5)).toMatchObject({
     githubStatus: "eligible",
@@ -735,6 +765,7 @@ it.each([false, true])(
     expect(f.read().increments[0]!.publication?.pullRequest).toBe(6);
     if (associated) {
       expect(f.read().increments[0]!.merge?.headSha).toBe(secondHead);
+      await f.sweep();
       f.publish(2, 7, head);
       await f.sweep();
       await f.sweep();
@@ -820,7 +851,7 @@ it("records consequential direction and requires a fresh grant for a terminal as
   });
 });
 
-it("holds a closed PR and a merge that bypassed Phase D handoff", async () => {
+it("holds an unmerged closure and then records the corroborated merge without a ready handoff", async () => {
   const f = await fixture();
   await f.sweep();
   f.publish(1, 5, head);
@@ -831,8 +862,179 @@ it("holds a closed PR and a merge that bypassed Phase D handoff", async () => {
   f.operate({ kind: "resume", reason: "Inspect updated GitHub state." });
   f.merge(5);
   await f.sweep();
-  expect(f.read().attention?.reason).toContain("without a recorded Phase D handoff");
+  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
   expect(f.read().increments[1]!.assignments).toEqual([]);
+});
+
+it.each([false, true])(
+  "advances a corroborated merge after restart with a committed contrary refresh: %s",
+  async (committed) => {
+    const f = await fixture();
+    await f.sweep();
+    f.publish(1, 5, head);
+    await f.sweep();
+    await f.sweep();
+    await f.sweep();
+    expect(f.store.findWorkflow(target.repository, 5)?.state).toBe("ready");
+    f.failedChecks.add(head);
+    if (committed) {
+      const reconcile = createReconciler(f.store, f.github, () => ["quality"]);
+      await reconcile({ ...target, pullRequest: 5 });
+      expect(f.store.findWorkflow(target.repository, 5)?.state).toBe("awaiting_review");
+    }
+    f.merge(5);
+    f.restart();
+    await f.sweep();
+    expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+    expect(f.read().increments[1]!.assignments).toEqual([]);
+  },
+);
+
+it("records a merge before workflow enrollment and defers completion while the plan is held", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  const listing = vi.spyOn(f.github, "listOpenPullRequests").mockResolvedValueOnce([]);
+  await f.sweep();
+  listing.mockRestore();
+  expect(f.store.findWorkflow(target.repository, 5)).toBeNull();
+  f.operate({ kind: "stop", reason: "Deployment checkpoint." });
+  f.merge(5);
+  f.restart();
+  await f.sweep();
+  expect(f.read().increments[0]!.merge).toBeNull();
+  expect(f.read().increments[1]!.assignments).toEqual([]);
+  f.operate({ kind: "resume", reason: "Checkpoint verified." });
+  await f.sweep();
+  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+  expect(f.read().increments[1]!.assignments).toEqual([]);
+  await f.sweep();
+  expect(f.read().increments[1]!.assignments).toHaveLength(1);
+});
+
+it("records a merged lifecycle while held and recovers the original Phase D execution before advancing", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  f.deferReview();
+  await f.sweep();
+  const workflow = f.store.findWorkflow(target.repository, 5)!;
+  const [review] = f.store.prWorkflows().list(workflow.id);
+  expect(review).toBeDefined();
+  f.operate({ kind: "stop", reason: "Checkpoint hold." });
+  f.merge(5);
+  f.restart();
+  await f.sweep();
+  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
+  expect(f.read().increments[0]!.merge).toBeNull();
+  f.operate({ kind: "resume", reason: "Checkpoint verified." });
+  await f.sweep();
+  expect(f.read().attention?.reason).toContain("unresolved Phase D execution");
+  expect(f.read().increments[1]!.assignments).toEqual([]);
+  const executionId = review!.executionId;
+  const pr = f.store.prWorkflows();
+  f.store.agentExecutions().recordRemote(executionId, {
+    blockId,
+    outcome: { outcome: "unknown", reason: "The executor exited without a result." },
+  });
+  f.setProcess("exited");
+  f.reviews.set(5, [
+    {
+      id: 100,
+      commit_id: head,
+      state: "COMMENTED",
+      user: { id: config.reviewer.producerId },
+      body: "Review outcome: clean",
+      submitted_at: new Date(Date.parse(review!.createdAt) + 1000).toISOString(),
+    },
+  ]);
+  pr.operate(workflow.id, { kind: "stop", reason: "Prepare publication recovery." });
+  pr.operate(workflow.id, {
+    kind: "recover_outcome",
+    executionId,
+    publication: {
+      headSha: head,
+      reviewId: 100,
+      outcome: "clean",
+      findingIds: [],
+      resolvedFindingIds: [],
+    },
+    attestQuiescent: false,
+    reason: "The original Rex block exited.",
+  });
+  pr.operate(workflow.id, { kind: "resume", reason: "Corroborate the original review." });
+  await f.sweep();
+  expect(pr.list(workflow.id)[0]?.proof).toEqual(expect.any(String));
+  expect(f.read().increments[0]!.merge).toBeNull();
+  f.operate({ kind: "resume", reason: "Original execution resolved." });
+  await f.sweep();
+  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+  expect(f.read().increments[1]!.assignments).toEqual([]);
+  expect(f.calls).toHaveLength(2);
+});
+
+it.each([false, true])(
+  "persists the REST merge before a failed GraphQL read (plan: %s)",
+  async (plan) => {
+    const f = await fixture();
+    await f.sweep();
+    f.publish(1, 5, head);
+    await f.sweep();
+    const read = f.github.readPlanPullRequest;
+    const spy = vi
+      .spyOn(f.github, "readPlanPullRequest")
+      .mockImplementation((pull, signal, scope, observeMerge) => {
+        if ((scope === "repository") === plan) {
+          f.merge(5);
+          f.failMergeRead();
+        }
+        return read(pull, signal, scope, observeMerge);
+      });
+    expect(await (plan ? f.sweep() : f.reconcilePull(5))).toBe(false);
+    spy.mockRestore();
+    expect(f.store.findWorkflow(target.repository, 5)).toMatchObject({
+      githubStatus: "merged",
+      headSha: head,
+    });
+    expect(f.read().state).toBe("running");
+    expect(f.read().increments[0]!.merge).toBeNull();
+    expect(f.errors.join(" ")).toContain("Merge query unavailable.");
+  },
+);
+
+it("drains a plan merge already in progress and defers the next increment until restart", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  await f.sweep();
+  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("eligible");
+  const read = f.github.readPlanPullRequest;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const spy = vi
+    .spyOn(f.github, "readPlanPullRequest")
+    .mockImplementation(async (pull, signal, scope, observeMerge) => {
+      if (scope === "repository") {
+        entered.resolve();
+        await release.promise;
+      }
+      return read(pull, signal, scope, observeMerge);
+    });
+  const pass = f.sweep();
+  await entered.promise;
+  f.stopAdmission();
+  f.merge(5);
+  release.resolve();
+  await pass;
+  spy.mockRestore();
+  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
+  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+  expect(f.read().increments[1]!.assignments).toEqual([]);
+  f.restart();
+  await f.sweep();
+  expect(f.read().increments[1]!.assignments).toHaveLength(1);
 });
 
 it("keeps separate immutable approvals and preserves a stopped revision's history", async () => {

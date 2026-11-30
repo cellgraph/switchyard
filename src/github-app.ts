@@ -303,17 +303,20 @@ export function createGitHubAppClient({
       "user-agent": "switchyard",
       "x-github-api-version": "2026-03-10",
     };
+    const timeout = AbortSignal.timeout(10_000);
     let response: Response;
     try {
       response = await fetcher(new URL(path, "https://api.github.com"), {
         headers,
         ...(method ? { method, body: body! } : {}),
         redirect: "error",
-        signal: AbortSignal.timeout(10_000),
+        signal: drainSignal ? AbortSignal.any([timeout, drainSignal]) : timeout,
       });
     } catch (cause) {
+      checkGitHubDrain(drainSignal);
       throw new GitHubTransientError("GitHub API request failed or timed out.", { cause });
     }
+    checkGitHubDrain(drainSignal);
     const primaryLimited = response.headers.get("x-ratelimit-remaining") === "0";
     const reset = primaryLimited
       ? headerMilliseconds(response.headers.get("x-ratelimit-reset"))
@@ -332,6 +335,7 @@ export function createGitHubAppClient({
             retryAt !== undefined ||
             headerMilliseconds(retryAfter) !== undefined)) ||
         (await reportsSecondaryLimit(response));
+      checkGitHubDrain(drainSignal);
       if (secondaryLimited) {
         retireInactiveGitHubRetry(rateLimits, isRetryOwnerActive);
         const previous = rateLimits.get("secondary");
@@ -450,7 +454,7 @@ export function createGitHubAppClient({
     if (response.status === 401) rejectAuthentication(target);
     if (!response.ok)
       throw new Error(`GitHub installation token request failed (HTTP ${response.status}).`);
-    const data = object(await readJson(response));
+    const data = object(await readJson(response, drainSignal));
     const expiresAt = typeof data?.expires_at === "string" ? Date.parse(data.expires_at) : NaN;
     if (!data || typeof data.token !== "string" || !data.token || !(expiresAt > now()))
       throw new Error("GitHub returned an invalid installation token response.");
@@ -514,7 +518,7 @@ export function createGitHubAppClient({
         });
         if (!response.ok)
           throw new Error(`GitHub plan merge query failed (HTTP ${response.status}).`);
-        const payload = object(await readJson(response));
+        const payload = object(await readJson(response, drainSignal));
         if (payload?.errors !== undefined)
           throw new Error("GitHub returned errors for the plan merge query.");
         return payload?.data;
@@ -633,7 +637,7 @@ export function createGitHubAppClient({
         const response = await installationRead(target, read);
         if (!response.ok) throw new GitHubResponseError(response.status, path);
         return {
-          data: await readJson(response),
+          data: await readJson(response, drainSignal),
           hasNext: /;\s*rel="next"/.test(response.headers.get("link") ?? ""),
         };
       });
@@ -663,10 +667,13 @@ async function reportsSecondaryLimit(response: Response): Promise<boolean> {
   }
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response, signal?: AbortSignal): Promise<unknown> {
   try {
-    return await response.json();
+    const data: unknown = await response.json();
+    checkGitHubDrain(signal);
+    return data;
   } catch (cause) {
+    checkGitHubDrain(signal);
     if (cause instanceof SyntaxError)
       throw new Error("GitHub API response could not be read as JSON.", { cause });
     throw new GitHubTransientError("GitHub API response body could not be read.", { cause });

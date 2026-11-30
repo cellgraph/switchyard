@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { createAgentController } from "./agent-controller.ts";
 import type { PrWorkflowConfig } from "./config.ts";
-import type { PlanGitHubReader, PlanPullRequest, PullRequestTarget } from "./github-api.ts";
+import {
+  GitHubMergeEvidenceError,
+  type PlanGitHubReader,
+  type PlanPullRequest,
+  type PullRequestTarget,
+} from "./github-api.ts";
 import { checkGitHubDrain, GitHubResponseError, type GitHubRepository } from "./github-app.ts";
 import { commitSha, object, positiveInteger } from "./github-data.ts";
 import { pullUrl } from "./pr-assignments.ts";
@@ -12,6 +17,7 @@ import {
   type PlanClaim,
   type PlanExecution,
 } from "./plan-store.ts";
+import { beginMergeObservation } from "./reconcile.ts";
 import type { createRexExecution } from "./rex-execution.ts";
 import type { WorkflowStore } from "./store.ts";
 
@@ -114,6 +120,7 @@ export function createPlanCoordinator({
   github,
   execute,
   inspect,
+  canAdmit = () => true,
   now = Date.now,
 }: {
   store: WorkflowStore;
@@ -123,6 +130,7 @@ export function createPlanCoordinator({
   >;
   execute: ReturnType<typeof createAgentController>["execute"];
   inspect: ReturnType<typeof createRexExecution>["inspect"];
+  canAdmit?: () => boolean;
   now?: () => number;
 }) {
   const plans = store.plans();
@@ -135,6 +143,15 @@ export function createPlanCoordinator({
     return execution.status === "not_started"
       ? { execution, observation: null, result: undefined }
       : inspect(id);
+  }
+
+  async function unresolved(id: string): Promise<boolean> {
+    const pending = (attempt: ReturnType<typeof executions.get>) =>
+      (attempt?.status === "running" || attempt?.status === "unknown") &&
+      !attempt.remote?.resultDigest;
+    if (!pending(executions.get(id))) return false;
+    const observed = await observe(id);
+    return observed.observation?.evidence === "conflicting" || pending(observed.execution);
   }
 
   async function dispatch(
@@ -154,6 +171,7 @@ export function createPlanCoordinator({
       ...config.implementer.agent,
       ...(signal ? { signal } : {}),
       waitForResult: false,
+      canAdmit,
       mayLaunch,
       confirmLaunch: async () =>
         mayLaunch() &&
@@ -196,6 +214,7 @@ export function createPlanCoordinator({
     const reference = `https://github.com/${plan.repository}/blob/${plan.revision}/${plan.path}`;
     const update = (change: (next: PlanExecution) => void) => plans.update(plan!, change);
     function pause(reason: string, action: string, references: string[] = []) {
+      checkGitHubDrain(signal);
       const attention = {
         reason,
         action,
@@ -241,8 +260,21 @@ export function createPlanCoordinator({
       const url = pullUrl(selected);
       let snapshot;
       try {
-        snapshot = await github.readPlanPullRequest(selected, signal, "repository");
+        snapshot = await github.readPlanPullRequest(
+          selected,
+          signal,
+          "repository",
+          beginMergeObservation(store, selected, signal),
+        );
       } catch (error) {
+        if (error instanceof GitHubMergeEvidenceError) {
+          pause(
+            "GitHub did not corroborate the associated PR merge.",
+            "Inspect the REST and GraphQL merge evidence, then resume.",
+            [url],
+          );
+          return;
+        }
         if (!(error instanceof GitHubResponseError) || error.status !== 404) throw error;
         pause(
           "GitHub no longer returns the associated PR.",
@@ -252,6 +284,7 @@ export function createPlanCoordinator({
         return;
       }
       checkGitHubDrain(signal);
+      const workflow = store.findWorkflow(target.repository, pullRequest);
       if (!matches(plan, assignment!, snapshot, true)) {
         pause(
           "The associated PR no longer matches the assignment.",
@@ -261,50 +294,58 @@ export function createPlanCoordinator({
         return;
       }
       if (snapshot.merge) {
-        const workflow = store.findWorkflow(target.repository, pullRequest);
-        if (workflow && workflow.githubStatus !== "merged") return;
-        const history = workflow ? store.transitions(workflow.id) : [];
-        const lastBeforeMerge = history.at(-2);
         if (
-          !workflow ||
-          history.at(-1)?.reason !== `github_pull_request merged at ${snapshot.headSha}` ||
-          lastBeforeMerge?.to !== "ready" ||
-          lastBeforeMerge.headSha !== snapshot.headSha
+          workflow &&
+          (workflow.githubStatus !== "merged" || workflow.headSha !== snapshot.headSha)
         ) {
           pause(
-            "GitHub reports a merge without a recorded Phase D handoff for the merged head.",
-            "Inspect the PR and Phase D history before deciding how to continue the approved work.",
+            "The associated PR lifecycle observation does not match the corroborated merge.",
+            "Refresh the recorded PR and inspect the merged head before resuming.",
             [url],
           );
           return;
         }
-        if (pr.needsExecutionRecovery(workflow.id)) {
-          pause(
-            "The merged PR still has an unresolved Phase D execution.",
-            "Inspect the original PR workflow execution and resume after resolving it.",
-            [url],
-          );
-          return;
+        for (const id of assignment!.executionIds) {
+          if (await unresolved(id)) {
+            pause(
+              "The merged PR still has an unresolved Implementer execution.",
+              "Inspect the original plan execution and resume after resolving it.",
+              [url],
+            );
+            return;
+          }
+          checkGitHubDrain(signal);
+        }
+        if (workflow) {
+          for (const pending of pr.list(workflow.id)) {
+            if (!pending.proof && (await unresolved(pending.executionId))) {
+              pause(
+                "The merged PR still has an unresolved Phase D execution.",
+                "Inspect the original PR workflow execution and resume after resolving it.",
+                [url],
+              );
+              return;
+            }
+            checkGitHubDrain(signal);
+          }
         }
         const merge = { ...snapshot.merge, headSha: snapshot.headSha };
         const last = increment.number === plan.increments.length;
-        plan =
-          plans.update(
-            plan,
-            (next) => {
-              currentIncrement(next)!.merge = merge;
-              if (last) next.state = "completed";
-            },
-            {
-              kind: "merged",
-              increment: increment.number,
-              pullRequest,
-              headSha: merge.headSha,
-              mergeSha: merge.mergeSha,
-            },
-            ...(last ? [{ kind: "completed" as const }] : []),
-          ) ?? undefined;
-        if (!last && plan) await coordinate(target, config, signal);
+        plans.update(
+          plan,
+          (next) => {
+            currentIncrement(next)!.merge = merge;
+            if (last) next.state = "completed";
+          },
+          {
+            kind: "merged",
+            increment: increment.number,
+            pullRequest,
+            headSha: merge.headSha,
+            mergeSha: merge.mergeSha,
+          },
+          ...(last ? [{ kind: "completed" as const }] : []),
+        );
         return;
       }
       if (snapshot.state === "closed")
@@ -511,6 +552,7 @@ export function createPlanCoordinator({
         return;
     }
     checkGitHubDrain(signal);
+    if (!canAdmit()) return;
     const authorized = plan.history.findLast(
       (entry) => entry.kind === "retry" && entry.assignmentId === assignment?.id,
     );
@@ -551,6 +593,8 @@ export function createPlanCoordinator({
   }
 
   async function pullGate(target: PullRequestTarget, signal?: AbortSignal) {
+    if (store.findWorkflow(target.repository, target.pullRequest)?.githubStatus !== "eligible")
+      return undefined;
     const repositoryPlans = plans.list(target.repository);
     const bound = repositoryPlans.find((plan) =>
       plan.increments.some(
@@ -564,7 +608,14 @@ export function createPlanCoordinator({
       )
     )
       return undefined;
-    const initial = await github.readPlanPullRequest(target, signal);
+    const readGate = () =>
+      github.readPlanPullRequest(
+        target,
+        signal,
+        undefined,
+        beginMergeObservation(store, target, signal),
+      );
+    const initial = await readGate();
     const increment = bound?.increments.find(
       (item) => item.publication?.pullRequest === target.pullRequest,
     );
@@ -587,7 +638,7 @@ export function createPlanCoordinator({
     return {
       allows: () => allows(initial),
       confirm: async (headSha: string) => {
-        const snapshot = await github.readPlanPullRequest(target, signal);
+        const snapshot = await readGate();
         return (
           snapshot.headSha === headSha &&
           snapshot.state === "open" &&

@@ -36,6 +36,30 @@ export function statusOf(snapshot: PullRequestState, repository: string): GitHub
   return snapshot.draft ? "draft" : "eligible";
 }
 
+export function beginMergeObservation(
+  store: WorkflowStore,
+  target: PullRequestTarget,
+  signal?: AbortSignal,
+) {
+  const { repository, pullRequest } = target;
+  const generation = store.beginGitHubObservation(repository, pullRequest);
+  return (snapshot: PullRequestState) => {
+    checkGitHubDrain(signal);
+    if (
+      !generation.apply((observation) => {
+        const workflow = store.findWorkflow(repository, pullRequest);
+        if (workflow)
+          observation.transition(workflow.id, {
+            type: "github_pull_request",
+            status: "merged",
+            sha: snapshot.headSha,
+          });
+      })
+    )
+      throw new SupersededObservationError();
+  };
+}
+
 export function createReconciler(
   store: WorkflowStore,
   github: Pick<GitHubReader, "readPullRequest" | "readChecks" | "completeReconciliation">,
@@ -102,12 +126,7 @@ export function createReconciler(
     try {
       const start = await github.readPullRequest(target, signal);
       const status = statusOf(start, repository);
-      const current = findWorkflow();
-      // An observed closure, eligibility loss or head change invalidates current evidence
-      // even if shutdown or a failed GitHub request prevents a second read.
-      const invalidatesCurrent =
-        current && (status !== "eligible" || start.headSha !== current.headSha);
-      if (!invalidatesCurrent) checkGitHubDrain(signal);
+      checkGitHubDrain(signal);
       let active = status === "eligible";
       apply((observation) => {
         const tracked = findWorkflow();
