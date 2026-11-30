@@ -287,13 +287,16 @@ export async function publicationProof(
 
   const result = object(await github.readCommit(target, claim.publishedHeadSha, signal));
   const commit = object(result?.commit);
-  const parents: unknown[] = Array.isArray(result?.parents) ? result.parents : [];
   if (
     commitSha(result?.sha) !== claim.publishedHeadSha ||
-    parents.length !== 1 ||
-    commitSha(object(parents[0])?.sha) !== claim.headSha ||
     object(result?.committer)?.id !== assignment.producerId ||
     object(commit?.verification)?.verified !== true
+  )
+    return null;
+  const parents: unknown[] = Array.isArray(result?.parents) ? result.parents : [];
+  if (
+    !parents.some((parent) => commitSha(object(parent)?.sha) === claim.headSha) &&
+    (await includesCommit(github, target, claim.headSha, claim.publishedHeadSha, signal)) !== true
   )
     return null;
   return { proof: digest([claim.publishedHeadSha, claim.headSha, assignment.producerId]) };

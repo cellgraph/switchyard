@@ -39,7 +39,7 @@ Startup reconciliation includes the associated PR even if it disappeared from th
 
 Open PR handoff still depends on exact-head review and required CI. The plan can record a corroborated external merge whether readiness was never reached, was revoked before merge, or was the last recorded decision when a crash interrupted a contrary refresh. The next increment starts in a separate coordination operation.
 
-[Plan 005's deployment checkpoints](005-operational-maturity.md#deployment-checkpoints) at increments 1 and 2 keep their existing sequence. Verify the exact ready head, quiesce native work, drain the controller and record the plan hold before the SHA-conditional manual merge. Keep the hold across activation and verification. The restarted controller can record the external merge while the plan stays held. Resume only after that checkpoint passes, including the role switch at the second checkpoint. These are operator-controlled rollout steps. The plan hold prevents follow-on reservations and launches until explicit resume.
+Follow [Plan 005's current deployment checkpoint sequence](005-operational-maturity.md#deployment-checkpoints) for the order of the hold, manual merge, controller drain, activation and resume at the increment 1 and 2 boundaries. The controller can record the external merge while the plan stays held. The hold prevents follow-on reservations and launches until explicit resume, and the merge-corroboration rules above apply regardless of controller uptime.
 
 ## Operator sequence
 
