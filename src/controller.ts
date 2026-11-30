@@ -12,6 +12,7 @@ import {
 } from "./github-app.ts";
 import { PullRequestHeadChangedError } from "./reconcile.ts";
 import { localProcessAlive, type WorkflowStore } from "./store.ts";
+import { runDelivery, type TelegramDelivery } from "./telegram.ts";
 import type { ReconcileHint } from "./webhook.ts";
 import { isOperatorHeld } from "./workflow.ts";
 
@@ -314,6 +315,8 @@ export async function runController({
   signal,
   log,
   now = Date.now,
+  telegram,
+  deadline,
 }: {
   controller: ReturnType<typeof createController>;
   store: WorkflowStore;
@@ -323,6 +326,8 @@ export async function runController({
   signal: AbortSignal;
   log: (entry: Record<string, unknown>) => void;
   now?: () => number;
+  telegram?: TelegramDelivery | undefined;
+  deadline?: AbortSignal | undefined;
 }): Promise<boolean> {
   const at = () => new Date(now()).toISOString();
   const claim = store.claimWorker(repositories, reconcileIntervalMs, at());
@@ -331,18 +336,22 @@ export async function runController({
   const report = (event: string, details = {}) =>
     log({ timestamp: at(), workerId, event, ...details });
   const work = { sweepPending: false };
-  let unavailableSince = claim.record.fullSweepUnavailableSince ?? null;
   const scheduleSweep = () => {
     work.sweepPending = true;
     controller.scheduleSweep();
   };
   const periodic = onceOnly ? undefined : setInterval(scheduleSweep, reconcileIntervalMs);
   const stopTimer = () => clearInterval(periodic);
-  const recordStopping = () => {
-    stopTimer();
-    store.updateWorker(workerId, { stoppingAt: at() });
-  };
-  signal.addEventListener("abort", recordStopping, { once: true });
+  signal.addEventListener("abort", stopTimer, { once: true });
+  const deliveryStop = new AbortController();
+  const delivery =
+    telegram &&
+    runDelivery(
+      store.notifications(),
+      telegram,
+      AbortSignal.any([signal, deliveryStop.signal]),
+      deadline,
+    ).catch(() => report("telegram_delivery_loop_failed"));
   try {
     report("worker_started", {
       pid: process.pid,
@@ -355,25 +364,14 @@ export async function runController({
       if (signal.aborted) break;
       const full = work.sweepPending;
       work.sweepPending = false;
-      const started = at();
-      if (full) unavailableSince ??= started;
-      store.updateWorker(workerId, {
-        lastPassStartedAt: started,
-        ...(full && { fullSweepUnavailableSince: unavailableSince }),
-      });
+      store.updateWorker(workerId, { lastPassStartedAt: at() });
       const succeeded = await controller.runPass();
+      if (deadline?.aborted || (signal.aborted && !succeeded)) break;
       const finished = at();
-      if (full && succeeded && !signal.aborted) unavailableSince = null;
       store.updateWorker(workerId, {
         lastPassFinishedAt: finished,
         lastPassSucceeded: succeeded,
-        ...(full &&
-          !signal.aborted && {
-            lastFullSweepAt: finished,
-            lastFullSweepSucceeded: succeeded,
-            fullSweepUnavailableSince: unavailableSince,
-            ...(succeeded && { lastSuccessfulFullSweepAt: finished }),
-          }),
+        ...(full && succeeded && { lastSuccessfulFullSweepAt: finished }),
       });
       report("reconciliation_finished", { succeeded });
       if (onceOnly) return succeeded;
@@ -381,8 +379,10 @@ export async function runController({
     return false;
   } finally {
     stopTimer();
-    signal.removeEventListener("abort", recordStopping);
-    store.updateWorker(workerId, { stoppedAt: at() });
+    signal.removeEventListener("abort", stopTimer);
+    deliveryStop.abort();
+    await delivery;
+    if (!deadline?.aborted) store.updateWorker(workerId, { stoppedAt: at() });
     report("worker_stopped", { interrupted: signal.aborted });
   }
 }

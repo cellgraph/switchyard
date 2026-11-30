@@ -24,6 +24,7 @@ import { runPrCommand } from "./pr-command.ts";
 import { createPrCoordinator } from "./pr-workflow.ts";
 import { createRexExecution } from "./rex-execution.ts";
 import { operationalStatus, statusText } from "./status.ts";
+import { telegramFromEnvironment } from "./telegram.ts";
 import { WorkflowStore } from "./store.ts";
 import { createWebhookServer } from "./webhook.ts";
 
@@ -65,7 +66,6 @@ async function main(): Promise<void> {
   --worker-status                        Read-only, JSON
   --review-status WORKFLOW_ID            Read-only, JSON
   --resume-github                        Changes state, clears the GitHub retry pause
-  delivery requeue EVENT_ID             Changes state, requeues a failed delivery, JSON
   [--once] CONFIG.json                   Changes state, runs the controller and can dispatch
 Use SWITCHYARD_DB_PATH to select the SQLite database.
 Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (docs/cli.md)`);
@@ -82,25 +82,6 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
     try {
       const status = operationalStatus(store);
       console.info(args[1] === "--json" ? JSON.stringify(status, null, 2) : statusText(status));
-    } finally {
-      store.close();
-    }
-    return;
-  }
-  if (args[0] === "delivery") {
-    const id = Number(args[2]);
-    if (
-      args.length !== 3 ||
-      args[1] !== "requeue" ||
-      !/^\d+$/.test(args[2] ?? "") ||
-      !positiveInteger(id)
-    )
-      throw new Error("Usage: delivery requeue EVENT_ID");
-    const store = new WorkflowStore(dbPath);
-    try {
-      if (!store.notifications().requeue(id))
-        throw new Error("No failed delivery with that event ID.");
-      console.info(JSON.stringify({ id, requeued: true }));
     } finally {
       store.close();
     }
@@ -162,6 +143,7 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
       "Usage: npm start -- [--once] CONFIG.json or npm start -- --worker-status | --resume-github | --review-status WORKFLOW_ID",
     );
 
+  const telegram = telegramFromEnvironment(process.env, console.error);
   const config = loadConfig(configPath);
   const store = new WorkflowStore(dbPath);
   const secret = process.env.GITHUB_WEBHOOK_SECRET;
@@ -258,6 +240,8 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
       reconcileIntervalMs: config.reconcileIntervalMs,
       onceOnly,
       signal: admission.signal,
+      deadline: deadline.signal,
+      telegram,
       log: (entry) => console.info(JSON.stringify(entry)),
     });
     if (onceOnly && !succeeded) process.exitCode = 1;

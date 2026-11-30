@@ -357,7 +357,16 @@ describe("shared reconciliation", () => {
       entered.resolve();
       return inFlight.promise;
     });
-    const background = run(makeController(), false);
+    const background = runController({
+      controller: makeController(),
+      store,
+      repositories,
+      signal: abort.signal,
+      deadline: abort.signal,
+      onceOnly: false,
+      reconcileIntervalMs: 60_000,
+      log: vi.fn(),
+    });
     try {
       await entered.promise;
       abort.abort();
@@ -371,7 +380,11 @@ describe("shared reconciliation", () => {
     expect(reader.listOpenPullRequests).toHaveBeenCalledTimes(1);
     expect(reader.readPullRequest).toHaveBeenCalledTimes(1);
     expect(get()).toBeNull();
-    expect(workerStatus(store)).toMatchObject({ state: "stopped", lastPassSucceeded: false });
+    expect(workerStatus(store)).toMatchObject({
+      state: "running",
+      lastPassFinishedAt: null,
+      lastPassSucceeded: null,
+    });
   });
 
   it.each(["passed", "failed", "unavailable"] as const)(
@@ -644,7 +657,7 @@ describe("repository configuration", () => {
   });
 });
 
-it("records only completed full sweeps as recovery and retains a failed sweep across a restart", async () => {
+it("retains the last successful full reconciliation across hint work and restart", async () => {
   const origin = Date.parse("2026-11-30T00:00:00Z");
   let now = origin;
   let finished = Promise.withResolvers<void>();
@@ -662,37 +675,86 @@ it("records only completed full sweeps as recovery and retains a failed sweep ac
       },
     });
   const listing = vi.mocked(reader.listOpenPullRequests);
-  listing.mockRejectedValue(new Error("Unavailable discovery"));
+  listing.mockResolvedValue([]);
   const controller = makeController();
   const initial = runWorker(controller, false);
+  const fullAt = new Date(origin).toISOString();
   try {
     await finished.promise;
     expect(store.workerRecord()).toMatchObject({
-      lastFullSweepSucceeded: false,
-      lastFullSweepAt: new Date(origin).toISOString(),
-      fullSweepUnavailableSince: new Date(origin).toISOString(),
+      lastPassSucceeded: true,
+      lastSuccessfulFullSweepAt: fullAt,
     });
     finished = Promise.withResolvers<void>();
-    now += 60_000;
+    now += 1000;
     controller.notify({ ...first, pullRequest: 1 });
     await finished.promise;
     expect(store.workerRecord()).toMatchObject({
       lastPassSucceeded: true,
-      lastFullSweepSucceeded: false,
-      fullSweepUnavailableSince: new Date(origin).toISOString(),
+      lastPassFinishedAt: new Date(now).toISOString(),
+      lastSuccessfulFullSweepAt: fullAt,
     });
   } finally {
     abort.abort();
     await initial;
   }
-  now += 60_000;
+  now += 1000;
   abort = new AbortController();
+  listing.mockRejectedValue(new Error("Unavailable discovery"));
   expect(await runWorker(makeController(), true)).toBe(false);
-  expect(store.workerRecord()?.fullSweepUnavailableSince).toBe(new Date(origin).toISOString());
-  listing.mockResolvedValue([]);
-  now += 60_000;
-  abort = new AbortController();
-  expect(await runWorker(makeController(), true)).toBe(true);
-  expect(store.workerRecord()?.fullSweepUnavailableSince).toBeFalsy();
-  expect(store.workerRecord()?.lastSuccessfulFullSweepAt).toBe(new Date(now).toISOString());
+  expect(store.workerRecord()).toMatchObject({
+    startedAt: new Date(now).toISOString(),
+    lastPassFinishedAt: new Date(now).toISOString(),
+    lastPassSucceeded: false,
+    lastSuccessfulFullSweepAt: fullAt,
+  });
+});
+
+it("delivers under the controller claim while reconciliation is blocked, and drains its receipt", async () => {
+  store.notifications().enqueue(
+    "pr_ready",
+    "fixture",
+    1,
+    {
+      repository: first.repository,
+      pullRequest: first.pullRequest,
+      headSha: headA,
+      reason: "",
+      action: "",
+      references: [],
+    },
+    new Date().toISOString(),
+  );
+  const discovery = Promise.withResolvers<number[]>();
+  const entered = Promise.withResolvers<void>();
+  vi.mocked(reader.listOpenPullRequests).mockImplementationOnce(() => {
+    entered.resolve();
+    return discovery.promise;
+  });
+  const response = Promise.withResolvers<{ messageId: number }>();
+  const send = vi.fn(() => response.promise);
+  const options = {
+    controller: makeController(),
+    store,
+    repositories,
+    signal: abort.signal,
+    onceOnly: false,
+    reconcileIntervalMs: 60_000,
+    log: vi.fn(),
+    telegram: { send, maxAttempts: 10 },
+  };
+  const background = runController(options);
+  try {
+    await entered.promise;
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(runController(options)).rejects.toThrow("already owns");
+    expect(store.notifications().deliveryStatus().lastDelivery).toBeNull();
+  } finally {
+    abort.abort();
+    discovery.resolve([]);
+    response.resolve({ messageId: 29 });
+    await background;
+  }
+  expect(store.notifications().deliveryStatus().lastDelivery).toMatchObject({ messageId: 29 });
+  expect(store.workerRecord()?.stoppedAt).toEqual(expect.any(String));
 });

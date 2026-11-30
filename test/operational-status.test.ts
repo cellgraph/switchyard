@@ -2,11 +2,9 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { controllerHealth } from "../src/operational-health.ts";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { operationalStatus } from "../src/status.ts";
 import { WorkflowStore } from "../src/store.ts";
-import { deliverNext, telegramSender } from "../src/telegram.ts";
 import { makeStatusFixture } from "./fixtures/operational-status.ts";
 
 let directory: string;
@@ -64,12 +62,14 @@ it("reports the same exact-head checks and attention in text and JSON from a rea
     workflows: [
       {
         headSha: fixture.headSha,
-        githubFreshness: "current",
+        githubObservedAt: expect.any(String),
+        review: null,
+        allowances: { reviews: { reservedOrUsed: 1, authorized: 3 } },
         ci: {
           headSha: fixture.headSha,
-          freshness: "missing",
+          observedAt: expect.any(String),
           requiredChecks: [
-            { name: "Quality checks", outcome: "missing" },
+            { name: "Quality checks", outcome: "passed" },
             { name: "Release smoke test", outcome: "missing" },
           ],
         },
@@ -77,8 +77,8 @@ it("reports the same exact-head checks and attention in text and JSON from a rea
         assignments: [{ executions: [{ id: fixture.executionId, status: "unknown" }] }],
       },
     ],
-    reconciliation: { state: "missing" },
-    outbox: { senderFreshness: "missing" },
+    reconciliation: { startedAt: null, lastCompletedAt: null, lastOutcome: null },
+    outbox: { failed: 0, latestError: null },
   });
   const text = cli("status");
   expect(text.status).toBe(0);
@@ -87,7 +87,9 @@ it("reports the same exact-head checks and attention in text and JSON from a rea
     fixture.executionId,
     fixture.attention.reason,
     fixture.attention.action,
-    "Quality checks: missing",
+    "Quality checks: passed",
+    "Exact-head review evidence missing",
+    "reviews 1/3",
     "Release smoke test: missing",
   ])
     expect(text.stdout).toContain(evidence);
@@ -108,19 +110,33 @@ it("reports the same exact-head checks and attention in text and JSON from a rea
   expect(readdirSync(directory)).toEqual(["db.sqlite"]);
 });
 
-it("reports stale or absent head observations separately from a recorded passing check", () => {
+it("includes committed live WAL observations and invalidates evidence when the head changes", () => {
   const fixture = makeStatusFixture(path);
   const store = new WorkflowStore(path);
   try {
+    const role = store.prWorkflows().list(fixture.workflowId)[0]!;
+    // A verified review is recorded only after publication corroboration.
     store.prWorkflows().operate(fixture.workflowId, { kind: "resume", reason: "Fixture recovery" });
-    store.transition(fixture.workflowId, {
-      type: "checks_received",
-      configuredNames: ["Quality checks", "Release smoke test"],
-      evidence: [{ name: "Quality checks", sha: fixture.headSha, outcome: "passed" }],
-    });
-    expect(operationalStatus(store, Date.now() + 120_001).workflows[0]?.ci).toMatchObject({
-      freshness: "stale",
-      requiredChecks: [{ outcome: "passed" }, { outcome: "missing" }],
+    const workflow = store.getWorkflow(fixture.workflowId)!;
+    const pr = store.prWorkflows();
+    const guard = { workflow, version: pr.version(workflow.id) };
+    expect(
+      pr.corroborate(guard, role, "fixture-proof", (reviews) => {
+        reviews.record({
+          id: role.id,
+          workflowId: workflow.id,
+          headSha: fixture.headSha,
+          githubReviewId: 71,
+          outcome: "clean",
+          completedAt: "2026-11-30T00:00:00Z",
+          findingCommentIds: [],
+        });
+      }),
+    ).toBe(true);
+    expect(operationalStatus(store).workflows[0]?.review).toMatchObject({
+      headSha: fixture.headSha,
+      outcome: "clean",
+      githubReviewId: 71,
     });
     const newHead = "b".repeat(40);
     store.transition(fixture.workflowId, {
@@ -128,103 +144,18 @@ it("reports stale or absent head observations separately from a recorded passing
       sha: newHead,
       status: "eligible",
     });
-    expect(operationalStatus(store).workflows[0]?.ci).toMatchObject({
+    const result = cli("status", "--json");
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).workflows[0]).toMatchObject({
       headSha: newHead,
-      freshness: "missing",
-      requiredChecks: [{ outcome: "missing" }, { outcome: "missing" }],
+      review: null,
+      ci: {
+        headSha: newHead,
+        observedAt: null,
+        requiredChecks: [{ outcome: "missing" }, { outcome: "missing" }],
+      },
     });
   } finally {
     store.close();
   }
-});
-
-it("tracks continuing health across partial progress, restart, stale periods, recovery and recurrence", async () => {
-  const store = new WorkflowStore(path);
-  const start = Date.parse("2026-11-30T00:00:00Z");
-  const at = (elapsed: number) => new Date(start + elapsed).toISOString();
-  const tick = (elapsed: number) => store.recordSenderProgress(start + elapsed);
-  const healthEvents = () =>
-    store
-      .notifications()
-      .pending()
-      .filter(({ kind }) => kind === "controller_health");
-  try {
-    let { id } = store.claimWorker([], 60_000, at(0))!.record;
-    store.updateWorker(id, {
-      fullSweepUnavailableSince: at(0),
-      lastFullSweepAt: at(10),
-      lastFullSweepSucceeded: false,
-    });
-    tick(179_999);
-    expect(healthEvents()).toEqual([]);
-    store.updateWorker(id, { lastPassFinishedAt: at(170_000), lastPassSucceeded: true });
-    tick(180_000);
-    tick(181_000);
-    expect(healthEvents()).toHaveLength(1);
-    expect(controllerHealth(store.workerRecord(), start + 181_000).state).toBe("unavailable");
-    store.updateWorker(id, { stoppingAt: at(182_000), stoppedAt: at(183_000) });
-    tick(200_000);
-    expect(healthEvents()).toHaveLength(1);
-    ({ id } = store.claimWorker([], 60_000, at(210_000))!.record);
-    expect(store.workerRecord()?.fullSweepUnavailableSince).toBe(at(0));
-    store.updateWorker(id, { lastPassFinishedAt: at(211_000), lastPassSucceeded: true });
-    tick(212_000);
-    expect(healthEvents()).toHaveLength(1);
-    tick(391_000);
-    tick(392_000);
-    expect(healthEvents()).toHaveLength(2);
-    expect(controllerHealth(store.workerRecord(), start + 392_000).state).toBe("stale");
-
-    store.updateWorker(id, {
-      lastFullSweepAt: at(400_000),
-      lastSuccessfulFullSweepAt: at(400_000),
-      lastFullSweepSucceeded: true,
-      lastPassFinishedAt: at(400_000),
-      fullSweepUnavailableSince: null,
-    });
-    tick(400_000);
-    expect(controllerHealth(store.workerRecord(), start + 400_000).state).toBe("current");
-    const send = vi.fn(async () => ({ messageId: 10 }));
-    expect(await deliverNext(store.notifications(), send, () => start + 400_000)).toBe(true);
-    expect(send.mock.calls).toHaveLength(1);
-    expect(healthEvents()).toHaveLength(1);
-
-    store.updateWorker(id, {
-      fullSweepUnavailableSince: at(460_000),
-      lastPassFinishedAt: at(630_000),
-    });
-    tick(640_000);
-    expect(healthEvents()).toHaveLength(2);
-    tick(810_000);
-    expect(healthEvents()).toHaveLength(3);
-  } finally {
-    store.close();
-  }
-});
-
-it("keeps credential-bearing transport errors out of status and sender diagnostics", async () => {
-  makeStatusFixture(path);
-  chmodSync(path, 0o600);
-  const store = new WorkflowStore(path);
-  const token = "123:synthetic-private-token";
-  try {
-    await deliverNext(
-      store.notifications(),
-      telegramSender(token, "123", async () => {
-        throw new Error(`https://api.telegram.org/bot${token}/sendMessage`);
-      }),
-    );
-  } finally {
-    store.close();
-  }
-  const result = cli("status", "--json");
-  expect(result.stdout).toContain('"failure": "transport"');
-  expect(result.stdout).not.toContain(token);
-  const invalidSender = spawnSync(process.execPath, ["src/sender.ts"], {
-    env: { SWITCHYARD_DB_PATH: path, TELEGRAM_BOT_TOKEN: token, TELEGRAM_CHAT_ID: "invalid chat" },
-    encoding: "utf8",
-  });
-  expect(invalidSender.status).toBe(1);
-  expect(invalidSender.stderr).toContain("configuration");
-  expect(invalidSender.stderr).not.toContain(token);
 });

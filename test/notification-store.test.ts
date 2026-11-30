@@ -85,7 +85,7 @@ it("starts an empty outbox on schema 24 and preserves existing readiness, holds 
   {
     using raw = new DatabaseSync(path);
     raw.exec(
-      "DROP TABLE notification_outbox; DROP TABLE notification_sender; ALTER TABLE workflows DROP COLUMN github_observed_at; ALTER TABLE workflows DROP COLUMN checks_observed_at; PRAGMA user_version=24;",
+      "DROP TABLE notification_outbox; ALTER TABLE workflows DROP COLUMN github_observed_at; ALTER TABLE workflows DROP COLUMN checks_observation; PRAGMA user_version=24;",
     );
   }
   store = new WorkflowStore(path);
@@ -238,9 +238,8 @@ it("preserves schema 25 pending events and legacy receipts without synthesizing 
       INSERT INTO notification_outbox
         SELECT id, kind, source_id, episode, payload, created_at, delivered_at FROM fixture_outbox;
       DROP TABLE fixture_outbox;
-      DROP TABLE notification_sender;
       ALTER TABLE workflows DROP COLUMN github_observed_at;
-      ALTER TABLE workflows DROP COLUMN checks_observed_at;
+      ALTER TABLE workflows DROP COLUMN checks_observation;
       PRAGMA user_version=25;
     `);
   }
@@ -251,6 +250,5 @@ it("preserves schema 25 pending events and legacy receipts without synthesizing 
     deliveredAt: receipt,
     messageId: null,
   });
-  expect(store.notifications().requeue(ready!.id)).toBe(false);
   expect(store.prWorkflows().attention(id)).toEqual(entry);
 });

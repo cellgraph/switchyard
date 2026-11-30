@@ -1,4 +1,3 @@
-import { DatabaseSync } from "node:sqlite";
 import { WorkflowStore } from "../../src/store.ts";
 
 export function makeStatusFixture(path: string) {
@@ -80,8 +79,5 @@ export function makeStatusFixture(path: string) {
     return { id: plan.id, workflowId, headSha, revision, executionId, attention };
   } finally {
     store.close();
-    // A standalone fixture can be distributed to a directory with no write access.
-    using raw = new DatabaseSync(path);
-    raw.exec("PRAGMA journal_mode=DELETE");
   }
 }

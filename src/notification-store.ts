@@ -10,12 +10,13 @@ export type DeliveryFailure =
   | "server"
   | "throttled"
   | "rejected"
-  | "invalid_response";
+  | "invalid_response"
+  | "exhausted";
 
 export const notificationSchema = `
   CREATE TABLE notification_outbox (
     id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL CHECK(kind IN ('pr_ready','pr_attention','plan_attention','plan_completed','controller_health')),
+    kind TEXT NOT NULL CHECK(kind IN ('pr_ready','pr_attention','plan_attention','plan_completed')),
     source_id TEXT NOT NULL,
     episode INTEGER NOT NULL,
     payload TEXT NOT NULL,
@@ -26,11 +27,11 @@ export const notificationSchema = `
     retry_at INTEGER,
     failure TEXT,
     failed_at TEXT,
+    error_at TEXT,
     UNIQUE(kind, source_id, episode)
   );
   CREATE INDEX pending_notifications ON notification_outbox(id)
     WHERE delivered_at IS NULL AND failed_at IS NULL;
-  CREATE TABLE notification_sender (slot INTEGER PRIMARY KEY CHECK(slot=1), progress_at TEXT NOT NULL);
 `;
 
 type Context = {
@@ -78,23 +79,15 @@ export function createNotificationStore(db: DatabaseSync) {
 
   return {
     enqueue,
-    health(condition: "stale_progress" | "full_sweep_unavailable", onset: number, at: string) {
-      db.prepare(
-        `INSERT INTO notification_outbox(kind, source_id, episode, payload, created_at)
-         VALUES ('controller_health', ?, ?, ?, ?) ON CONFLICT(kind, source_id, episode) DO NOTHING`,
-      ).run(condition, onset, JSON.stringify({ condition }), at);
-    },
     next(now: number) {
       const row = db
         .prepare(
           `SELECT id, kind, payload, created_at AS createdAt, attempts
          FROM notification_outbox WHERE delivered_at IS NULL AND failed_at IS NULL
          AND (retry_at IS NULL OR retry_at <= ?)
-         AND NOT EXISTS (SELECT 1 FROM notification_outbox
-           WHERE failure='throttled' AND delivered_at IS NULL AND failed_at IS NULL AND retry_at > ?)
          ORDER BY id LIMIT 1`,
         )
-        .get(now, now);
+        .get(now);
       return row as
         | { id: number; kind: string; payload: string; createdAt: string; attempts: number }
         | undefined;
@@ -108,7 +101,7 @@ export function createNotificationStore(db: DatabaseSync) {
       return (
         db
           .prepare(
-            `UPDATE notification_outbox SET delivered_at=?, message_id=?, retry_at=NULL, failure=NULL
+            `UPDATE notification_outbox SET delivered_at=?, message_id=?, retry_at=NULL
          WHERE id=? AND delivered_at IS NULL AND failed_at IS NULL`,
           )
           .run(at, messageId, id).changes === 1
@@ -118,29 +111,14 @@ export function createNotificationStore(db: DatabaseSync) {
       return (
         db
           .prepare(
-            `UPDATE notification_outbox SET failure=?, retry_at=?, failed_at=?
+            `UPDATE notification_outbox SET failure=?, retry_at=?, failed_at=?, error_at=?
          WHERE id=? AND delivered_at IS NULL AND failed_at IS NULL`,
           )
-          .run(failure, retryAt, retryAt === null ? at : null, id).changes === 1
+          .run(failure, retryAt, retryAt === null ? at : null, at, id).changes === 1
       );
-    },
-    requeue(id: number) {
-      return (
-        db
-          .prepare(
-            `UPDATE notification_outbox SET failed_at=NULL, retry_at=NULL
-         WHERE id=? AND delivered_at IS NULL AND failed_at IS NOT NULL`,
-          )
-          .run(id).changes === 1
-      );
-    },
-    senderProgress(at: string) {
-      db.prepare("INSERT OR REPLACE INTO notification_sender VALUES (1, ?)").run(at);
     },
     deliveryStatus() {
       return {
-        senderProgressAt:
-          db.prepare("SELECT progress_at FROM notification_sender").get()?.progress_at ?? null,
         backlog: {
           pending: db
             .prepare(
@@ -167,12 +145,13 @@ export function createNotificationStore(db: DatabaseSync) {
           FROM notification_outbox WHERE delivered_at IS NOT NULL ORDER BY delivered_at DESC, id DESC LIMIT 1`,
             )
             .get() ?? null,
-        failures: db
-          .prepare(
-            `SELECT id, attempts, failure, retry_at AS retryAt, failed_at AS failedAt
-          FROM notification_outbox WHERE delivered_at IS NULL AND failure IS NOT NULL ORDER BY id`,
-          )
-          .all(),
+        latestError:
+          db
+            .prepare(
+              `SELECT id, attempts, failure, retry_at AS retryAt, failed_at AS failedAt, error_at AS at
+          FROM notification_outbox WHERE error_at IS NOT NULL ORDER BY error_at DESC, id DESC LIMIT 1`,
+            )
+            .get() ?? null,
       };
     },
     forPullRequest,
@@ -186,7 +165,7 @@ export function createNotificationStore(db: DatabaseSync) {
         .map(({ payload, ...row }) => ({
           ...row,
           id: Number(row.id),
-          kind: row.kind as Kind | "controller_health",
+          kind: row.kind as Kind,
           sourceId: String(row.sourceId),
           episode: Number(row.episode),
           createdAt: String(row.createdAt),

@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkflowStore } from "../src/store.ts";
-import { deliverNext, telegramSender } from "../src/telegram.ts";
+import {
+  deliverNext,
+  runDelivery,
+  telegramFromEnvironment,
+  telegramSender,
+} from "../src/telegram.ts";
 
 const token = "12345:synthetic-private-token";
 const repository = "owner/repo";
@@ -16,7 +21,7 @@ let path: string;
 let store: WorkflowStore;
 
 beforeEach(() => {
-  directory = mkdtempSync(join(tmpdir(), "switchyard-sender-"));
+  directory = mkdtempSync(join(tmpdir(), "switchyard-telegram-"));
   path = join(directory, "db.sqlite");
   store = new WorkflowStore(path);
 });
@@ -85,15 +90,22 @@ it("honors a Telegram delay past the local cap across a restart and records the 
     .mockResolvedValueOnce(
       Response.json({ ok: false, parameters: { retry_after: 3600 } }, { status: 429 }),
     )
+    .mockResolvedValueOnce(Response.json({ ok: true, result: { message_id: 32 } }))
     .mockResolvedValueOnce(Response.json({ ok: true, result: { message_id: 33 } }));
   const send = telegramSender(token, "-12", request);
   expect(await deliverNext(store.notifications(), send, () => epoch)).toBe(true);
   store.close();
   store = new WorkflowStore(path);
   const retryAt = epoch + 3_600_000;
-  expect(store.notifications().deliveryStatus().failures).toEqual([
-    { id: 1, failure: "throttled", attempts: 1, retryAt, failedAt: null },
-  ]);
+  expect(store.notifications().deliveryStatus().latestError).toMatchObject({
+    id: 1,
+    failure: "throttled",
+    attempts: 1,
+    retryAt,
+    failedAt: null,
+  });
+  expect(await deliverNext(store.notifications(), send, () => retryAt - 2)).toBe(true);
+  expect(store.notifications().deliveryStatus().lastDelivery).toMatchObject({ id: 2 });
   expect(await deliverNext(store.notifications(), send, () => retryAt - 1)).toBe(false);
   expect(await deliverNext(store.notifications(), send, () => retryAt)).toBe(true);
   expect(store.notifications().deliveryStatus().lastDelivery).toEqual({
@@ -101,18 +113,16 @@ it("honors a Telegram delay past the local cap across a restart and records the 
     messageId: 33,
     deliveredAt: new Date(retryAt).toISOString(),
   });
-  const text = String(JSON.parse(String(request.mock.calls[1]?.[1]?.body)).text);
+  const text = String(JSON.parse(String(request.mock.calls[2]?.[1]?.body)).text);
   expect(text).toContain(observation);
   expect(text).toContain("event #1");
   expect(text).toContain(head);
   expect(text).toContain("workflow inspect owner/repo#7");
   expect(text).not.toContain(token);
   expect(text).not.toContain("untrusted");
-  expect(store.notifications().requeue(1)).toBe(false);
-  expect(store.notifications().requeue(2)).toBe(false);
 });
 
-it("continues past malformed data and requeues a failed event after the source resolves", async () => {
+it("continues past malformed data and renders the recorded action after the source resolves", async () => {
   enqueue(6);
   using raw = new DatabaseSync(path);
   const id = "owner/repo#7";
@@ -127,11 +137,12 @@ it("continues past malformed data and requeues a failed event after the source r
     escalationReason: null,
   });
   const pr = store.prWorkflows();
+  const action = "Authorize additional execution slots and resume when appropriate.";
   pr.pause(
     { workflow: store.getWorkflow(id)!, version: pr.version(id) },
     {
       reason: "Operator choice",
-      action: "Decide",
+      action,
       references: [],
     },
   );
@@ -140,25 +151,17 @@ it("continues past malformed data and requeues a failed event after the source r
   pr.operate(id, { kind: "resume", reason: "Resolved" });
   store.transition(id, { type: "head_changed", sha: "b".repeat(40) });
 
-  const send = vi
-    .fn<ReturnType<typeof telegramSender>>()
-    .mockResolvedValueOnce({ failure: "rejected", retry: false })
-    .mockResolvedValueOnce({ messageId: 12 });
+  const send = vi.fn<ReturnType<typeof telegramSender>>().mockResolvedValue({ messageId: 12 });
   const outbox = store.notifications();
   expect(await deliverNext(outbox, send)).toBe(true);
   expect(send).not.toHaveBeenCalled();
   expect(await deliverNext(outbox, send)).toBe(true);
   expect(await deliverNext(outbox, send)).toBe(false);
-  expect(outbox.deliveryStatus().failures.map(({ failure }) => failure)).toEqual([
-    "malformed_event",
-    "rejected",
-  ]);
-  expect(outbox.requeue(event.id)).toBe(true);
-  expect(outbox.requeue(event.id)).toBe(false);
-  expect(await deliverNext(outbox, send)).toBe(true);
+  expect(outbox.deliveryStatus().latestError).toMatchObject({ failure: "malformed_event" });
   expect(send.mock.lastCall?.[0]).toContain(event.createdAt);
   expect(send.mock.lastCall?.[0]).toContain(head);
-  expect(outbox.requeue(event.id)).toBe(false);
+  expect(send.mock.lastCall?.[0]).toContain(action);
+  expect(send.mock.lastCall?.[0]).toContain("workflow inspect owner/repo#7");
 });
 
 it("backs off transient failures and repeats if the sender stops before recording acceptance", async () => {
@@ -170,7 +173,7 @@ it("backs off transient failures and repeats if the sender stops before recordin
     .mockResolvedValueOnce({ messageId: 10 });
   const outbox = store.notifications();
   await deliverNext(outbox, send, () => epoch);
-  expect(outbox.deliveryStatus().failures[0]).toMatchObject({
+  expect(outbox.deliveryStatus().latestError).toMatchObject({
     retryAt: epoch + 5_000,
     attempts: 1,
   });
@@ -189,4 +192,99 @@ it("backs off transient failures and repeats if the sender stops before recordin
     id: 1,
     messageId: 10,
   });
+});
+
+it("caps backoff, counts attempts through restart, and makes failure terminal", async () => {
+  enqueue();
+  const send = vi
+    .fn<ReturnType<typeof telegramSender>>()
+    .mockResolvedValue({ failure: "server", retry: true });
+  let now = epoch;
+  for (let attempt = 0; attempt < 9; attempt++) {
+    expect(await deliverNext(store.notifications(), send, () => now)).toBe(true);
+    const next = Math.min(1_800_000, 5000 * 2 ** attempt);
+    expect(store.notifications().deliveryStatus().latestError).toMatchObject({
+      retryAt: now + next,
+    });
+    now += next;
+  }
+  store.close();
+  store = new WorkflowStore(path);
+  await deliverNext(store.notifications(), send, () => now);
+  expect(store.notifications().deliveryStatus().latestError).toMatchObject({
+    attempts: 10,
+    failure: "exhausted",
+    retryAt: null,
+    failedAt: new Date(now).toISOString(),
+  });
+  expect(await deliverNext(store.notifications(), send, () => now)).toBe(false);
+  expect(send).toHaveBeenCalledTimes(10);
+
+  enqueue(8);
+  enqueue(9);
+  send
+    .mockResolvedValueOnce({ failure: "rejected", retry: false })
+    .mockResolvedValueOnce({ messageId: 12 });
+  expect(await deliverNext(store.notifications(), send, () => now, 2)).toBe(true);
+  expect(await deliverNext(store.notifications(), send, () => now, 2)).toBe(true);
+  expect(store.notifications().deliveryStatus()).toMatchObject({
+    failed: 2,
+    lastDelivery: { id: 3 },
+  });
+});
+
+it.each([false, true])(
+  "stops admission and drains within the deadline (forced: %s)",
+  async (forced) => {
+    enqueue();
+    enqueue(8);
+    const stopped = new AbortController();
+    const deadline = new AbortController();
+    const response = Promise.withResolvers<{ messageId: number }>();
+    const send = vi.fn<ReturnType<typeof telegramSender>>().mockReturnValueOnce(response.promise);
+    const running = runDelivery(
+      store.notifications(),
+      { send, maxAttempts: 10 },
+      stopped.signal,
+      deadline.signal,
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    stopped.abort();
+    if (forced) deadline.abort();
+    response.resolve({ messageId: 14 });
+    await running;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(store.notifications().deliveryStatus().lastDelivery).toEqual(
+      forced ? null : expect.objectContaining({ id: 1 }),
+    );
+    store.close();
+    store = new WorkflowStore(path);
+    expect(store.notifications().next(Date.now())).toMatchObject(
+      forced ? { id: 1, attempts: 1 } : { id: 2 },
+    );
+  },
+);
+
+it("strips delivery credentials from the controller's inherited agent environment", () => {
+  const log = vi.fn();
+  for (const [chat, enabled, limit] of [
+    ["-12", "1", "2"],
+    ["bad", "1", "2"],
+    ["-12", "0", "2"],
+    ["-12", "1", "0"],
+  ]) {
+    const env = {
+      TELEGRAM_BOT_TOKEN: token,
+      TELEGRAM_CHAT_ID: chat,
+      SWITCHYARD_TELEGRAM_ENABLED: enabled,
+      SWITCHYARD_TELEGRAM_MAX_ATTEMPTS: limit,
+    };
+    const delivery = telegramFromEnvironment(env, log);
+    expect(delivery?.maxAttempts).toBe(
+      chat === "-12" && enabled === "1" && limit === "2" ? 2 : undefined,
+    );
+    expect(JSON.stringify(env)).not.toContain(token);
+    expect(env).not.toHaveProperty("TELEGRAM_CHAT_ID");
+  }
+  expect(JSON.stringify(log.mock.calls)).not.toContain(token);
 });
