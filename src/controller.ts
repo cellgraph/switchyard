@@ -12,6 +12,7 @@ import {
 } from "./github-app.ts";
 import { PullRequestHeadChangedError } from "./reconcile.ts";
 import { localProcessAlive, type WorkflowStore } from "./store.ts";
+import { runDelivery, type TelegramDelivery } from "./telegram.ts";
 import type { ReconcileHint } from "./webhook.ts";
 import { isOperatorHeld } from "./workflow.ts";
 
@@ -314,6 +315,8 @@ export async function runController({
   signal,
   log,
   now = Date.now,
+  telegram,
+  deadline,
 }: {
   controller: ReturnType<typeof createController>;
   store: WorkflowStore;
@@ -323,6 +326,8 @@ export async function runController({
   signal: AbortSignal;
   log: (entry: Record<string, unknown>) => void;
   now?: () => number;
+  telegram?: TelegramDelivery | undefined;
+  deadline?: AbortSignal | undefined;
 }): Promise<boolean> {
   const at = () => new Date(now()).toISOString();
   const claim = store.claimWorker(repositories, reconcileIntervalMs, at());
@@ -330,24 +335,44 @@ export async function runController({
   const workerId = claim.record.id;
   const report = (event: string, details = {}) =>
     log({ timestamp: at(), workerId, event, ...details });
-  const periodic = onceOnly
-    ? undefined
-    : setInterval(controller.scheduleSweep, reconcileIntervalMs);
+  const work = { sweepPending: false };
+  const scheduleSweep = () => {
+    work.sweepPending = true;
+    controller.scheduleSweep();
+  };
+  const periodic = onceOnly ? undefined : setInterval(scheduleSweep, reconcileIntervalMs);
   const stopTimer = () => clearInterval(periodic);
   signal.addEventListener("abort", stopTimer, { once: true });
+  const deliveryStop = new AbortController();
+  const delivery =
+    telegram &&
+    runDelivery(
+      store.notifications(),
+      telegram,
+      AbortSignal.any([signal, deliveryStop.signal]),
+      deadline,
+    ).catch(() => report("telegram_delivery_loop_failed"));
   try {
     report("worker_started", {
       pid: process.pid,
       repositories,
       interruptedRun: claim.interruptedRun,
     });
-    controller.scheduleSweep();
+    scheduleSweep();
     while (!signal.aborted) {
       await controller.waitForWork();
       if (signal.aborted) break;
+      const full = work.sweepPending;
+      work.sweepPending = false;
       store.updateWorker(workerId, { lastPassStartedAt: at() });
       const succeeded = await controller.runPass();
-      store.updateWorker(workerId, { lastPassFinishedAt: at(), lastPassSucceeded: succeeded });
+      if (deadline?.aborted || (signal.aborted && !succeeded)) break;
+      const finished = at();
+      store.updateWorker(workerId, {
+        lastPassFinishedAt: finished,
+        lastPassSucceeded: succeeded,
+        ...(full && succeeded && { lastSuccessfulFullSweepAt: finished }),
+      });
       report("reconciliation_finished", { succeeded });
       if (onceOnly) return succeeded;
     }
@@ -355,7 +380,9 @@ export async function runController({
   } finally {
     stopTimer();
     signal.removeEventListener("abort", stopTimer);
-    store.updateWorker(workerId, { stoppedAt: at() });
+    deliveryStop.abort();
+    await delivery;
+    if (!deadline?.aborted) store.updateWorker(workerId, { stoppedAt: at() });
     report("worker_stopped", { interrupted: signal.aborted });
   }
 }

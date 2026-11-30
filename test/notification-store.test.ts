@@ -84,7 +84,9 @@ it("starts an empty outbox on schema 24 and preserves existing readiness, holds 
   store.close();
   {
     using raw = new DatabaseSync(path);
-    raw.exec("DROP TABLE notification_outbox; PRAGMA user_version=24;");
+    raw.exec(
+      "DROP TABLE notification_outbox; ALTER TABLE workflows DROP COLUMN github_observed_at; ALTER TABLE workflows DROP COLUMN checks_observation; PRAGMA user_version=24;",
+    );
   }
   store = new WorkflowStore(path);
   expect(store.listWorkflows()).toEqual(snapshot);
@@ -135,8 +137,8 @@ it("preserves event history through rollback, competing observations, lifecycle 
   const [, second] = store.notifications().pending();
   expect(second?.id).not.toBe(first?.id);
   expect(second?.payload.headSha).toBe(head);
-  expect(store.notifications().acknowledge(second!.id)).toBe(true);
-  expect(store.notifications().acknowledge(second!.id)).toBe(false);
+  expect(store.notifications().delivered(second!.id, 1, new Date().toISOString())).toBe(true);
+  expect(store.notifications().delivered(second!.id, 1, new Date().toISOString())).toBe(false);
 
   const history = rows();
   store.transition(id, { type: "github_pull_request", status: "draft", sha: nextHead });
@@ -170,7 +172,7 @@ it("keeps acknowledged attention visible until the workflow resolves it", () => 
   const [event] = store.notifications().pending();
   expect(event).toMatchObject({ kind: "pr_attention", payload: entry });
   expect(store.notifications().pending()).toHaveLength(1);
-  expect(store.notifications().acknowledge(event!.id)).toBe(true);
+  expect(store.notifications().delivered(event!.id, 1, new Date().toISOString())).toBe(true);
   expect(pr.attention(id)).toEqual(entry);
   const committed = raw.prepare("SELECT * FROM notification_outbox WHERE id=?").get(event!.id);
   pr.operate(id, { kind: "resume", reason: "Resolved." });
@@ -212,4 +214,41 @@ it("deduplicates plan attention across guarded writes and rolls it back with the
   plans.operate(plan.id, { kind: "stop", reason: "Deliberate pause." });
   plans.operate(plan.id, { kind: "resume", reason: "Resolved." });
   expect(store.notifications().pending()).toEqual(pending);
+});
+
+it("preserves schema 25 pending events and legacy receipts without synthesizing a message ID", () => {
+  const id = workflow(1);
+  store.prWorkflows().setReady(guard(id), true);
+  store.prWorkflows().pause(guard(id), entry);
+  const [ready, attention] = store.notifications().pending();
+  const receipt = "2026-11-30T00:00:00.000Z";
+  expect(store.notifications().delivered(ready!.id, 7, receipt)).toBe(true);
+  store.close();
+  {
+    using raw = new DatabaseSync(path);
+    raw.exec(`
+      DROP INDEX pending_notifications;
+      ALTER TABLE notification_outbox RENAME TO fixture_outbox;
+      CREATE TABLE notification_outbox (
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, source_id TEXT NOT NULL,
+        episode INTEGER NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL,
+        delivered_at TEXT, UNIQUE(kind, source_id, episode)
+      );
+      CREATE INDEX pending_notifications ON notification_outbox(id) WHERE delivered_at IS NULL;
+      INSERT INTO notification_outbox
+        SELECT id, kind, source_id, episode, payload, created_at, delivered_at FROM fixture_outbox;
+      DROP TABLE fixture_outbox;
+      ALTER TABLE workflows DROP COLUMN github_observed_at;
+      ALTER TABLE workflows DROP COLUMN checks_observation;
+      PRAGMA user_version=25;
+    `);
+  }
+  store = new WorkflowStore(path);
+  expect(store.notifications().pending()).toEqual([attention]);
+  expect(store.notifications().deliveryStatus().lastDelivery).toEqual({
+    id: ready!.id,
+    deliveredAt: receipt,
+    messageId: null,
+  });
+  expect(store.prWorkflows().attention(id)).toEqual(entry);
 });

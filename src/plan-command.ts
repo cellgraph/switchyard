@@ -7,7 +7,9 @@ import { pullUrl } from "./pr-assignments.ts";
 import { currentIncrement, type PlanExecution } from "./plan-store.ts";
 import { WorkflowStore } from "./store.ts";
 
-const usage = `Usage:
+const usage = `Usage (JSON output):
+Read-only: list, attention, inspect. All other operations change state.
+Read the guide with switchyard --guide (docs/cli.md).
   plan approve OWNER/REPO docs/plans/PLAN.md COMMIT_SHA CONFIG.json
   plan list
   plan attention
@@ -18,7 +20,7 @@ const usage = `Usage:
   plan stop PLAN_ID "reason"
   plan resume PLAN_ID "reason"`;
 
-function summary(store: WorkflowStore, plan: PlanExecution) {
+export function planSummary(store: WorkflowStore, plan: PlanExecution) {
   const increment = currentIncrement(plan);
   const target = increment?.publication && {
     repository: plan.repository,
@@ -67,11 +69,11 @@ export async function runPlanCommand(
 ): Promise<boolean> {
   if (args[0] !== "plan") return false;
   const [, command, locator, ...details] = args;
-  if (!command || command === "--help") {
+  if (!command || command === "--help" || command === "-h" || locator === "--help") {
     console.info(usage);
     return true;
   }
-  const store = new WorkflowStore(dbPath);
+  const store = new WorkflowStore(dbPath, ["list", "attention", "inspect"].includes(command));
   try {
     const plans = store.plans();
     const print = (value: unknown) => console.info(JSON.stringify(value, null, 2));
@@ -84,12 +86,12 @@ export async function runPlanCommand(
       if (!target || !config.workflows.has(repository))
         throw new Error("Enable Phase D PR coordination for the approved repository.");
       const reader = makeReader(store, config.repositories, config.checkApps);
-      print(summary(store, plans.approve(await loadApproval(reader, target, path, revision))));
+      print(planSummary(store, plans.approve(await loadApproval(reader, target, path, revision))));
       return true;
     }
     if (command === "list" || command === "attention") {
       if (locator !== undefined) throw new Error(usage);
-      const executions = plans.list().map((plan) => summary(store, plan));
+      const executions = plans.list().map((plan) => planSummary(store, plan));
       print(command === "list" ? executions : executions.filter((item) => item.attention));
       return true;
     }
@@ -100,7 +102,7 @@ export async function runPlanCommand(
       if (details.length) throw new Error(usage);
       const executions = store.agentExecutions();
       print({
-        ...summary(store, plan),
+        ...planSummary(store, plan),
         increments: plan.increments.map((increment) => ({
           ...increment,
           workflow: increment.publication
@@ -156,7 +158,7 @@ export async function runPlanCommand(
     } else {
       throw new Error(usage);
     }
-    print(summary(store, updated));
+    print(planSummary(store, updated));
     return true;
   } finally {
     store.close();

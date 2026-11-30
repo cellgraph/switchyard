@@ -12,6 +12,7 @@ import { createController, runController, workerStatus } from "../src/controller
 import { pullRequestRetryKey } from "../src/github-app.ts";
 import type { GitHubReader, PullRequestState } from "../src/github-api.ts";
 import { createReconciler } from "../src/reconcile.ts";
+import { operationalStatus, statusText } from "../src/status.ts";
 import { WorkflowStore } from "../src/store.ts";
 import type { CheckEvidence } from "../src/workflow.ts";
 import { crashAfterSession } from "./fixtures/execution.ts";
@@ -308,20 +309,46 @@ describe("shared reconciliation", () => {
     },
   );
 
-  it.each(["CI", "final PR read"] as const)(
-    "clears current checks when the %s fails",
+  it.each(["initial PR read", "CI", "final PR read"] as const)(
+    "invalidates passing checks and reports CI unavailable when the %s fails",
     async (read) => {
-      const reconcile = createReconciler(store, reader);
+      const reconcile = createReconciler(store, reader, () => ["CI"]);
       await reconcile(first);
-      expect(get()?.checks).toHaveLength(1);
-      if (read === "CI")
+      store
+        .prWorkflows()
+        .setReady({ workflow: get()!, version: store.prWorkflows().version(get()!.id) }, true);
+      expect(get()).toMatchObject({ state: "ready", checks: [{ outcome: "passed" }] });
+      vi.mocked(reader.readChecks).mockClear();
+      if (read === "initial PR read")
+        vi.mocked(reader.readPullRequest).mockRejectedValueOnce(new Error("read failed"));
+      else if (read === "CI")
         vi.mocked(reader.readChecks).mockRejectedValueOnce(new Error("read failed"));
       else
         vi.mocked(reader.readPullRequest)
           .mockResolvedValueOnce(openPull(first.repository))
           .mockRejectedValueOnce(new Error("read failed"));
       await expect(reconcile(first)).rejects.toThrow("read failed");
+      if (read === "initial PR read") expect(reader.readChecks).not.toHaveBeenCalled();
       expect(get()).toMatchObject({ state: "awaiting_review", headSha: headA, checks: [] });
+      const unavailable = operationalStatus(store);
+      expect(unavailable.workflows[0]?.ci).toEqual({
+        headSha: headA,
+        state: "unavailable",
+        observedAt: null,
+        requiredChecks: [{ name: "CI", outcome: "unavailable" }],
+      });
+      expect(statusText(unavailable)).toContain("CI observation unavailable.");
+
+      vi.mocked(reader.readChecks).mockResolvedValueOnce([]);
+      await reconcile(first);
+      const observed = operationalStatus(store);
+      expect(observed.workflows[0]?.ci).toEqual({
+        headSha: headA,
+        state: "observed",
+        observedAt: expect.any(String),
+        requiredChecks: [{ name: "CI", outcome: "missing" }],
+      });
+      expect(statusText(observed)).toContain("Required CI CI: missing.");
     },
   );
 
@@ -357,7 +384,16 @@ describe("shared reconciliation", () => {
       entered.resolve();
       return inFlight.promise;
     });
-    const background = run(makeController(), false);
+    const background = runController({
+      controller: makeController(),
+      store,
+      repositories,
+      signal: abort.signal,
+      deadline: abort.signal,
+      onceOnly: false,
+      reconcileIntervalMs: 60_000,
+      log: vi.fn(),
+    });
     try {
       await entered.promise;
       abort.abort();
@@ -371,7 +407,11 @@ describe("shared reconciliation", () => {
     expect(reader.listOpenPullRequests).toHaveBeenCalledTimes(1);
     expect(reader.readPullRequest).toHaveBeenCalledTimes(1);
     expect(get()).toBeNull();
-    expect(workerStatus(store)).toMatchObject({ state: "stopped", lastPassSucceeded: false });
+    expect(workerStatus(store)).toMatchObject({
+      state: "running",
+      lastPassFinishedAt: null,
+      lastPassSucceeded: null,
+    });
   });
 
   it.each(["passed", "failed", "unavailable"] as const)(
@@ -642,4 +682,106 @@ describe("repository configuration", () => {
     writeFileSync(configPath, JSON.stringify({ repositories, ...overrides }));
     expect(() => loadConfig(configPath)).toThrow();
   });
+});
+
+it("retains the last successful full reconciliation across hint work and restart", async () => {
+  const origin = Date.parse("2026-11-30T00:00:00Z");
+  let now = origin;
+  let finished = Promise.withResolvers<void>();
+  const runWorker = (controller: ReturnType<typeof createController>, onceOnly: boolean) =>
+    runController({
+      controller,
+      store,
+      repositories,
+      onceOnly,
+      signal: abort.signal,
+      reconcileIntervalMs: 60_000,
+      now: () => now,
+      log: ({ event }) => {
+        if (event === "reconciliation_finished") finished.resolve();
+      },
+    });
+  const listing = vi.mocked(reader.listOpenPullRequests);
+  listing.mockResolvedValue([]);
+  const controller = makeController();
+  const initial = runWorker(controller, false);
+  const fullAt = new Date(origin).toISOString();
+  try {
+    await finished.promise;
+    expect(store.workerRecord()).toMatchObject({
+      lastPassSucceeded: true,
+      lastSuccessfulFullSweepAt: fullAt,
+    });
+    finished = Promise.withResolvers<void>();
+    now += 1000;
+    controller.notify({ ...first, pullRequest: 1 });
+    await finished.promise;
+    expect(store.workerRecord()).toMatchObject({
+      lastPassSucceeded: true,
+      lastPassFinishedAt: new Date(now).toISOString(),
+      lastSuccessfulFullSweepAt: fullAt,
+    });
+  } finally {
+    abort.abort();
+    await initial;
+  }
+  now += 1000;
+  abort = new AbortController();
+  listing.mockRejectedValue(new Error("Unavailable discovery"));
+  expect(await runWorker(makeController(), true)).toBe(false);
+  expect(store.workerRecord()).toMatchObject({
+    startedAt: new Date(now).toISOString(),
+    lastPassFinishedAt: new Date(now).toISOString(),
+    lastPassSucceeded: false,
+    lastSuccessfulFullSweepAt: fullAt,
+  });
+});
+
+it("delivers under the controller claim while reconciliation is blocked, and drains its receipt", async () => {
+  store.notifications().enqueue(
+    "pr_ready",
+    "fixture",
+    1,
+    {
+      repository: first.repository,
+      pullRequest: first.pullRequest,
+      headSha: headA,
+      reason: "",
+      action: "",
+      references: [],
+    },
+    new Date().toISOString(),
+  );
+  const discovery = Promise.withResolvers<number[]>();
+  const entered = Promise.withResolvers<void>();
+  vi.mocked(reader.listOpenPullRequests).mockImplementationOnce(() => {
+    entered.resolve();
+    return discovery.promise;
+  });
+  const response = Promise.withResolvers<{ messageId: number }>();
+  const send = vi.fn(() => response.promise);
+  const options = {
+    controller: makeController(),
+    store,
+    repositories,
+    signal: abort.signal,
+    onceOnly: false,
+    reconcileIntervalMs: 60_000,
+    log: vi.fn(),
+    telegram: { send, maxAttempts: 10 },
+  };
+  const background = runController(options);
+  try {
+    await entered.promise;
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(runController(options)).rejects.toThrow("already owns");
+    expect(store.notifications().deliveryStatus().lastDelivery).toBeNull();
+  } finally {
+    abort.abort();
+    discovery.resolve([]);
+    response.resolve({ messageId: 29 });
+    await background;
+  }
+  expect(store.notifications().deliveryStatus().lastDelivery).toMatchObject({ messageId: 29 });
+  expect(store.workerRecord()?.stoppedAt).toEqual(expect.any(String));
 });

@@ -1,5 +1,7 @@
 # Operating the reconciliation worker
 
+Use the [CLI operating guide](cli.md) to inspect the controller and notification delivery, including when the controller is stopped.
+
 The worker discovers pull requests in enabled repositories and observes eligible PRs and their exact-head CI. Run it with or without an authenticated webhook receiver using the same command. The GitHub App guide describes the installation, [repository configuration](github-app.md#configure-enabled-repositories) and [retry behavior](github-app.md#rate-limits-and-retries).
 
 ## Run and inspect

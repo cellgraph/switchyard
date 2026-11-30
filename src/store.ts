@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { agentSchema, createAgentStore } from "./agent-store.ts";
 import type { GitHubRateLimits, GitHubRateLimitState, GitHubRepository } from "./github-app.ts";
@@ -19,7 +19,7 @@ export type GitHubObservationWriter = {
   transition(id: string, command: WorkflowCommand): Workflow;
 };
 
-type WorkerRecord = {
+export type WorkerRecord = {
   id: string;
   pid: number;
   startedAt: string;
@@ -29,6 +29,7 @@ type WorkerRecord = {
   lastPassStartedAt: string | null;
   lastPassFinishedAt: string | null;
   lastPassSucceeded: boolean | null;
+  lastSuccessfulFullSweepAt?: string;
 };
 
 export function localProcessAlive(pid: number | null): boolean {
@@ -45,8 +46,8 @@ export function localProcessAlive(pid: number | null): boolean {
 }
 
 const applicationId = 0x53575944; // SWYD
-const schemaVersion = 25;
-const upgradeVersions = [22, 23, 24];
+const schemaVersion = 26;
+const upgradeVersions = [22, 23, 24, 25];
 const unsupportedDatabase =
   "Unsupported Switchyard database identity or schema version. Use a fresh SWITCHYARD_DB_PATH for this implementation.";
 
@@ -64,6 +65,7 @@ const schema = `
     state TEXT NOT NULL, head_sha TEXT NOT NULL, required_checks TEXT,
     checks TEXT NOT NULL DEFAULT '[]', github_status TEXT,
     escalation_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    github_observed_at TEXT, checks_observation TEXT,
     UNIQUE(repository, pull_request)
   );
   CREATE TABLE transitions (
@@ -94,12 +96,61 @@ const schema = `
   PRAGMA user_version = ${schemaVersion};
 `;
 
+function openInspection(path: string): DatabaseSync {
+  // SQLite needs its shared WAL index for a live snapshot. A checkpointed file can
+  // be read from memory without SQLite creating sidecars beside the source.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = statSync(path, { bigint: true });
+    if (existsSync(`${path}-wal`)) {
+      return new DatabaseSync(path, { timeout: 5_000, readOnly: true });
+    }
+    const bytes = readFileSync(path);
+    const after = statSync(path, { bigint: true });
+    if (
+      existsSync(`${path}-wal`) ||
+      before.ino !== after.ino ||
+      before.dev !== after.dev ||
+      before.size !== after.size ||
+      before.ctimeNs !== after.ctimeNs ||
+      before.mtimeNs !== after.mtimeNs
+    )
+      continue;
+    if (bytes.subarray(0, 16).toString() !== "SQLite format 3\0")
+      throw new Error(unsupportedDatabase);
+    // The private copy contains only checkpointed pages. SQLite deserialize
+    // requires rollback-journal format (file-header read/write versions).
+    if (bytes[18] === 2 && bytes[19] === 2) bytes[18] = bytes[19] = 1;
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.deserialize(bytes);
+      return db;
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  throw new Error("Switchyard database changed during inspection. Retry the command.");
+}
+
 export class WorkflowStore {
   readonly #db: DatabaseSync;
+  #hasReasoningEffort = true;
 
-  constructor(path = ":memory:") {
-    this.#db = new DatabaseSync(path, { timeout: 5_000 });
+  constructor(path = ":memory:", readOnly = false, allowLegacyRead = false) {
+    this.#db = readOnly ? openInspection(path) : new DatabaseSync(path, { timeout: 5_000 });
+
     try {
+      if (readOnly) {
+        this.#db.exec("PRAGMA query_only = ON; BEGIN");
+        const { id, version } = databaseIdentity(this.#db);
+        if (
+          id !== applicationId ||
+          (version !== schemaVersion && !(allowLegacyRead && upgradeVersions.includes(version)))
+        )
+          throw new Error(unsupportedDatabase);
+        this.#hasReasoningEffort = version >= 24;
+        return;
+      }
       this.#initialize();
       this.#db.exec(
         "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
@@ -131,8 +182,11 @@ export class WorkflowStore {
         startedAt,
         stoppedAt: null,
         lastPassStartedAt: null,
-        lastPassFinishedAt: null,
-        lastPassSucceeded: null,
+        lastPassFinishedAt: previous?.lastPassFinishedAt ?? null,
+        lastPassSucceeded: previous?.lastPassSucceeded ?? null,
+        ...(previous?.lastSuccessfulFullSweepAt && {
+          lastSuccessfulFullSweepAt: previous.lastSuccessfulFullSweepAt,
+        }),
       };
       this.#db
         .prepare("INSERT OR REPLACE INTO controller_worker VALUES (1, ?)")
@@ -144,10 +198,7 @@ export class WorkflowStore {
   updateWorker(
     id: string,
     updates: Partial<
-      Pick<
-        WorkerRecord,
-        "stoppedAt" | "lastPassStartedAt" | "lastPassFinishedAt" | "lastPassSucceeded"
-      >
+      Omit<WorkerRecord, "id" | "pid" | "startedAt" | "repositories" | "reconcileIntervalMs">
     >,
   ): void {
     const result = this.#db
@@ -247,6 +298,23 @@ export class WorkflowStore {
     return this.#transaction(() => this.#transition(id, command));
   }
 
+  workflowObservation(id: string) {
+    const row = this.#db
+      .prepare("SELECT github_observed_at, checks_observation FROM workflows WHERE id=?")
+      .get(id);
+    return {
+      githubObservedAt: (row?.github_observed_at as string | undefined) ?? null,
+      ci:
+        typeof row?.checks_observation === "string"
+          ? (JSON.parse(row.checks_observation) as {
+              observedAt: string | null;
+              checks: CheckEvidence[];
+              requiredChecks: string[] | null;
+            })
+          : null,
+    };
+  }
+
   prWorkflows() {
     return createPrStore(
       this.#db,
@@ -257,8 +325,7 @@ export class WorkflowStore {
   }
 
   notifications() {
-    const { pending, acknowledge } = createNotificationStore(this.#db);
-    return { pending, acknowledge };
+    return createNotificationStore(this.#db);
   }
 
   plans() {
@@ -299,7 +366,12 @@ export class WorkflowStore {
   }
 
   agentExecutions() {
-    return createAgentStore(this.#db, (run) => this.#transaction(run), localProcessAlive);
+    return createAgentStore(
+      this.#db,
+      (run) => this.#transaction(run),
+      localProcessAlive,
+      this.#hasReasoningEffort,
+    );
   }
 
   #transition(id: string, command: WorkflowCommand): Workflow {
@@ -307,8 +379,23 @@ export class WorkflowStore {
     if (!current) throw new Error(`Workflow ${id} does not exist.`);
     const result = transitionWorkflow(current, command);
     const w = result.workflow;
-    if (JSON.stringify(w) === JSON.stringify(current)) return w;
     const now = new Date().toISOString();
+    if (command.type === "github_pull_request")
+      this.#db.prepare("UPDATE workflows SET github_observed_at=? WHERE id=?").run(now, id);
+    if (command.type === "head_changed")
+      this.#db.prepare("UPDATE workflows SET github_observed_at=NULL WHERE id=?").run(id);
+    if (w.headSha !== current.headSha)
+      this.#db.prepare("UPDATE workflows SET checks_observation=NULL WHERE id=?").run(id);
+    if (command.type === "checks_received")
+      this.#db.prepare("UPDATE workflows SET checks_observation=? WHERE id=?").run(
+        JSON.stringify({
+          observedAt: command.evidence === null ? null : now,
+          checks: w.checks,
+          requiredChecks: w.requiredChecks,
+        }),
+        id,
+      );
+    if (JSON.stringify(w) === JSON.stringify(current)) return w;
     this.#db
       .prepare(
         `UPDATE workflows SET state=?, head_sha=?, required_checks=?, checks=?, escalation_reason=?, github_status=?, updated_at=? WHERE id=?`,
@@ -345,7 +432,7 @@ export class WorkflowStore {
       );
     }
     if (command.type === "checks_received")
-      for (const check of command.evidence)
+      for (const check of command.evidence ?? [])
         this.#db
           .prepare(
             "INSERT INTO check_snapshots (workflow_id, name, sha, outcome, captured_at) VALUES (?, ?, ?, ?, ?)",
@@ -402,9 +489,23 @@ export class WorkflowStore {
         if (version < 24)
           this.#db.exec("ALTER TABLE agent_sessions ADD COLUMN reasoning_effort TEXT");
         this.#db.exec(`
-          ${notificationSchema}
-          PRAGMA user_version = ${schemaVersion};
+          ALTER TABLE workflows ADD COLUMN github_observed_at TEXT;
+          ALTER TABLE workflows ADD COLUMN checks_observation TEXT;
         `);
+        if (version === 25) {
+          this.#db.exec(`
+            DROP INDEX pending_notifications;
+            ALTER TABLE notification_outbox ADD COLUMN message_id INTEGER;
+            ALTER TABLE notification_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE notification_outbox ADD COLUMN retry_at INTEGER;
+            ALTER TABLE notification_outbox ADD COLUMN failure TEXT;
+            ALTER TABLE notification_outbox ADD COLUMN failed_at TEXT;
+            ALTER TABLE notification_outbox ADD COLUMN error_at TEXT;
+            CREATE INDEX pending_notifications ON notification_outbox(id)
+              WHERE delivered_at IS NULL AND failed_at IS NULL;
+          `);
+        } else this.#db.exec(notificationSchema);
+        this.#db.exec(`PRAGMA user_version = ${schemaVersion}`);
         return;
       }
       if (

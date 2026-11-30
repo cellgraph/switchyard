@@ -3,6 +3,15 @@ import type { Attention } from "./pr-store.ts";
 import type { Workflow } from "./workflow.ts";
 
 type Kind = "pr_ready" | "pr_attention" | "plan_attention" | "plan_completed";
+export type DeliveryFailure =
+  | "malformed_event"
+  | "timeout"
+  | "transport"
+  | "server"
+  | "throttled"
+  | "rejected"
+  | "invalid_response"
+  | "exhausted";
 
 export const notificationSchema = `
   CREATE TABLE notification_outbox (
@@ -13,10 +22,16 @@ export const notificationSchema = `
     payload TEXT NOT NULL,
     created_at TEXT NOT NULL,
     delivered_at TEXT,
+    message_id INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER,
+    failure TEXT,
+    failed_at TEXT,
+    error_at TEXT,
     UNIQUE(kind, source_id, episode)
   );
   CREATE INDEX pending_notifications ON notification_outbox(id)
-    WHERE delivered_at IS NULL;
+    WHERE delivered_at IS NULL AND failed_at IS NULL;
 `;
 
 type Context = {
@@ -64,6 +79,81 @@ export function createNotificationStore(db: DatabaseSync) {
 
   return {
     enqueue,
+    next(now: number) {
+      const row = db
+        .prepare(
+          `SELECT id, kind, payload, created_at AS createdAt, attempts
+         FROM notification_outbox WHERE delivered_at IS NULL AND failed_at IS NULL
+         AND (retry_at IS NULL OR retry_at <= ?)
+         ORDER BY id LIMIT 1`,
+        )
+        .get(now);
+      return row as
+        | { id: number; kind: string; payload: string; createdAt: string; attempts: number }
+        | undefined;
+    },
+    beginAttempt(id: number) {
+      db.prepare(
+        "UPDATE notification_outbox SET attempts=attempts+1 WHERE id=? AND delivered_at IS NULL AND failed_at IS NULL",
+      ).run(id);
+    },
+    delivered(id: number, messageId: number, at: string) {
+      return (
+        db
+          .prepare(
+            `UPDATE notification_outbox SET delivered_at=?, message_id=?, retry_at=NULL
+         WHERE id=? AND delivered_at IS NULL AND failed_at IS NULL`,
+          )
+          .run(at, messageId, id).changes === 1
+      );
+    },
+    fail(id: number, failure: DeliveryFailure, retryAt: number | null, at: string) {
+      return (
+        db
+          .prepare(
+            `UPDATE notification_outbox SET failure=?, retry_at=?, failed_at=?, error_at=?
+         WHERE id=? AND delivered_at IS NULL AND failed_at IS NULL`,
+          )
+          .run(failure, retryAt, retryAt === null ? at : null, at, id).changes === 1
+      );
+    },
+    deliveryStatus() {
+      return {
+        backlog: {
+          pending: db
+            .prepare(
+              `SELECT count(*) AS pending
+            FROM notification_outbox WHERE delivered_at IS NULL AND failed_at IS NULL`,
+            )
+            .get()?.pending,
+          oldestPending:
+            db
+              .prepare(
+                `SELECT id, created_at AS observedAt, attempts, retry_at AS retryAt
+            FROM notification_outbox WHERE delivered_at IS NULL AND failed_at IS NULL
+            ORDER BY created_at, id LIMIT 1`,
+              )
+              .get() ?? null,
+        },
+        failed: db
+          .prepare(`SELECT count(*) AS count FROM notification_outbox WHERE failed_at IS NOT NULL`)
+          .get()?.count,
+        lastDelivery:
+          db
+            .prepare(
+              `SELECT id, delivered_at AS deliveredAt, message_id AS messageId
+          FROM notification_outbox WHERE delivered_at IS NOT NULL ORDER BY delivered_at DESC, id DESC LIMIT 1`,
+            )
+            .get() ?? null,
+        latestError:
+          db
+            .prepare(
+              `SELECT id, attempts, failure, retry_at AS retryAt, failed_at AS failedAt, error_at AS at
+          FROM notification_outbox WHERE error_at IS NOT NULL ORDER BY error_at DESC, id DESC LIMIT 1`,
+            )
+            .get() ?? null,
+      };
+    },
     forPullRequest,
     pending() {
       return db
@@ -81,16 +171,6 @@ export function createNotificationStore(db: DatabaseSync) {
           createdAt: String(row.createdAt),
           payload: JSON.parse(String(payload)) as Payload,
         }));
-    },
-    acknowledge(id: number) {
-      return (
-        db
-          .prepare(
-            `UPDATE notification_outbox SET delivered_at=?
-         WHERE id=? AND delivered_at IS NULL`,
-          )
-          .run(new Date().toISOString(), id).changes === 1
-      );
     },
   };
 }

@@ -23,6 +23,8 @@ import { canReadPullRequestChecks, createReconciler } from "./reconcile.ts";
 import { runPrCommand } from "./pr-command.ts";
 import { createPrCoordinator } from "./pr-workflow.ts";
 import { createRexExecution } from "./rex-execution.ts";
+import { operationalStatus, statusText } from "./status.ts";
+import { telegramFromEnvironment } from "./telegram.ts";
 import { WorkflowStore } from "./store.ts";
 import { createWebhookServer } from "./webhook.ts";
 
@@ -54,6 +56,37 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const dbPath = process.env.SWITCHYARD_DB_PATH ?? "switchyard.sqlite";
   process.umask(0o077);
+  if (args[0] === "--help" || args[0] === "-h") {
+    console.info(`Usage: switchyard COMMAND (from a checkout, npm start -- COMMAND)
+  status [--json]                        Read-only, text by default
+  --guide                                Read-only, operating guide in Markdown
+  plan --help                            Approved plans and operator actions
+  workflow --help                        PR workflows and operator actions
+  agent --help                           Native executions and recovery
+  --worker-status                        Read-only, JSON
+  --review-status WORKFLOW_ID            Read-only, JSON
+  --resume-github                        Changes state, clears the GitHub retry pause
+  [--once] CONFIG.json                   Changes state, runs the controller and can dispatch
+Use SWITCHYARD_DB_PATH to select the SQLite database.
+Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (docs/cli.md)`);
+    return;
+  }
+  if (args.length === 1 && args[0] === "--guide") {
+    process.stdout.write(readFileSync(new URL("../docs/cli.md", import.meta.url), "utf8"));
+    return;
+  }
+  if (args[0] === "status") {
+    if (args.length > 2 || (args.length === 2 && args[1] !== "--json"))
+      throw new Error("Usage: status [--json]");
+    const store = new WorkflowStore(dbPath, true);
+    try {
+      const status = operationalStatus(store);
+      console.info(args[1] === "--json" ? JSON.stringify(status, null, 2) : statusText(status));
+    } finally {
+      store.close();
+    }
+    return;
+  }
   if (
     runPrCommand(args, dbPath) ||
     (await runPlanCommand(args, dbPath, makeReader)) ||
@@ -63,7 +96,7 @@ async function main(): Promise<void> {
   if (args[0] === "--review-status") {
     const workflowId = args[1];
     if (args.length !== 2 || !workflowId) throw new Error("Usage: --review-status WORKFLOW_ID");
-    const store = new WorkflowStore(dbPath);
+    const store = new WorkflowStore(dbPath, true);
     try {
       const workflow = store.getWorkflow(workflowId);
       if (!workflow) throw new Error(`Workflow ${workflowId} does not exist.`);
@@ -81,7 +114,7 @@ async function main(): Promise<void> {
   }
   if (args[0] === "--worker-status") {
     if (args.length !== 1) throw new Error("Usage: --worker-status");
-    const store = new WorkflowStore(dbPath);
+    const store = new WorkflowStore(dbPath, true);
     try {
       console.info(JSON.stringify(workerStatus(store)));
     } finally {
@@ -110,6 +143,7 @@ async function main(): Promise<void> {
       "Usage: npm start -- [--once] CONFIG.json or npm start -- --worker-status | --resume-github | --review-status WORKFLOW_ID",
     );
 
+  const telegram = telegramFromEnvironment(process.env, console.error);
   const config = loadConfig(configPath);
   const store = new WorkflowStore(dbPath);
   const secret = process.env.GITHUB_WEBHOOK_SECRET;
@@ -206,6 +240,8 @@ async function main(): Promise<void> {
       reconcileIntervalMs: config.reconcileIntervalMs,
       onceOnly,
       signal: admission.signal,
+      deadline: deadline.signal,
+      telegram,
       log: (entry) => console.info(JSON.stringify(entry)),
     });
     if (onceOnly && !succeeded) process.exitCode = 1;
