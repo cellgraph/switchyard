@@ -82,6 +82,7 @@ function fixture() {
   const comments: Record<string, unknown>[] = [];
   const issues = new Map<number, unknown>();
   const commits = new Map<string, unknown>();
+  const comparisons = new Map<string, unknown>();
   const outputs = new Map<string, Extract<AgentResult, { outcome: "completed" }>>();
   const reviewer = { id: config.reviewer.producerId };
   const adjudicator = { id: config.adjudicator.producerId };
@@ -133,7 +134,9 @@ function fixture() {
     async readCommit(_: unknown, sha: string) {
       return commits.get(sha);
     },
-    async readComparison(_: unknown, base: string) {
+    async readComparison(_: unknown, base: string, head: string) {
+      const comparison = comparisons.get(`${base}...${head}`);
+      if (comparison !== undefined) return comparison;
       return {
         status: retainedCommit ? "ahead" : "diverged",
         base_commit: { sha: base },
@@ -344,6 +347,7 @@ function fixture() {
     comments,
     issues,
     commits,
+    comparisons,
     calls,
     recoveries,
     completions,
@@ -1186,6 +1190,85 @@ describe("autonomous PR coordination", () => {
     expect(f.workflow?.state).toBe("ready");
     expect(f.assignments[0]).toMatchObject({ proof: expect.any(String), superseded: true });
   });
+
+  it("corroborates a completed signed merge revision after resume without rerunning it", async () => {
+    const f = fixture();
+    const [assigned, published, current, main] = heads;
+    f.check = "failed";
+    await f.tick();
+    await f.tick();
+
+    expect(f.calls[1]?.prompt).toMatch(
+      /published commit SHA as publishedHeadSha, even if the PR head has advanced since publication/,
+    );
+    expect(f.calls[1]?.prompt).toContain(
+      "Return null as publishedHeadSha only if you cannot establish verified publication.",
+    );
+    const revision = f.assignments.at(-1)!;
+    const mergeCommit = {
+      ...(f.commits.get(published!) as object),
+      parents: [{ sha: assigned }, { sha: main }],
+    };
+    f.commits.delete(published!);
+    f.move(2);
+    await f.tick();
+    expect(f.workflow?.state).toBe("escalated");
+    expect(f.assignments.at(-1)?.proof).toBeNull();
+    expect(f.store.agentExecutions().get(f.calls[1]!.id)?.status).toBe("completed");
+
+    f.commits.set(published!, mergeCommit);
+    f.restart();
+    f.store
+      .prWorkflows()
+      .operate(id, { kind: "resume", reason: "Verify the original signed merge publication." });
+    await f.tick();
+    expect(f.assignments.find(({ id }) => id === revision.id)?.proof).toEqual(expect.any(String));
+    expect(f.allowance.revisions.reservedOrUsed).toBe(1);
+    expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
+    expect(f.workflow).toMatchObject({ state: "awaiting_review", headSha: current });
+
+    await f.tick();
+    expect(f.reviews.at(-1)?.commit_id).toBe(current);
+    expect(f.workflow).toMatchObject({ state: "ready", headSha: current });
+    expect(f.calls).toHaveLength(3);
+  });
+
+  it.each([
+    { status: "ahead", producer: config.implementer.producerId, accepted: true },
+    { status: "diverged", producer: config.implementer.producerId, accepted: false },
+    { status: "ahead", producer: 666, accepted: false },
+  ])(
+    "checks indirect revision ancestry and producer ($status, producer $producer)",
+    async ({ status, producer, accepted }) => {
+      const f = fixture();
+      const [assigned, published, intermediate, commonAncestor] = heads;
+      f.check = "failed";
+      f.editEvidence = (role) => {
+        if (role !== "implementer") return;
+        f.commits.set(published!, {
+          sha: published,
+          parents: [{ sha: intermediate }],
+          committer: { id: producer },
+          commit: { verification: { verified: true } },
+        });
+        f.comparisons.set(`${assigned}...${published}`, {
+          status,
+          base_commit: { sha: assigned },
+          merge_base_commit: { sha: status === "ahead" ? assigned : commonAncestor },
+        });
+      };
+
+      await f.tick();
+      await f.tick();
+      await f.tick();
+
+      expect(f.roles).toEqual(
+        accepted ? ["reviewer", "implementer", "reviewer"] : ["reviewer", "implementer"],
+      );
+      expect(f.assignments[1]?.proof).toEqual(accepted ? expect.any(String) : null);
+      expect(f.workflow?.state).toBe(accepted ? "awaiting_review" : "escalated");
+    },
+  );
 
   it("blocks an unsigned revision even after the GitHub head advanced", async () => {
     const f = fixture();
