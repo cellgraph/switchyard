@@ -2,6 +2,8 @@
 
 These shared instructions apply to Codex, Claude Code, and other coding agents. Read `CONTEXT.md`, relevant architecture decision records in `docs/adr/`, and the active plan in `docs/plans/` before implementation.
 
+For the remaining work on Plan 005, consult the [current-main Plan 005 clarification](docs/plans/005-operational-maturity.md#operator-approved-clarification-for-the-pinned-execution) for the operator-approved narrowing of the pinned scope. Retain unchanged approved requirements. Arbitrary repository edits confer no approval of new scope.
+
 ## Working agreements
 
 - Treat `CONTEXT.md` and accepted ADRs as durable decisions. Plans describe implementation work. Follow [ADR-0006](docs/adr/0006-orchestrate-through-native-tools.md) where earlier ADRs or plans conflict, and surface evidence that warrants revisiting a decision.
