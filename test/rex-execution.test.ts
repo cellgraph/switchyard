@@ -203,6 +203,80 @@ it("can return after launch and recover the terminal result in a separate observ
   expect(runs.size).toBe(1);
 });
 
+it("leaves staging recoverable when controller admission closes before authorization", async () => {
+  const controller = subsystem();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const admission = new AbortController();
+  pauseStage = () => {
+    entered.resolve();
+    return release.promise;
+  };
+  const dispatch = controller.execute({
+    ...intent(),
+    waitForResult: false,
+    canAdmit: () => !admission.signal.aborted,
+  });
+  await entered.promise;
+  admission.abort();
+  release.resolve();
+  expect((await dispatch).execution).toMatchObject({
+    status: "running",
+    remote: { launchAuthorized: false },
+  });
+  expect(runs.size).toBe(0);
+  expect(targetBlock).toBeUndefined();
+});
+
+it.each([false, true])(
+  "preserves one authorized handoff through admission closure with forced deadline %s",
+  async (force) => {
+    const executions = store.agentExecutions();
+    const admission = new AbortController();
+    const deadline = new AbortController();
+    const remote = createRexExecution(executions, transport, deadline.signal);
+    const agent = createAgentController(executions, undefined, remote);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    pauseAck = () => {
+      entered.resolve();
+      return release.promise;
+    };
+    const dispatch = agent.execute({
+      ...intent("execution", "wait for release"),
+      waitForResult: false,
+      canAdmit: () => !admission.signal.aborted,
+    });
+    await entered.promise;
+    const execution = executions.get("execution")!;
+    expect(execution.remote?.launchAuthorized).toBe(true);
+    admission.abort();
+    if (force) {
+      const interrupted = expect(dispatch).rejects.toMatchObject({ name: "AbortError" });
+      deadline.abort();
+      release.resolve();
+      await interrupted;
+      expect(executions.get("execution")?.remote?.acknowledgedBlockId).toBeNull();
+    } else {
+      release.resolve();
+      expect((await dispatch).execution.remote?.acknowledgedBlockId).toBe([...runs.keys()][0]);
+    }
+    await waiting("execution");
+    await writeFile(join(statePath(execution), "release"), "");
+    store.close();
+    store = new WorkflowStore(db);
+    const restarted = subsystem();
+    await vi.waitFor(async () => {
+      expect(await restarted.inspect("execution")).toMatchObject({
+        execution: { status: "completed", remote: { key: execution.remote!.key } },
+        result: { outcome: "completed" },
+      });
+    });
+    expect(runs.size).toBe(1);
+    expect(targetBlock).toBeUndefined();
+  },
+);
+
 it("fences a staged launch when fresh external confirmation fails", async () => {
   const controller = subsystem();
   const confirmLaunch = async () => {

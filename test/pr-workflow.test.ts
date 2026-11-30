@@ -5,8 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { createAgentController } from "../src/agent-controller.ts";
 import type { AgentResult } from "../src/agent.ts";
 import type { PrWorkflowConfig } from "../src/config.ts";
-import { createController } from "../src/controller.ts";
-import { GitHubRateLimitError } from "../src/github-app.ts";
+import { createController, createGitHubRetryOwnerCheck } from "../src/controller.ts";
+import {
+  GitHubRateLimitError,
+  GitHubTransientError,
+  pullRequestRetryKey,
+} from "../src/github-app.ts";
 import type { PullRequestState } from "../src/github-api.ts";
 import { findingUrl, prRoles, type Disposition, type PrRole } from "../src/pr-assignments.ts";
 import { runPrCommand } from "../src/pr-command.ts";
@@ -299,6 +303,7 @@ function fixture() {
       repositories: [target],
       reconcile,
       reportError: () => {},
+      now: () => clock,
       coordinate: (target) => coordinator(target, configured),
     });
     return { reconcile, coordinator, controller };
@@ -1448,6 +1453,93 @@ describe("autonomous PR coordination", () => {
       }
     },
   );
+
+  it.each(["reviewer", "implementer"] as const)(
+    "corroborates the original %s publication after merge without reopening the PR",
+    async (role) => {
+      const f = fixture();
+      f.loseResult = role;
+      f.rexProcess = "exited";
+      if (role === "implementer") f.check = "failed";
+      for (let pass = 0; pass < 5 && !f.lostPublication; pass++) await f.tick();
+      expect(f.lostPublication).toBeDefined();
+      const executionId = f.calls.at(-1)!.id;
+      const launches = f.calls.length;
+      await f.tick();
+      f.snapshot.state = "closed";
+      f.snapshot.merged = true;
+      await f.tick();
+      const pr = f.store.prWorkflows();
+      pr.operate(id, {
+        kind: "recover_outcome",
+        executionId,
+        publication: f.lostPublication,
+        attestQuiescent: false,
+        reason: "The correlated Rex block exited.",
+      });
+      await f.tick();
+      expect(f.assignments.find((item) => item.executionId === executionId)?.proof).toBeNull();
+      pr.operate(id, { kind: "resume", reason: "Verify original publication." });
+      f.restart();
+      await f.tick();
+      expect(f.workflow).toMatchObject({ state: "stopped", githubStatus: "merged" });
+      expect(f.assignments.find((item) => item.executionId === executionId)?.proof).toEqual(
+        expect.any(String),
+      );
+      expect(f.store.agentExecutions().get(executionId)?.status).toBe("unknown");
+      expect(f.calls).toHaveLength(launches);
+    },
+  );
+
+  it("backs off merged publication recovery and completes normal PR retry bookkeeping", async () => {
+    const f = fixture();
+    f.loseResult = "reviewer";
+    f.rexProcess = "exited";
+    await f.tick();
+    await f.tick();
+    f.snapshot.state = "closed";
+    f.snapshot.merged = true;
+    await f.tick();
+    const executionId = f.calls[0]!.id;
+    const pr = f.store.prWorkflows();
+    const key = pullRequestRetryKey(target, target.pullRequest);
+    const isActive = createGitHubRetryOwnerCheck(f.store, [target]);
+    pr.operate(id, {
+      kind: "recover_outcome",
+      executionId,
+      publication: f.lostPublication,
+      attestQuiescent: false,
+      reason: "The original block exited.",
+    });
+    expect(isActive(`pr:${key}`)).toBe(false);
+    pr.operate(id, { kind: "resume", reason: "Verify the publication." });
+    expect(isActive(`pr:${key}`)).toBe(true);
+
+    const reads = vi.fn(() => {
+      throw new GitHubTransientError("GitHub returned 503.");
+    });
+    f.beforeReadComments = reads;
+    const sweep = () => {
+      f.controller.scheduleSweep();
+      return f.controller.runPass();
+    };
+    const completed = f.completions.length;
+    expect(await sweep()).toBe(false);
+    expect(f.store.reconciliationRetries().get(key)).toEqual(expect.any(Number));
+    expect(await sweep()).toBe(false);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(f.completions).toHaveLength(completed);
+
+    f.beforeReadComments = undefined;
+    f.advance();
+    expect(await sweep()).toBe(true);
+    expect(f.store.reconciliationRetries().get(key)).toBeUndefined();
+    expect(f.completions.slice(completed)).toEqual([target.pullRequest]);
+    expect(isActive(`pr:${key}`)).toBe(false);
+    expect(f.assignments[0]?.proof).toEqual(expect.any(String));
+    expect(f.workflow?.githubStatus).toBe("merged");
+    expect(f.calls).toHaveLength(1);
+  });
 
   it("holds outcome recovery without quiescence and rejects attestation against a running process", async () => {
     const f = fixture();

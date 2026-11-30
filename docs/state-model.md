@@ -28,7 +28,7 @@ The PR workflow records reserved assignments before dispatch, then uses the exis
 
 ## Approved plans
 
-An approved-plan record stores the repository, exact commit and blob SHA, approved increment scopes, and operator history. Each increment keeps its assignment and execution references, corroborated PR, and observed merge. SQLite permits one running or attention-held plan per repository and one increment per associated PR. The plan reuses Phase D's current-head readiness and GitHub lifecycle observations before advancing. See the [approved-plan operating guide](approved-plan-workflow.md).
+An approved-plan record stores the repository, exact commit and blob SHA, approved increment scopes, and operator history. Each increment keeps its assignment and execution references, corroborated PR, and observed merge. SQLite permits one running or attention-held plan per repository and one increment per associated PR. The plan advances after correlating the associated PR and exact merged head, corroborating the merge and resolving outstanding execution. An explicit plan hold defers advancement until resume. See the [approved-plan operating guide](approved-plan-workflow.md).
 
 ## Notification outbox
 

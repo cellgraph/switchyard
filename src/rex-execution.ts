@@ -10,14 +10,15 @@ import type { createAgentStore, ExecutionRecord, SessionRecord } from "./agent-s
 import type { AgentResult, AgentTurn } from "./agent.ts";
 import { readEvidence, type ExecutionCorrelation } from "./remote-execution.ts";
 
-type RexCommand = (binary: string, args: string[]) => Promise<string>;
+type RexCommand = (binary: string, args: string[], signal?: AbortSignal) => Promise<string>;
 const exec = promisify(execFile);
 const blockLabel = (key: string) => "Switchyard " + key;
 
-async function runRex(binary: string, args: string[]): Promise<string> {
+async function runRex(binary: string, args: string[], signal?: AbortSignal): Promise<string> {
   const { stdout } = await exec(binary, args, {
     encoding: "utf8",
     timeout: 30_000,
+    signal,
     maxBuffer: 256 * 1024,
   });
   return stdout;
@@ -40,9 +41,11 @@ async function temporary<T>(useDirectory: (directory: string) => Promise<T>): Pr
 export function createRexExecution(
   executions: ReturnType<typeof createAgentStore>,
   run: RexCommand = runRex,
+  deadline?: AbortSignal,
 ) {
   function command(rex: RexPlacement, ...args: string[]): Promise<string> {
-    return run(rex.executable, ["--autostart=false", "-S", rex.endpoint, ...args]);
+    deadline?.throwIfAborted();
+    return run(rex.executable, ["--autostart=false", "-S", rex.endpoint, ...args], deadline);
   }
 
   function attempt(id: string) {
@@ -92,6 +95,7 @@ export function createRexExecution(
       if (reply?.last_exit === null && Number.isInteger(record(reply.child)?.pid))
         return { state: "running" };
     } catch {
+      deadline?.throwIfAborted();
       // A missing block or a broken connection cannot establish process exit.
     }
     return { state: "unavailable" };
@@ -106,6 +110,7 @@ export function createRexExecution(
     observation: { process: ProcessEvidence; evidence: "valid" | "unavailable" | "conflicting" };
     result?: Extract<AgentResult, { outcome: "completed" }>;
   }> {
+    deadline?.throwIfAborted();
     const { execution, session, rex, correlation, directory } = attempt(id);
     const remote = execution.remote!;
     if (!remote.launchAuthorized)
@@ -137,6 +142,7 @@ export function createRexExecution(
           }
         });
       } catch {
+        deadline?.throwIfAborted();
         return { state: "unavailable" } as const;
       }
     }
@@ -156,6 +162,7 @@ export function createRexExecution(
       }
     }
 
+    deadline?.throwIfAborted();
     let result;
     let finalObserved = false;
     let state: "valid" | "unavailable" | "conflicting" = observed.state;
@@ -259,13 +266,16 @@ export function createRexExecution(
         signal,
         confirmLaunch,
         mayLaunch,
+        canAdmit = () => true,
         waitForResult = true,
       }: Pick<AgentTurn, "prompt" | "outputSchema" | "signal"> & {
         confirmLaunch?: () => Promise<boolean>;
         mayLaunch?: () => boolean;
+        canAdmit?: () => boolean;
         waitForResult?: boolean;
       },
     ) {
+      deadline?.throwIfAborted();
       const id = execution.id;
       const { rex, correlation, directory } = attempt(id);
       const saved = () => ({
@@ -273,10 +283,12 @@ export function createRexExecution(
         session: executions.session(session.id)!,
       });
       const notStarted = (reason: string) => {
+        deadline?.throwIfAborted();
         executions.recordRemote(id, { outcome: { outcome: "not_started", reason } });
         return saved();
       };
 
+      if (!canAdmit()) return saved();
       if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
       try {
         await temporary(async (local) => {
@@ -292,18 +304,22 @@ export function createRexExecution(
       } catch {
         return notStarted("Could not stage the Rex request before dispatch.");
       }
+      if (!canAdmit()) return saved();
       if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
       if (confirmLaunch) {
         try {
-          if (!(await confirmLaunch()))
-            return notStarted("Rex dispatch preconditions no longer apply.");
+          const confirmed = await confirmLaunch();
+          if (!canAdmit()) return saved();
+          if (!confirmed) return notStarted("Rex dispatch preconditions no longer apply.");
         } catch (error) {
           notStarted("Could not confirm Rex dispatch preconditions.");
           throw error;
         }
       }
+      if (!canAdmit()) return saved();
       if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
-      if (!executions.authorizeRemoteDispatch(id, mayLaunch))
+      deadline?.throwIfAborted();
+      if (!executions.authorizeRemoteDispatch(id, () => canAdmit() && (mayLaunch?.() ?? true)))
         return notStarted("Rex dispatch authorization no longer applies.");
 
       let ack: unknown;
@@ -327,6 +343,7 @@ export function createRexExecution(
           ),
         );
       } catch (error) {
+        deadline?.throwIfAborted();
         const { code, syscall } = (error as NodeJS.ErrnoException | null) ?? {};
         if (
           syscall === "spawn " + rex.executable &&
@@ -335,6 +352,7 @@ export function createRexExecution(
           return notStarted("Could not launch the local Rex client.");
         // Failure to receive a usable acknowledgement does not authorize a second launch.
       }
+      deadline?.throwIfAborted();
       const blocks = record(ack)?.block_ids;
       const blockId = Array.isArray(blocks) && blocks.length === 1 ? blocks[0] : undefined;
       if (validRexId(blockId, "block")) executions.recordRemoteAcknowledgement(id, blockId);
