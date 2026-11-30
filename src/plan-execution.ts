@@ -213,7 +213,7 @@ export function createPlanCoordinator({
     const executionId = assignment?.executionIds.at(-1);
     const reference = `https://github.com/${plan.repository}/blob/${plan.revision}/${plan.path}`;
     const update = (change: (next: PlanExecution) => void) => plans.update(plan!, change);
-    function pause(reason: string, action: string, references: string[] = []) {
+    function pause(reason: string, action: string, references: string[] = [], headSha?: string) {
       checkGitHubDrain(signal);
       const attention = {
         reason,
@@ -223,6 +223,7 @@ export function createPlanCoordinator({
           ...(executionId ? [`execution:${executionId}`] : []),
           ...references,
         ],
+        ...(headSha ? { headSha } : {}),
       };
       plans.update(
         plan!,
@@ -272,6 +273,7 @@ export function createPlanCoordinator({
             "GitHub did not corroborate the associated PR merge.",
             "Inspect the REST and GraphQL merge evidence, then resume.",
             [url],
+            error.headSha,
           );
           return;
         }
@@ -290,6 +292,7 @@ export function createPlanCoordinator({
           "The associated PR no longer matches the assignment.",
           "Restore the recorded PR's branch, base and repository, then resume.",
           [url],
+          snapshot.headSha,
         );
         return;
       }
@@ -302,6 +305,7 @@ export function createPlanCoordinator({
             "The associated PR lifecycle observation does not match the corroborated merge.",
             "Refresh the recorded PR and inspect the merged head before resuming.",
             [url],
+            snapshot.headSha,
           );
           return;
         }
@@ -311,6 +315,7 @@ export function createPlanCoordinator({
               "The merged PR still has an unresolved Implementer execution.",
               "Inspect the original plan execution and resume after resolving it.",
               [url],
+              snapshot.headSha,
             );
             return;
           }
@@ -323,6 +328,7 @@ export function createPlanCoordinator({
                 "The merged PR still has an unresolved Phase D execution.",
                 "Inspect the original PR workflow execution and resume after resolving it.",
                 [url],
+                snapshot.headSha,
               );
               return;
             }
@@ -353,12 +359,14 @@ export function createPlanCoordinator({
           "The associated PR was closed without merging.",
           "Reopen the associated PR and resume, or stop the plan.",
           [url],
+          snapshot.headSha,
         );
       else if (!config)
         pause(
           "Phase D configuration is missing for the associated PR.",
           "Restore PR coordination in the controller configuration, then resume.",
           [url],
+          snapshot.headSha,
         );
       return;
     }

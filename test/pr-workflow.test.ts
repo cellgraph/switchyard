@@ -1355,6 +1355,12 @@ describe("autonomous PR coordination", () => {
     await f.tick();
     expect(f.roles).toEqual(["reviewer", "reviewer", "reviewer"]);
     expect(f.attention?.reason).toMatch(/No Reviewer round/);
+    expect(f.store.notifications().pending()).toContainEqual(
+      expect.objectContaining({
+        kind: "pr_attention",
+        payload: expect.objectContaining({ reason: expect.stringMatching(/No Reviewer round/) }),
+      }),
+    );
     f.store
       .prWorkflows()
       .operate(id, { kind: "grant", reviews: 1, revisions: 0, reason: "One more review." });
@@ -1394,6 +1400,14 @@ describe("autonomous PR coordination", () => {
     f.store.prWorkflows().operate(id, { kind: "resume", reason: "Additional review authorized." });
     await f.tick();
     expect(f.attention?.reason).toMatch(/No Implementer revision/);
+    expect(f.store.notifications().pending()).toContainEqual(
+      expect.objectContaining({
+        kind: "pr_attention",
+        payload: expect.objectContaining({
+          reason: expect.stringMatching(/No Implementer revision/),
+        }),
+      }),
+    );
   });
 
   it("reuses a reservation on confirmed non-execution and recovers a completed result after restart", async () => {
@@ -1424,6 +1438,12 @@ describe("autonomous PR coordination", () => {
     f.restart();
     await f.tick();
     expect(f.attention?.reason).toMatch(/unknown/);
+    expect(f.store.notifications().pending()).toContainEqual(
+      expect.objectContaining({
+        kind: "pr_attention",
+        payload: expect.objectContaining({ reason: expect.stringMatching(/unknown/) }),
+      }),
+    );
     f.move(1);
     f.store
       .prWorkflows()

@@ -45,8 +45,11 @@ export type PlanGitHubReader = Pick<
 >;
 
 export class GitHubMergeEvidenceError extends Error {
-  constructor() {
+  readonly headSha: string;
+
+  constructor(headSha: string) {
     super("GitHub did not identify the PR merge.");
+    this.headSha = headSha;
   }
 }
 
@@ -214,7 +217,7 @@ export function createGitHubReader(
       let merge = null;
       if (snapshot.merged) {
         if (!gitHubDate(mergedAt) || !positiveInteger(mergedBy))
-          throw new GitHubMergeEvidenceError();
+          throw new GitHubMergeEvidenceError(snapshot.headSha);
         // The versioned REST pull request omits merge_commit_sha.
         const evidence = object(await client.readPlanMerge(target, signal, retryScope));
         const repository = object(evidence?.repository);
@@ -230,7 +233,7 @@ export function createGitHubReader(
           !mergeSha ||
           (pull.merge_commit_sha != null && commitSha(pull.merge_commit_sha) !== mergeSha)
         )
-          throw new GitHubMergeEvidenceError();
+          throw new GitHubMergeEvidenceError(snapshot.headSha);
         merge = { mergeSha, mergedAt, mergedBy };
       }
       return { ...snapshot, headRef, baseRef, authorId, createdAt, merge };

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { createNotificationStore } from "./notification-store.ts";
 import type { Attention } from "./pr-store.ts";
 
 export const planSchema = `
@@ -53,10 +54,12 @@ type OperatorAction =
       headSha: string;
     };
 
+type PlanAttention = Attention & { headSha?: string };
+
 type PlanEvent =
   | (OperatorAction & { increment?: number })
   | { kind: "approved" | "completed" }
-  | { kind: "attention"; attention: Attention }
+  | { kind: "attention"; attention: PlanAttention }
   | { kind: "assigned"; increment: number; assignmentId: string }
   | { kind: "associated"; increment: number; pullRequest: number }
   | { kind: "merged"; increment: number; pullRequest: number; headSha: string; mergeSha: string };
@@ -72,7 +75,7 @@ export type PlanExecution = Omit<Approval, "increments"> & {
   version: number;
   approvedAt: string;
   state: "running" | "attention" | "stopped" | "completed";
-  attention: Attention | null;
+  attention: PlanAttention | null;
   increments: PlanIncrement[];
   history: (PlanEvent & { at: string })[];
 };
@@ -117,11 +120,58 @@ export function createPlanStore(db: DatabaseSync, transaction: <T>(run: () => T)
         .get(next.repository, next.id)
     )
       throw new Error("This repository already has an active plan execution.");
-    return db
+    const { changes } = db
       .prepare("UPDATE plan_executions SET state=?, version=?, record=? WHERE id=? AND version=?")
-      .run(next.state, next.version, JSON.stringify(next), next.id, previous.version).changes
-      ? next
-      : null;
+      .run(next.state, next.version, JSON.stringify(next), next.id, previous.version);
+    if (!changes) return null;
+
+    const increment = currentIncrement(next) ?? next.increments.at(-1)!;
+    const context = {
+      planId: next.id,
+      repository: next.repository,
+      planRevision: next.revision,
+      increment: increment.number,
+      assignmentId: increment.assignments.at(-1)?.id,
+      pullRequest: increment.publication?.pullRequest,
+    };
+    const notifications = createNotificationStore(db);
+    if (
+      next.state === "attention" &&
+      next.attention &&
+      (previous.state !== "attention" ||
+        JSON.stringify(previous.attention) !== JSON.stringify(next.attention))
+    )
+      notifications.enqueue(
+        "plan_attention",
+        next.id,
+        next.version,
+        {
+          ...context,
+          ...next.attention,
+        },
+        at,
+      );
+    if (
+      next.state === "completed" &&
+      previous.state !== "completed" &&
+      increment.merge &&
+      !currentIncrement(next)
+    )
+      notifications.enqueue(
+        "plan_completed",
+        next.id,
+        next.version,
+        {
+          ...context,
+          headSha: increment.merge.headSha,
+          mergeSha: increment.merge.mergeSha,
+          reason: "The final increment was merged. The approved plan is complete.",
+          action: "No action required.",
+          references: [`https://github.com/${next.repository}/blob/${next.revision}/${next.path}`],
+        },
+        at,
+      );
+    return next;
   }
 
   return {

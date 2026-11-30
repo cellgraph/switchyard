@@ -11,6 +11,7 @@ import { loadApproval, parseIncrements } from "../src/approved-plan.ts";
 import type { PrWorkflowConfig } from "../src/config.ts";
 import { createController } from "../src/controller.ts";
 import { createGitHubReader, type PlanPullRequest } from "../src/github-api.ts";
+import { GitHubResponseError } from "../src/github-app.ts";
 import { runPlanCommand } from "../src/plan-command.ts";
 import { createPlanCoordinator, planBlockingExecutions } from "../src/plan-execution.ts";
 import type { PlanAssignment } from "../src/plan-store.ts";
@@ -535,6 +536,19 @@ it("runs two increments in order through the real Phase D coordinator and waits 
   f.merge(6);
   await f.sweep();
   expect(f.read()).toMatchObject({ state: "completed", revision, blobSha });
+  expect(f.store.notifications().pending()).toMatchObject([
+    { kind: "pr_ready", payload: { increment: 1, assignmentId: first.id, headSha: head } },
+    {
+      kind: "plan_attention",
+      payload: {
+        increment: 1,
+        headSha: head,
+        reason: expect.stringContaining("did not corroborate"),
+      },
+    },
+    { kind: "pr_ready", payload: { increment: 2, headSha: secondHead } },
+    { kind: "plan_completed", payload: { increment: 2, headSha: secondHead, mergeSha } },
+  ]);
   expect(f.read().history.map(({ kind }) => kind)).toEqual([
     "approved",
     "assigned",
@@ -624,6 +638,12 @@ it("holds unknown execution until an operator points to a verified PR and Rex co
   f.restart();
   await f.sweep();
   expect(f.read().attention?.reason).toContain("uncertain outcome");
+  expect(f.store.notifications().pending()).toMatchObject([
+    {
+      kind: "plan_attention",
+      payload: { assignmentId: selected.id, reason: f.read().attention?.reason },
+    },
+  ]);
   f.operate({ kind: "retry", assignmentId: selected.id, reason: "Try again." });
   f.operate({ kind: "resume", reason: "Reconcile before retrying." });
   await f.sweep();
@@ -833,6 +853,12 @@ it("records consequential direction and requires a fresh grant for a terminal as
   });
   await f.sweep();
   expect(f.read().attention?.reason).toContain("Choose the supported data format.");
+  expect(f.store.notifications().pending()).toMatchObject([
+    {
+      kind: "plan_attention",
+      payload: { increment: 1, assignmentId: first.id, reason: f.read().attention?.reason },
+    },
+  ]);
   f.operate({ kind: "direction", reason: "Use the format specified in the approved design." });
   f.operate({ kind: "resume", reason: "Direction recorded." });
   await f.sweep();
@@ -1077,7 +1103,7 @@ it("adds plan tables to Phase D SQLite while preserving existing workflows", () 
     original.close();
     const raw = new DatabaseSync(dbPath);
     raw.exec(
-      "DROP TABLE plan_pull_requests; DROP TABLE plan_executions; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
+      "DROP TABLE notification_outbox; DROP TABLE plan_pull_requests; DROP TABLE plan_executions; ALTER TABLE agent_sessions DROP COLUMN reasoning_effort; PRAGMA user_version=22;",
     );
     raw.close();
     const upgraded = new WorkflowStore(dbPath);
@@ -1090,4 +1116,83 @@ it("adds plan tables to Phase D SQLite while preserving existing workflows", () 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("records one PR event when plan inspection mirrors PR attention", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  const pr = f.store.prWorkflows();
+  const workflow = f.store.findWorkflow(target.repository, 5)!;
+  const attention = {
+    reason: "Review execution needs intervention.",
+    action: "Inspect the execution.",
+    references: [],
+  };
+  pr.pause({ workflow, version: pr.version(workflow.id) }, attention);
+
+  await f.reconcilePull(5);
+  await f.reconcilePull(5);
+  await f.sweep();
+  const [event] = f.store.notifications().pending();
+  expect(f.store.notifications().pending()).toHaveLength(1);
+  expect(event).toMatchObject({
+    kind: "pr_attention",
+    payload: { ...attention, pullRequest: 5, planId: f.read().id, increment: 1, headSha: head },
+  });
+  expect(f.store.notifications().acknowledge(event!.id)).toBe(true);
+  const out = vi.spyOn(console, "info").mockImplementation(() => {});
+  await runPlanCommand(["plan", "attention"], f.dbPath, () => {
+    throw new Error("Inspection should use the local database.");
+  });
+  expect(JSON.parse(String(out.mock.lastCall![0]))).toMatchObject([{ attention }]);
+});
+
+it("records the observed head for plan attention after an associated PR changes head", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  expect(f.read().increments[0]!.publication?.headSha).toBe(head);
+
+  const pull = f.pulls.get(5)!;
+  pull.headSha = secondHead;
+  pull.state = "closed";
+  await f.sweep();
+
+  expect(f.store.notifications().pending()).toMatchObject([
+    {
+      kind: "plan_attention",
+      payload: {
+        pullRequest: 5,
+        headSha: secondHead,
+        reason: "The associated PR was closed without merging.",
+      },
+    },
+  ]);
+});
+
+it("omits the head from plan attention when the associated PR cannot be read", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  expect(f.read().increments[0]!.publication?.headSha).toBe(head);
+  const read = f.github.readPlanPullRequest;
+  vi.spyOn(f.github, "readPlanPullRequest").mockImplementation(async (...args) => {
+    if (args[2] === "repository") throw new GitHubResponseError(404, "/pulls/5");
+    return read(...args);
+  });
+
+  await f.sweep();
+  const attention = f.store
+    .notifications()
+    .pending()
+    .find(({ kind }) => kind === "plan_attention");
+  expect(attention?.payload).toMatchObject({
+    pullRequest: 5,
+    reason: "GitHub no longer returns the associated PR.",
+  });
+  expect(attention?.payload).not.toHaveProperty("headSha");
 });
