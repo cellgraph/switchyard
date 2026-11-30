@@ -61,6 +61,16 @@ type OutcomeRecovery = {
   confirmedBy?: Quiescence;
 };
 
+// Supersession alone does not release an unresolved attempt. Match the operator event
+// using its existing execution ID prefix.
+const explicitlyAbandoned = `
+  execution.status='unknown' AND assignment.superseded=1 AND EXISTS (
+    SELECT 1 FROM pr_operator_events AS event
+    WHERE event.workflow_id=assignment.workflow_id AND event.kind='abandon'
+      AND instr(event.reason, assignment.execution_id || ': ')=1
+  )
+`;
+
 export function createPrStore(
   db: DatabaseSync,
   transaction: <T>(run: () => T) => T,
@@ -453,9 +463,20 @@ export function createPrStore(
           .get(workflowId),
       );
     },
+    isExplicitlyAbandoned(executionId: string): boolean {
+      return Boolean(
+        db
+          .prepare(
+            `
+        SELECT 1 FROM pr_assignments AS assignment
+        JOIN agent_executions AS execution ON execution.id=assignment.execution_id
+        WHERE assignment.execution_id=? AND (${explicitlyAbandoned})
+      `,
+          )
+          .get(executionId),
+      );
+    },
     blockingExecutions(workflowId: string): string[] {
-      // Supersession alone does not release an unresolved attempt. Match the operator event
-      // using its existing execution ID prefix.
       return db
         .prepare(
           `
@@ -463,13 +484,7 @@ export function createPrStore(
         JOIN agent_executions AS execution ON execution.id=assignment.execution_id
         WHERE assignment.workflow_id!=? AND assignment.proof IS NULL
           AND execution.status IN ('running','unknown') AND execution.remote_result_digest IS NULL
-          AND NOT (
-            execution.status='unknown' AND assignment.superseded=1 AND EXISTS (
-              SELECT 1 FROM pr_operator_events AS event
-              WHERE event.workflow_id=assignment.workflow_id AND event.kind='abandon'
-                AND instr(event.reason, assignment.execution_id || ': ')=1
-            )
-          )
+          AND NOT (${explicitlyAbandoned})
       `,
         )
         .all(workflowId)

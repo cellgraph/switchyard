@@ -323,7 +323,11 @@ export function createPlanCoordinator({
         }
         if (workflow) {
           for (const pending of pr.list(workflow.id)) {
-            if (!pending.proof && (await unresolved(pending.executionId))) {
+            if (
+              !pending.proof &&
+              !pr.isExplicitlyAbandoned(pending.executionId) &&
+              (await unresolved(pending.executionId))
+            ) {
               pause(
                 "The merged PR still has an unresolved Phase D execution.",
                 "Inspect the original PR workflow execution and resume after resolving it.",
