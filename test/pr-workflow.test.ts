@@ -1429,6 +1429,43 @@ describe("autonomous PR coordination", () => {
     },
   );
 
+  it.each(["reviewer", "implementer"] as const)(
+    "corroborates the original %s publication after merge without reopening the PR",
+    async (role) => {
+      const f = fixture();
+      f.loseResult = role;
+      f.rexProcess = "exited";
+      if (role === "implementer") f.check = "failed";
+      for (let pass = 0; pass < 5 && !f.lostPublication; pass++) await f.tick();
+      expect(f.lostPublication).toBeDefined();
+      const executionId = f.calls.at(-1)!.id;
+      const launches = f.calls.length;
+      await f.tick();
+      f.snapshot.state = "closed";
+      f.snapshot.merged = true;
+      await f.tick();
+      const pr = f.store.prWorkflows();
+      pr.operate(id, {
+        kind: "recover_outcome",
+        executionId,
+        publication: f.lostPublication,
+        attestQuiescent: false,
+        reason: "The correlated Rex block exited.",
+      });
+      await f.tick();
+      expect(f.assignments.find((item) => item.executionId === executionId)?.proof).toBeNull();
+      pr.operate(id, { kind: "resume", reason: "Verify original publication." });
+      f.restart();
+      await f.tick();
+      expect(f.workflow).toMatchObject({ state: "stopped", githubStatus: "merged" });
+      expect(f.assignments.find((item) => item.executionId === executionId)?.proof).toEqual(
+        expect.any(String),
+      );
+      expect(f.store.agentExecutions().get(executionId)?.status).toBe("unknown");
+      expect(f.calls).toHaveLength(launches);
+    },
+  );
+
   it("holds outcome recovery without quiescence and rejects attestation against a running process", async () => {
     const f = fixture();
     f.loseResult = "reviewer";

@@ -1,3 +1,4 @@
+import { GitHubTransientError } from "../src/github-app.ts";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,6 +80,7 @@ async function fixture() {
   });
   const pulls = new Map<number, PlanPullRequest>();
   const mergeEvidence = new Map<number, Record<string, unknown>>();
+  let failMergeRead = false;
   const planReader = createGitHubReader({
     completeReconciliation() {},
     async get({ repository }, _suffix, pullRequest) {
@@ -100,6 +102,7 @@ async function fixture() {
       };
     },
     async readPlanMerge({ repository, pullRequest }) {
+      if (failMergeRead) throw new GitHubTransientError("Merge query unavailable.");
       return {
         repository: { nameWithOwner: repository, pullRequest: mergeEvidence.get(pullRequest) },
       };
@@ -321,7 +324,6 @@ async function fixture() {
       github,
       execute,
       inspect,
-      reconcile,
       now: () => clock,
       canAdmit: () => !admission.signal.aborted,
     });
@@ -362,7 +364,11 @@ async function fixture() {
     publish,
     merge,
     mergeEvidence,
+    failMergeRead() {
+      failMergeRead = true;
+    },
     pulls,
+    reviews,
     calls,
     errors,
     sweep,
@@ -926,13 +932,76 @@ it("records a merged lifecycle while held and recovers the original Phase D exec
   await f.sweep();
   expect(f.read().attention?.reason).toContain("unresolved Phase D execution");
   expect(f.read().increments[1]!.assignments).toEqual([]);
-  f.finish(review!.executionId, { headSha: head, reviewId: 100, outcome: "clean" });
+  const executionId = review!.executionId;
+  const pr = f.store.prWorkflows();
+  f.store.agentExecutions().recordRemote(executionId, {
+    blockId,
+    outcome: { outcome: "unknown", reason: "The executor exited without a result." },
+  });
+  f.setProcess("exited");
+  f.reviews.set(5, [
+    {
+      id: 100,
+      commit_id: head,
+      state: "COMMENTED",
+      user: { id: config.reviewer.producerId },
+      body: "Review outcome: clean",
+      submitted_at: new Date(Date.parse(review!.createdAt) + 1000).toISOString(),
+    },
+  ]);
+  pr.operate(workflow.id, { kind: "stop", reason: "Prepare publication recovery." });
+  pr.operate(workflow.id, {
+    kind: "recover_outcome",
+    executionId,
+    publication: {
+      headSha: head,
+      reviewId: 100,
+      outcome: "clean",
+      findingIds: [],
+      resolvedFindingIds: [],
+    },
+    attestQuiescent: false,
+    reason: "The original Rex block exited.",
+  });
+  pr.operate(workflow.id, { kind: "resume", reason: "Corroborate the original review." });
+  await f.sweep();
+  expect(pr.list(workflow.id)[0]?.proof).toEqual(expect.any(String));
+  expect(f.read().increments[0]!.merge).toBeNull();
   f.operate({ kind: "resume", reason: "Original execution resolved." });
   await f.sweep();
   expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
   expect(f.read().increments[1]!.assignments).toEqual([]);
   expect(f.calls).toHaveLength(2);
 });
+
+it.each([false, true])(
+  "persists the REST merge before a failed GraphQL read (plan: %s)",
+  async (plan) => {
+    const f = await fixture();
+    await f.sweep();
+    f.publish(1, 5, head);
+    await f.sweep();
+    const read = f.github.readPlanPullRequest;
+    const spy = vi
+      .spyOn(f.github, "readPlanPullRequest")
+      .mockImplementation((pull, signal, scope, observeMerge) => {
+        if ((scope === "repository") === plan) {
+          f.merge(5);
+          f.failMergeRead();
+        }
+        return read(pull, signal, scope, observeMerge);
+      });
+    expect(await (plan ? f.sweep() : f.reconcilePull(5))).toBe(false);
+    spy.mockRestore();
+    expect(f.store.findWorkflow(target.repository, 5)).toMatchObject({
+      githubStatus: "merged",
+      headSha: head,
+    });
+    expect(f.read().state).toBe("running");
+    expect(f.read().increments[0]!.merge).toBeNull();
+    expect(f.errors.join(" ")).toContain("Merge query unavailable.");
+  },
+);
 
 it("drains a plan merge already in progress and defers the next increment until restart", async () => {
   const f = await fixture();
@@ -946,12 +1015,12 @@ it("drains a plan merge already in progress and defers the next increment until 
   const release = Promise.withResolvers<void>();
   const spy = vi
     .spyOn(f.github, "readPlanPullRequest")
-    .mockImplementation(async (pull, signal, scope) => {
+    .mockImplementation(async (pull, signal, scope, observeMerge) => {
       if (scope === "repository") {
         entered.resolve();
         await release.promise;
       }
-      return read(pull, signal, scope);
+      return read(pull, signal, scope, observeMerge);
     });
   const pass = f.sweep();
   await entered.promise;

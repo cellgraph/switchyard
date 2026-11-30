@@ -17,6 +17,7 @@ import {
   type PlanClaim,
   type PlanExecution,
 } from "./plan-store.ts";
+import { beginMergeObservation } from "./reconcile.ts";
 import type { createRexExecution } from "./rex-execution.ts";
 import type { WorkflowStore } from "./store.ts";
 
@@ -119,7 +120,6 @@ export function createPlanCoordinator({
   github,
   execute,
   inspect,
-  reconcile,
   canAdmit = () => true,
   now = Date.now,
 }: {
@@ -130,11 +130,6 @@ export function createPlanCoordinator({
   >;
   execute: ReturnType<typeof createAgentController>["execute"];
   inspect: ReturnType<typeof createRexExecution>["inspect"];
-  reconcile?: (
-    target: PullRequestTarget,
-    signal?: AbortSignal,
-    complete?: boolean,
-  ) => Promise<void>;
   canAdmit?: () => boolean;
   now?: () => number;
 }) {
@@ -157,15 +152,6 @@ export function createPlanCoordinator({
     if (!pending(executions.get(id))) return false;
     const observed = await observe(id);
     return observed.observation?.evidence === "conflicting" || pending(observed.execution);
-  }
-
-  async function refreshMergeLifecycle(target: PullRequestTarget, signal?: AbortSignal) {
-    checkGitHubDrain(signal);
-    const workflow = store.findWorkflow(target.repository, target.pullRequest);
-    if (workflow && workflow.githubStatus !== "merged" && reconcile)
-      await reconcile(target, signal, false);
-    checkGitHubDrain(signal);
-    return store.findWorkflow(target.repository, target.pullRequest);
   }
 
   async function dispatch(
@@ -274,10 +260,14 @@ export function createPlanCoordinator({
       const url = pullUrl(selected);
       let snapshot;
       try {
-        snapshot = await github.readPlanPullRequest(selected, signal, "repository");
+        snapshot = await github.readPlanPullRequest(
+          selected,
+          signal,
+          "repository",
+          beginMergeObservation(store, selected, signal),
+        );
       } catch (error) {
         if (error instanceof GitHubMergeEvidenceError) {
-          await refreshMergeLifecycle(selected, signal);
           pause(
             "GitHub did not corroborate the associated PR merge.",
             "Inspect the REST and GraphQL merge evidence, then resume.",
@@ -294,8 +284,7 @@ export function createPlanCoordinator({
         return;
       }
       checkGitHubDrain(signal);
-      const workflow = snapshot.merged ? await refreshMergeLifecycle(selected, signal) : null;
-      checkGitHubDrain(signal);
+      const workflow = store.findWorkflow(target.repository, pullRequest);
       if (!matches(plan, assignment!, snapshot, true)) {
         pause(
           "The associated PR no longer matches the assignment.",
@@ -619,16 +608,13 @@ export function createPlanCoordinator({
       )
     )
       return undefined;
-    async function readGate() {
-      try {
-        const snapshot = await github.readPlanPullRequest(target, signal);
-        if (snapshot.merged) await refreshMergeLifecycle(target, signal);
-        return snapshot;
-      } catch (error) {
-        if (error instanceof GitHubMergeEvidenceError) await refreshMergeLifecycle(target, signal);
-        throw error;
-      }
-    }
+    const readGate = () =>
+      github.readPlanPullRequest(
+        target,
+        signal,
+        undefined,
+        beginMergeObservation(store, target, signal),
+      );
     const initial = await readGate();
     const increment = bound?.increments.find(
       (item) => item.publication?.pullRequest === target.pullRequest,

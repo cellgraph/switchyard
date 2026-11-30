@@ -191,9 +191,11 @@ export function createGitHubReader(
       target: PullRequestTarget,
       signal?: AbortSignal,
       retryScope?: "repository",
+      observeMerge?: (snapshot: PullRequestState) => void,
     ): Promise<PlanPullRequest> {
       const data = await pullData(target, signal, retryScope);
       const snapshot = readPullRequestState(data, target);
+      if (snapshot.merged) observeMerge?.(snapshot);
       const pull = object(data)!;
       const headRef = object(pull.head)?.ref;
       const baseRef = object(pull.base)?.ref;

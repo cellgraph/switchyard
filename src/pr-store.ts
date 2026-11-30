@@ -352,7 +352,15 @@ export function createPrStore(
       recovery?: { id: number; claim: AssignmentClaim; confirmedBy: Quiescence },
     ): boolean {
       return transaction(() => {
-        if (!unchanged(guard)) return false;
+        const current = findWorkflow(guard.workflow.id);
+        const mergedRecovery =
+          recovery &&
+          guard.workflow.githubStatus === "merged" &&
+          current?.githubStatus === "merged" &&
+          current.headSha === guard.workflow.headSha &&
+          !isOperatorHeld(current) &&
+          version(current.id) === guard.version;
+        if (!mergedRecovery && !unchanged(guard)) return false;
         if (recovery) {
           const execution = db
             .prepare(

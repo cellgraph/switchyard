@@ -26,7 +26,7 @@ import {
 import { PullRequestHeadChangedError, statusOf, type createReconciler } from "./reconcile.ts";
 import type { createRexExecution } from "./rex-execution.ts";
 import type { WorkflowStore } from "./store.ts";
-import { isActive, requiredChecksPass, type Workflow } from "./workflow.ts";
+import { isActive, isOperatorHeld, requiredChecksPass, type Workflow } from "./workflow.ts";
 
 const retryDelayMs = 60_000;
 const publicationGraceMs = 120_000;
@@ -104,11 +104,28 @@ export function createPrCoordinator({
     const guard = { workflow, version: pr.version(workflow.id) };
     const assignments = pr.list(workflow.id);
     const pending = assignments.findLast((item) => !item.proof && !item.superseded);
+    const events = pr.events(workflow.id);
+    const proposedRecovery = pending
+      ? events.findLast(
+          (event) =>
+            event.recovery?.executionId === pending.executionId && !event.recovery.confirmedBy,
+        )
+      : undefined;
+    // A new resume after a refused recovery needs fresh operator evidence.
+    const request =
+      proposedRecovery &&
+      events.filter((event) => event.kind === "resume" && event.id > proposedRecovery.id).length ===
+        1
+        ? proposedRecovery
+        : undefined;
+    const mergedRecovery =
+      workflow.githubStatus === "merged" && !isOperatorHeld(workflow) && Boolean(request);
     if (
-      !configuration ||
-      !isActive(workflow) ||
-      workflow.githubStatus !== "eligible" ||
-      gate?.allows() === false
+      !mergedRecovery &&
+      (!configuration ||
+        !isActive(workflow) ||
+        workflow.githubStatus !== "eligible" ||
+        gate?.allows() === false)
     ) {
       if (workflow.state === "ready") pr.setReady(guard, false);
       if (pending && pr.needsExecutionRecovery(workflow.id)) {
@@ -121,8 +138,7 @@ export function createPrCoordinator({
       }
       return false;
     }
-    const config = configuration;
-    const events = pr.events(workflow.id);
+    const config = configuration!;
     const direction = events.findLast(
       (event) => event.kind === "direction" || event.kind === "replace_evidence",
     );
@@ -130,10 +146,12 @@ export function createPrCoordinator({
 
     function pause(reason: string, action: string, references: string[] = []) {
       checkGitHubDrain(signal);
+      if (mergedRecovery) throw new Error(reason);
       pr.pause(guard, { reason, action, references: [reference, ...references] });
     }
     function wait() {
       checkGitHubDrain(signal);
+      if (mergedRecovery) return;
       pr.setReady(guard, false);
     }
     const assignmentRef = (assignment: PrAssignment) => `execution:${assignment.executionId}`;
@@ -271,19 +289,6 @@ export function createPrCoordinator({
 
     try {
       let execution = pending ? executions.get(pending.executionId) : null;
-      const proposedRecovery = pending
-        ? events.findLast(
-            (event) =>
-              event.recovery?.executionId === pending.executionId && !event.recovery.confirmedBy,
-          )
-        : undefined;
-      // A new resume after a refused recovery needs fresh operator evidence.
-      const request =
-        proposedRecovery &&
-        events.filter((event) => event.kind === "resume" && event.id > proposedRecovery.id)
-          .length === 1
-          ? proposedRecovery
-          : undefined;
       let recovery: Parameters<typeof pr.corroborate>[4];
       if (
         pending &&
@@ -340,6 +345,8 @@ export function createPrCoordinator({
           }
         }
       }
+
+      if (mergedRecovery && !recovery) return false;
 
       if (
         pending &&
@@ -415,6 +422,7 @@ export function createPrCoordinator({
         const recovered = assignment.id === pending?.id ? recovery : undefined;
         const claim = recovered?.claim ?? assignment.claim;
         if (
+          (mergedRecovery && !recovered) ||
           assignment.superseded ||
           !claim ||
           (assignment.proof &&
@@ -558,6 +566,7 @@ export function createPrCoordinator({
             },
             recovered,
           );
+          if (mergedRecovery) return false;
           if (!recorded) return true;
         }
         if ("reviewId" in claim) {

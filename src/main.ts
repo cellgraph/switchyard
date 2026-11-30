@@ -165,7 +165,6 @@ async function main(): Promise<void> {
       github,
       execute,
       inspect: rex.inspect,
-      reconcile,
       canAdmit: () => !admission.signal.aborted,
     });
     const controller = createController({
