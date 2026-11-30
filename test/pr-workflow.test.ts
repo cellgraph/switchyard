@@ -1454,6 +1454,50 @@ describe("autonomous PR coordination", () => {
     expect(f.calls).toHaveLength(1);
   });
 
+  it("abandons an unknown attempt only while held and starts fresh after separate resume", async () => {
+    const f = fixture();
+    f.unavailable = "unknown";
+    await f.tick();
+    const original = f.assignments[0]!;
+    const agent = f.store.agentExecutions();
+    const execution = agent.get(original.executionId)!;
+    const session = agent.session(execution.sessionId);
+    const pr = f.store.prWorkflows();
+    const abandon = {
+      kind: "abandon",
+      executionId: execution.id,
+      reason: "Accept the risk of late side effects.",
+    } as const;
+    expect(execution.status).toBe("unknown");
+    expect(() => pr.operate(id, abandon)).toThrow("held workflow");
+    await f.tick();
+    expect(f.workflow?.state).toBe("escalated");
+    expect(() => pr.operate(id, { ...abandon, reason: " " })).toThrow("Provide a reason");
+    pr.operate(id, abandon);
+    expect(pr.events(id)).toContainEqual(
+      expect.objectContaining({ kind: "abandon", reason: `${execution.id}: ${abandon.reason}` }),
+    );
+    expect(f.assignments).toEqual([{ ...original, superseded: true }]);
+    expect(agent.get(execution.id)).toEqual(execution);
+    expect(agent.session(execution.sessionId)).toEqual(session);
+    expect(f.allowance.reviews.reservedOrUsed).toBe(1);
+    f.unavailable = null;
+    await f.tick();
+    expect(f.workflow?.state).toBe("escalated");
+    expect(f.calls).toHaveLength(1);
+
+    pr.operate(id, { kind: "resume", reason: "Allow a fresh review." });
+    await f.tick();
+    const next = f.assignments[1]!;
+    expect(next.id).not.toBe(original.id);
+    expect(next.executionId).not.toBe(execution.id);
+    expect(agent.get(next.executionId)?.sessionId).not.toBe(execution.sessionId);
+    expect(agent.get(execution.id)).toEqual(execution);
+    expect(f.allowance.reviews.reservedOrUsed).toBe(2);
+    await f.tick();
+    expect(f.workflow?.state).toBe("ready");
+  });
+
   it.each(prRoles)(
     "recovers a published %s objective after losing the native result",
     async (role) => {
@@ -1733,19 +1777,12 @@ describe("autonomous PR coordination", () => {
         assignments: [{ executions: [{ id: f.calls[0]!.id, status: "unknown" }] }],
         operatorEvents: [{ kind: "direction" }, { kind: "grant", reviews: 2, revisions: 1 }],
       });
-      expect(() =>
+      expect(
         runPrCommand(
-          [
-            "workflow",
-            "direction",
-            id,
-            "--abandon",
-            f.calls[0]!.id,
-            "Abandon uncertain execution.",
-          ],
+          ["workflow", "direction", id, "--abandon", f.calls[0]!.id, "Accept late side effects."],
           f.path,
         ),
-      ).toThrow("terminal execution");
+      ).toBe(true);
     } finally {
       output.mockRestore();
     }
@@ -1810,6 +1847,59 @@ describe("autonomous PR coordination", () => {
     expect(f.roles).toEqual(["reviewer"]);
     expect(f.store.getWorkflow(otherId)?.githubStatus).toBe("closed");
   });
+
+  it.each(["explicit abandonment", "automatic supersession"] as const)(
+    "applies cross-workflow dispatch gating after %s",
+    async (disposition) => {
+      const f = fixture();
+      const otherId = "cellgraph/fixture#6";
+      f.store.createWorkflow({
+        id: otherId,
+        identity: { repository: target.repository, pullRequest: 6 },
+        headSha: heads[0]!,
+        state: "awaiting_review",
+        githubStatus: "eligible",
+        requiredChecks: ["quality"],
+        checks: [],
+        escalationReason: null,
+      });
+      const pr = f.store.prWorkflows();
+      const guard = { workflow: f.store.getWorkflow(otherId)!, version: 0 };
+      const other = pr.reserve(
+        guard,
+        { role: "reviewer", previousFindingIds: [] },
+        "reviewer",
+        config.reviewer.producerId,
+      )!;
+      const executionId = other.executionId;
+      const agent = f.store.agentExecutions();
+      agent.claim({ id: executionId, assignmentId: other.id, ...config.reviewer.agent });
+      expect(agent.authorizeRemoteDispatch(executionId)).toBe(true);
+      if (disposition === "automatic supersession") pr.supersede(guard, other);
+      pr.operate(otherId, { kind: "stop", reason: "Inspect the outstanding execution." });
+      const abandon = {
+        kind: "abandon",
+        executionId,
+        reason: "Accept late side effects.",
+      } as const;
+      if (disposition === "explicit abandonment")
+        expect(() => pr.operate(otherId, abandon)).toThrow("unknown, failed or completed");
+      expect(pr.blockingExecutions("")).toEqual([executionId]);
+      agent.recordRemote(executionId, {
+        outcome: { outcome: "unknown", reason: "Lost native outcome." },
+        blockId,
+        nativeId: "previous-native",
+      });
+      await f.tick();
+      expect(f.calls).toHaveLength(0);
+      if (disposition === "explicit abandonment") pr.operate(otherId, abandon);
+      f.restart();
+      const released = disposition === "explicit abandonment";
+      expect(f.store.prWorkflows().blockingExecutions("")).toEqual(released ? [] : [executionId]);
+      await f.tick();
+      expect(f.calls).toHaveLength(released ? 1 : 0);
+    },
+  );
 
   it.each(["abandoned continuation", "changed Rex executable", "changed reasoning effort"])(
     "starts a fresh Implementer session after %s",

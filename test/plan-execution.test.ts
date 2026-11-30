@@ -398,8 +398,8 @@ async function fixture() {
     advance(ms: number) {
       clock += ms;
     },
-    deferReview() {
-      deferReview = true;
+    deferReview(defer = true) {
+      deferReview = defer;
     },
     stopAdmission() {
       admission.abort();
@@ -937,6 +937,73 @@ it("records a merge before workflow enrollment and defers completion while the p
   await f.sweep();
   expect(f.read().increments[1]!.assignments).toHaveLength(1);
 });
+
+it.each([
+  { abandoned: true, restart: false },
+  { abandoned: true, restart: true },
+  { abandoned: false, restart: true },
+])(
+  "reconciles a merge with a superseded unknown review (abandoned: $abandoned, restart: $restart)",
+  async ({ abandoned, restart }) => {
+    const f = await fixture();
+    await f.sweep();
+    f.publish(1, 5, head);
+    await f.sweep();
+    f.deferReview();
+    await f.sweep();
+
+    const workflow = f.store.findWorkflow(target.repository, 5)!;
+    const pr = f.store.prWorkflows();
+    const [review] = pr.list(workflow.id);
+    const executionId = review!.executionId;
+    f.store.agentExecutions().recordRemote(executionId, {
+      blockId,
+      outcome: { outcome: "unknown", reason: "The executor exited without a result." },
+    });
+    if (abandoned) {
+      pr.operate(workflow.id, { kind: "stop", reason: "Inspect the outstanding review." });
+      pr.operate(workflow.id, {
+        kind: "abandon",
+        executionId,
+        reason: "Accept the risk of late side effects from the original review.",
+      });
+      pr.operate(workflow.id, { kind: "resume", reason: "Allow a fresh review." });
+    } else {
+      pr.supersede({ workflow, version: pr.version(workflow.id) }, review!);
+    }
+    f.deferReview(false);
+    await f.sweep();
+    await f.sweep();
+
+    expect(pr.list(workflow.id)).toMatchObject([
+      { executionId, superseded: true, proof: null },
+      { headSha: head, superseded: false, proof: expect.any(String) },
+    ]);
+    expect(f.store.findWorkflow(target.repository, 5)).toMatchObject({
+      state: "ready",
+      headSha: head,
+      checks: [{ name: "quality", sha: head, outcome: "passed" }],
+    });
+
+    f.merge(5);
+    if (restart) f.restart();
+    await f.sweep();
+    expect(f.store.findWorkflow(target.repository, 5)).toMatchObject({
+      githubStatus: "merged",
+      headSha: head,
+    });
+    expect(f.store.agentExecutions().get(executionId)?.status).toBe("unknown");
+    if (abandoned) {
+      expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+      await f.sweep();
+      expect(f.read().increments[1]!.assignments).toHaveLength(1);
+    } else {
+      expect(f.read().attention?.reason).toContain("unresolved Phase D execution");
+      expect(f.read().increments[0]!.merge).toBeNull();
+      expect(f.read().increments[1]!.assignments).toEqual([]);
+    }
+  },
+);
 
 it("records a merged lifecycle while held and recovers the original Phase D execution before advancing", async () => {
   const f = await fixture();

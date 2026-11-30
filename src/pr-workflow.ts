@@ -355,7 +355,7 @@ export function createPrCoordinator({
         pause(
           `Cannot establish a usable ${pending.input.role} outcome (${execution.status}).`,
           execution.status === "unknown"
-            ? "Inspect the original execution. If it has stopped and its publication exists, submit it with workflow direction --recover-outcome, then resume."
+            ? "Inspect the original execution. Use workflow direction --recover-outcome for verified publication recovery or --abandon to release an unknown assignment from coordination. Resume separately."
             : "Inspect the recorded execution and GitHub publication before resuming.",
           [assignmentRef(pending), ...candidates],
         );
