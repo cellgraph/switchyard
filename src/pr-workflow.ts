@@ -105,19 +105,7 @@ export function createPrCoordinator({
     const assignments = pr.list(workflow.id);
     const pending = assignments.findLast((item) => !item.proof && !item.superseded);
     const events = pr.events(workflow.id);
-    const proposedRecovery = pending
-      ? events.findLast(
-          (event) =>
-            event.recovery?.executionId === pending.executionId && !event.recovery.confirmedBy,
-        )
-      : undefined;
-    // A new resume after a refused recovery needs fresh operator evidence.
-    const request =
-      proposedRecovery &&
-      events.filter((event) => event.kind === "resume" && event.id > proposedRecovery.id).length ===
-        1
-        ? proposedRecovery
-        : undefined;
+    const request = pending && pr.resumedOutcomeRecovery(workflow.id, pending.executionId);
     const mergedRecovery =
       workflow.githubStatus === "merged" && !isOperatorHeld(workflow) && Boolean(request);
     if (

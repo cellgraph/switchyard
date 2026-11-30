@@ -25,6 +25,8 @@ export function createGitHubRetryOwnerCheck(
   store: WorkflowStore,
   repositories: readonly GitHubRepository[],
 ) {
+  const pr = store.prWorkflows();
+  const executions = store.agentExecutions();
   return (key: string): boolean =>
     repositories.some((target) => {
       if (key === repositoryRetryKey(target) || key === tokenRetryKey(target)) return true;
@@ -32,7 +34,18 @@ export function createGitHubRetryOwnerCheck(
       if (!key.startsWith(prefix)) return false;
       const workflow = store.findWorkflow(target.repository, Number(key.slice(prefix.length)));
       // A PR stopped by GitHub is still observed for reopen or renewed eligibility.
-      return !isOperatorHeld(workflow) && workflow?.githubStatus !== "merged";
+      if (isOperatorHeld(workflow)) return false;
+      if (workflow?.githubStatus !== "merged") return true;
+      const pending = pr
+        .list(workflow.id)
+        .findLast((assignment) => !assignment.proof && !assignment.superseded);
+      if (!pending) return false;
+      const execution = executions.get(pending.executionId);
+      return (
+        execution?.status === "unknown" &&
+        !execution.remote?.resultDigest &&
+        Boolean(pr.resumedOutcomeRecovery(workflow.id, pending.executionId))
+      );
     });
 }
 
@@ -153,24 +166,6 @@ export function createController({
     retries.prune(now());
     retireInactiveGitHubRetry(rateLimits, isRetryOwnerActive);
     let succeeded = true;
-    for (const [target, selectionEntry] of selection) {
-      if (!selectionEntry.discover) continue;
-      for (const workflow of store.listWorkflows(target.repository)) {
-        if (stopping()) return false;
-        const { pullRequest } = workflow.identity;
-        if (workflow.githubStatus !== "merged") selectionEntry.pullRequests.add(pullRequest);
-        else if (coordinate && pr.needsExecutionRecovery(workflow.id)) {
-          try {
-            await coordinate({ ...target, pullRequest }, signal);
-          } catch (error) {
-            if (signal?.aborted) return false;
-            reportError(`${workflow.id}: ${describeError(error)}`);
-            succeeded = false;
-          }
-        }
-      }
-    }
-    if (stopping()) return false;
     const secondary = rateLimits.get("secondary");
     if (secondary && (isSecondaryLimitPaused(secondary) || secondary.retryAt > now())) {
       reportError(
@@ -184,6 +179,13 @@ export function createController({
       if (stopping()) return false;
       let discovered = false;
       if (discover) {
+        for (const workflow of store.listWorkflows(target.repository)) {
+          if (
+            workflow.githubStatus !== "merged" ||
+            (coordinate && pr.needsExecutionRecovery(workflow.id))
+          )
+            pullRequests.add(workflow.identity.pullRequest);
+        }
         for (const { pullRequest } of pr.requests(target.repository)) pullRequests.add(pullRequest);
         if (coordinatePlans) {
           for (const plan of store.plans().list(target.repository)) {
@@ -221,9 +223,14 @@ export function createController({
         if (
           !(await attempt(target, pullRequest, async () => {
             const selected = { ...target, pullRequest };
-            await reconcile(selected, signal, !coordinate);
-            if (signal?.aborted) return;
-            pr.acknowledge(target.repository, pullRequest);
+            const workflow = store.findWorkflow(target.repository, pullRequest);
+            if (workflow?.githubStatus !== "merged") {
+              await reconcile(selected, signal, !coordinate);
+              if (signal?.aborted) return;
+              pr.acknowledge(target.repository, pullRequest);
+            } else if (!coordinate || !pr.needsExecutionRecovery(workflow.id)) {
+              return;
+            }
             if (coordinate) {
               if (await coordinate(selected, signal)) schedule(target, pullRequest);
               if (signal?.aborted) return;

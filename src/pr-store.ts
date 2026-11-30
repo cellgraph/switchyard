@@ -156,6 +156,18 @@ export function createPrStore(
         return { ...event, reason: recovery.reason, recovery };
       });
     },
+    resumedOutcomeRecovery(id: string, executionId: string) {
+      const events = this.events(id);
+      const request = events.findLast(
+        (event) => event.recovery?.executionId === executionId && !event.recovery.confirmedBy,
+      );
+      // A new resume after a refused recovery needs fresh operator evidence.
+      if (
+        request &&
+        events.filter((event) => event.kind === "resume" && event.id > request.id).length === 1
+      )
+        return request;
+    },
     operate(id: string, action: OperatorAction) {
       return transaction(() => {
         const workflow = findWorkflow(id);
