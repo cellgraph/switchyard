@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { createController, runController, workerStatus } from "../src/controller.ts";
+import { pullRequestRetryKey } from "../src/github-app.ts";
 import type { GitHubReader, PullRequestState } from "../src/github-api.ts";
 import { createReconciler } from "../src/reconcile.ts";
 import { WorkflowStore } from "../src/store.ts";
@@ -349,7 +350,7 @@ describe("shared reconciliation", () => {
     );
   });
 
-  it("drains an in-flight CI result without writing it or starting another target", async () => {
+  it("discards an in-flight CI result when the I/O deadline expires", async () => {
     const entered = Promise.withResolvers<void>();
     const inFlight = Promise.withResolvers<CheckEvidence[]>();
     vi.mocked(reader.readChecks).mockImplementationOnce(() => {
@@ -372,6 +373,141 @@ describe("shared reconciliation", () => {
     expect(get()).toBeNull();
     expect(workerStatus(store)).toMatchObject({ state: "stopped", lastPassSucceeded: false });
   });
+
+  it.each(["passed", "failed", "unavailable"] as const)(
+    "finishes the active PR and skips competing work with %s CI during shutdown",
+    async (outcome) => {
+      const entered = Promise.withResolvers<void>();
+      const inFlight = Promise.withResolvers<CheckEvidence[]>();
+      const deadline = new AbortController();
+      const reconcile = createReconciler(store, reader, () => ["CI"]);
+      const coordinate = vi.fn(async () => true);
+      const coordinatePlans = vi.fn(async () => {});
+      const controller = createController({
+        store,
+        repositories,
+        github: reader,
+        reconcile,
+        coordinate,
+        coordinatePlans,
+        signal: deadline.signal,
+        admission: abort.signal,
+        reportError,
+      });
+      await reconcile(first);
+      vi.mocked(reader.completeReconciliation).mockClear();
+      vi.mocked(reader.readChecks).mockImplementationOnce(() => {
+        entered.resolve();
+        return inFlight.promise;
+      });
+      const background = run(controller, false);
+      await entered.promise;
+      controller.notify(second);
+      abort.abort();
+      controller.notify({ ...first, pullRequest: 3 });
+      if (outcome === "unavailable") inFlight.reject(new Error("Checks unavailable"));
+      else inFlight.resolve([{ name: "CI", sha: headA, outcome }]);
+      await background;
+
+      expect(reader.listOpenPullRequests).toHaveBeenCalledTimes(1);
+      expect(reader.readPullRequest).toHaveBeenCalledTimes(4);
+      expect(coordinate).toHaveBeenCalledTimes(outcome === "unavailable" ? 0 : 1);
+      expect(coordinatePlans).not.toHaveBeenCalled();
+      expect(get()?.checks.map((check) => check.outcome)).toEqual(
+        outcome === "unavailable" ? [] : [outcome],
+      );
+      expect(reader.completeReconciliation).toHaveBeenCalledTimes(
+        outcome === "unavailable" ? 0 : 1,
+      );
+      expect(workerStatus(store)).toMatchObject({ state: "stopped" });
+    },
+  );
+
+  it.each(["SIGTERM", "SIGKILL"] as const)(
+    "recovers the same committed PR state after a stalled refresh and %s",
+    async (signal) => {
+      await createReconciler(store, reader, () => ["CI"])(first);
+      store.prWorkflows().setReady({ workflow: get()!, version: 0 }, true);
+      expect(get()?.state).toBe("ready");
+      const configPath = join(root, "config.json");
+      const keyPath = join(root, "app.pem");
+      const mockPath = join(root, "stall.mjs");
+      const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          repositories: [repositories[0]],
+          requiredChecks: { [first.repository]: ["CI"] },
+        }),
+      );
+      writeFileSync(keyPath, privateKey.export({ format: "pem", type: "pkcs8" }));
+      writeFileSync(
+        mockPath,
+        `
+        const timer = globalThis.setTimeout;
+        globalThis.setTimeout = (fn, ms, ...args) =>
+          timer(fn, ms === 90000 || ms === 1000 ? 20 : ms, ...args);
+        globalThis.fetch = async (url) => {
+          const path = url.pathname;
+          if (path.endsWith("/access_tokens"))
+            return Response.json({token:"fixture", expires_at:"2099-01-01T00:00:00Z"});
+          if (path.endsWith("/pulls")) return Response.json([{number:1}]);
+          if (path.endsWith("/pulls/1")) return Response.json({
+            number: 1, draft: false, merged: false, state: "open",
+            head: {sha: ${JSON.stringify(headA)}, repo: {full_name: "owner/one"}},
+            base: {repo: {full_name: "owner/one"}},
+          });
+          if (path.endsWith("/check-runs")) {
+            console.log("check_refresh_stalled");
+            setInterval(() => {}, 10000);
+            return new Promise(() => {});
+          }
+          if (path.endsWith("/status")) return Response.json({statuses: []});
+          throw new Error("Unexpected read " + path);
+        };
+      `,
+      );
+      const child = spawn(process.execPath, ["--import", mockPath, "src/main.ts", configPath], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          GITHUB_WEBHOOK_SECRET: "",
+          SWITCHYARD_DB_PATH: path,
+          GITHUB_APP_CLIENT_ID: "fixture",
+          GITHUB_APP_PRIVATE_KEY_PATH: keyPath,
+        },
+      });
+      const exited = once(child, "exit");
+      const output = createInterface({ input: child.stdout });
+      let stalled = false;
+      output.on("line", (line) => {
+        if (line === "check_refresh_stalled") {
+          child.kill(signal);
+          stalled = true;
+        }
+      });
+      try {
+        const [code, reason] = await exited;
+        expect(stalled).toBe(true);
+        expect([code, reason]).toEqual(signal === "SIGTERM" ? [1, null] : [null, "SIGKILL"]);
+        expect(workerStatus(store)).toMatchObject({ state: "interrupted" });
+        expect(get()).toMatchObject({ state: "ready", checks: [{ outcome: "passed" }] });
+        expect(
+          store.reconciliationRetries().get(pullRequestRetryKey(first, first.pullRequest)),
+        ).toBeUndefined();
+        store.close();
+        store = new WorkflowStore(path);
+        vi.mocked(reader.readChecks).mockResolvedValue([
+          { name: "CI", sha: headA, outcome: "failed" },
+        ]);
+        expect(await run(makeController())).toBe(true);
+        expect(get()).toMatchObject({ state: "awaiting_review", checks: [{ outcome: "failed" }] });
+      } finally {
+        child.kill("SIGKILL");
+        output.close();
+      }
+    },
+  );
 
   it.each(["SIGINT", "SIGTERM"] as const)(
     "drains an in-flight discovery request when the CLI receives %s",

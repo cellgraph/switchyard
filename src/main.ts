@@ -114,16 +114,37 @@ async function main(): Promise<void> {
   const store = new WorkflowStore(dbPath);
   const secret = process.env.GITHUB_WEBHOOK_SECRET;
   const reportError = (message: string) => console.error(message);
-  const abort = new AbortController();
-  const stop = () => abort.abort();
+  const admission = new AbortController();
+  const deadline = new AbortController();
+  let drainTimer: NodeJS.Timeout | undefined;
+  let exitTimer: NodeJS.Timeout | undefined;
+  let server: ReturnType<typeof createWebhookServer> | undefined;
+  let listenerClosed: Promise<void> | undefined;
+  function closeListener() {
+    if (!server || listenerClosed) return;
+    const listener = server;
+    listenerClosed = new Promise<void>((resolve) => listener.close(() => resolve()));
+    listener.closeAllConnections();
+  }
+  const stop = () => {
+    if (admission.signal.aborted) return;
+    admission.abort();
+    closeListener();
+    drainTimer = setTimeout(() => {
+      reportError("Controller shutdown deadline expired.");
+      deadline.abort();
+      // Dependencies can ignore cancellation. The OS closes SQLite on process exit.
+      exitTimer = setTimeout(() => process.exit(1), 1000);
+      process.exitCode = 1;
+    }, 90_000);
+  };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
-  let server: ReturnType<typeof createWebhookServer> | undefined;
 
   try {
     const github = makeReader(store, config.repositories, config.checkApps);
     const executions = store.agentExecutions();
-    const rex = createRexExecution(executions);
+    const rex = createRexExecution(executions, undefined, deadline.signal);
     const execute = createAgentController(executions, undefined, rex).execute;
     const reconcile = createReconciler(
       store,
@@ -136,9 +157,17 @@ async function main(): Promise<void> {
       reconcile,
       execute,
       inspect: rex.inspect,
+      canAdmit: () => !admission.signal.aborted,
       otherExecutions: () => planBlockingExecutions(store),
     });
-    const planCoordinator = createPlanCoordinator({ store, github, execute, inspect: rex.inspect });
+    const planCoordinator = createPlanCoordinator({
+      store,
+      github,
+      execute,
+      inspect: rex.inspect,
+      reconcile,
+      canAdmit: () => !admission.signal.aborted,
+    });
     const controller = createController({
       store,
       repositories: config.repositories,
@@ -154,7 +183,8 @@ async function main(): Promise<void> {
       coordinatePlans: (target, signal) =>
         planCoordinator.coordinate(target, config.workflows.get(target.repository), signal),
       reportError,
-      signal: abort.signal,
+      signal: deadline.signal,
+      admission: admission.signal,
     });
 
     if (!onceOnly && secret) {
@@ -162,7 +192,12 @@ async function main(): Promise<void> {
       if (!positiveInteger(port) || port > 65_535) throw new Error("Invalid webhook port.");
       server = createWebhookServer({ secret, notify: controller.notify, reportError });
       server.listen(port, "127.0.0.1");
-      await once(server, "listening");
+      try {
+        await once(server, "listening", { signal: admission.signal });
+      } catch (error) {
+        if (admission.signal.aborted) return;
+        throw error;
+      }
       console.info(`GitHub webhook receiver listening on 127.0.0.1:${port}.`);
     }
     const succeeded = await runController({
@@ -171,17 +206,18 @@ async function main(): Promise<void> {
       repositories: config.repositories,
       reconcileIntervalMs: config.reconcileIntervalMs,
       onceOnly,
-      signal: abort.signal,
+      signal: admission.signal,
       log: (entry) => console.info(JSON.stringify(entry)),
     });
     if (onceOnly && !succeeded) process.exitCode = 1;
   } finally {
     try {
-      if (server?.listening) {
-        server.close();
-        await once(server, "close");
-      }
+      closeListener();
+      await listenerClosed;
     } finally {
+      // Detached discovery I/O can still hold an event-loop handle if it ignores abort.
+      drainTimer?.unref();
+      exitTimer?.unref();
       store.close();
       process.removeListener("SIGINT", stop);
       process.removeListener("SIGTERM", stop);

@@ -37,6 +37,7 @@ type Dependencies = {
   reconcile: ReturnType<typeof createReconciler>;
   execute: ReturnType<typeof createAgentController>["execute"];
   inspect: ReturnType<typeof createRexExecution>["inspect"];
+  canAdmit?: () => boolean;
   otherExecutions?: () => string[];
   now?: () => number;
 };
@@ -57,6 +58,7 @@ export function createPrCoordinator({
   reconcile,
   execute,
   inspect,
+  canAdmit = () => true,
   otherExecutions = () => [],
   now = Date.now,
 }: Dependencies) {
@@ -111,6 +113,7 @@ export function createPrCoordinator({
       if (workflow.state === "ready") pr.setReady(guard, false);
       if (pending && pr.needsExecutionRecovery(workflow.id)) {
         const observed = await inspectExisting(pending.executionId);
+        checkGitHubDrain(signal);
         if ("observation" in observed) {
           const claim = parseClaim(pending, observed.result?.structuredOutput);
           if (claim) pr.capture(pending, claim);
@@ -125,26 +128,35 @@ export function createPrCoordinator({
     );
     const reference = pullUrl(target);
 
-    const pause = (reason: string, action: string, references: string[] = []) =>
+    function pause(reason: string, action: string, references: string[] = []) {
+      checkGitHubDrain(signal);
       pr.pause(guard, { reason, action, references: [reference, ...references] });
-    const wait = () => pr.setReady(guard, false);
+    }
+    function wait() {
+      checkGitHubDrain(signal);
+      pr.setReady(guard, false);
+    }
     const assignmentRef = (assignment: PrAssignment) => `execution:${assignment.executionId}`;
 
     async function confirmHead() {
       checkGitHubDrain(signal);
       if (!pr.unchanged(guard) || gate?.allows() === false) return false;
+      const generation = store.beginGitHubObservation(target.repository, target.pullRequest);
       const latest = await github.readPullRequest(target, signal);
       checkGitHubDrain(signal);
       if (!pr.unchanged(guard)) return false;
       const status = statusOf(latest, target.repository);
       if (latest.headSha !== guard.workflow.headSha || status !== "eligible") {
-        store.transition(guard.workflow.id, {
-          type: "github_pull_request",
-          status,
-          sha: latest.headSha,
+        generation.apply((observation) => {
+          observation.transition(guard.workflow.id, {
+            type: "github_pull_request",
+            status,
+            sha: latest.headSha,
+          });
         });
         throw new PullRequestHeadChangedError();
       }
+      if (!generation.apply(() => {})) throw new PullRequestHeadChangedError();
       return !gate || (await gate.confirm(latest.headSha));
     }
 
@@ -237,6 +249,7 @@ export function createPrCoordinator({
         confirmLaunch: requiredFailures.length
           ? async () => (await refreshChecks()) && ciStillApplies()
           : confirmHead,
+        canAdmit,
         mayLaunch: () =>
           !signal?.aborted &&
           gate?.allows() !== false &&
@@ -244,10 +257,11 @@ export function createPrCoordinator({
           (!requiredFailures.length || ciStillApplies()),
         waitForResult: false,
       });
+      checkGitHubDrain(signal);
       const claim = parseClaim(assignment, result.result?.structuredOutput);
       if (claim) pr.capture(assignment, claim);
       if (result.execution.status === "not_started" && ciChanged) return pr.unchanged(guard);
-      if (result.execution.status === "not_started" && !signal?.aborted && pr.unchanged(guard))
+      if (result.execution.status === "not_started" && pr.unchanged(guard))
         throw new Error(
           `Rex assignment ${assignment.executionId} did not start: ${result.execution.reason ?? "No launch evidence."}`,
         );
@@ -278,6 +292,7 @@ export function createPrCoordinator({
         execution.status !== "not_started"
       ) {
         const recovered = await inspectExisting(execution.id);
+        checkGitHubDrain(signal);
         execution = recovered.execution;
         if ("observation" in recovered) {
           if (recovered.observation.evidence === "conflicting") {
@@ -364,6 +379,7 @@ export function createPrCoordinator({
       const snapshot = hasPublications
         ? await loadPublications(github, target, signal)
         : { reviews: [], comments: [] };
+      checkGitHubDrain(signal);
       const dispositions = new Map<number, { item: Disposition; assignment: PrAssignment }>();
       const verifiedReviews: Array<{
         assignment: PrAssignment;
@@ -458,6 +474,7 @@ export function createPrCoordinator({
                 workflow.headSha,
                 signal,
               );
+              checkGitHubDrain(signal);
               if (retained === false && !recovered) {
                 // The current head replaced the claimed commit; findings still follow the current head.
                 pr.supersede(guard, assignment);
@@ -476,6 +493,7 @@ export function createPrCoordinator({
         } catch (error) {
           if (!(error instanceof GitHubResponseError) || error.status !== 404) throw error;
         }
+        checkGitHubDrain(signal);
         if (!evidence || (assignment.proof && evidence.proof !== assignment.proof)) {
           if (
             !recovered &&
@@ -683,7 +701,7 @@ export function createPrCoordinator({
           pr.supersede(guard, pending);
         if (requiredChecksPass(workflow) && !accepted.length && (await refreshChecks())) {
           const passes = requiredChecksPass(store.getWorkflow(workflow.id)!);
-          pr.setReady(guard, passes);
+          pr.setReady(guard, passes, gate?.allows);
           return !passes;
         }
         wait();
@@ -722,6 +740,8 @@ export function createPrCoordinator({
       )
         return false;
       if (!(await confirmHead())) return false;
+      checkGitHubDrain(signal);
+      if (!canAdmit() || gate?.allows() === false) return false;
       const { agent, producerId } = config[next.role];
       const assignment = sameTask
         ? execution
@@ -730,7 +750,8 @@ export function createPrCoordinator({
         : pr.reserve(guard, next, agent.agentName, producerId);
       return assignment ? await dispatch(assignment, priorReview) : false;
     } catch (error) {
-      wait();
+      checkGitHubDrain(signal);
+      if (!(error instanceof PullRequestHeadChangedError)) wait();
       throw error;
     }
   };

@@ -256,11 +256,14 @@ export function createPrStore(
         writeAttention(guard.workflow.id, entry);
       });
     },
-    setReady(guard: Guard, ready: boolean) {
+    setReady(guard: Guard, ready: boolean, allows: () => boolean = () => true) {
       transaction(() => {
         if (!unchanged(guard)) return;
         const current = findWorkflow(guard.workflow.id)!;
-        transition(current.id, { type: "readiness", ready: ready && requiredChecksPass(current) });
+        transition(current.id, {
+          type: "readiness",
+          ready: ready && allows() && requiredChecksPass(current),
+        });
       });
     },
     list(workflowId: string): PrAssignment[] {

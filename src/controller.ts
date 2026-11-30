@@ -65,6 +65,7 @@ export function createController({
   coordinatePlans,
   reportError,
   signal,
+  admission = signal,
   now = Date.now,
 }: {
   store: WorkflowStore;
@@ -75,6 +76,7 @@ export function createController({
   coordinatePlans?: (target: GitHubRepository, signal?: AbortSignal) => Promise<void>;
   reportError: (message: string) => void;
   signal?: AbortSignal;
+  admission?: AbortSignal;
   now?: () => number;
 }) {
   const enabled = new Map(repositories.map((target) => [target.repository, target]));
@@ -85,13 +87,27 @@ export function createController({
   let pending = new Map<GitHubRepository, { discover: boolean; pullRequests: Set<number> }>();
   let wake = Promise.withResolvers<void>();
   let running: Promise<boolean> | undefined;
+  const stopping = () => Boolean(admission?.aborted || signal?.aborted);
+
+  async function discoverPullRequests(target: GitHubRepository): Promise<number[]> {
+    if (!admission) return github.listOpenPullRequests(target, signal);
+    const stopped = Promise.withResolvers<number[]>();
+    const stop = () => stopped.resolve([]);
+    admission.addEventListener("abort", stop, { once: true });
+    try {
+      return await Promise.race([github.listOpenPullRequests(target, admission), stopped.promise]);
+    } finally {
+      admission.removeEventListener("abort", stop);
+    }
+  }
 
   async function attempt(
     target: GitHubRepository,
     pullRequest: number | undefined,
     observe: () => Promise<void>,
+    operationSignal = signal,
   ): Promise<boolean> {
-    if (signal?.aborted) return false;
+    if (stopping()) return false;
     const key =
       pullRequest === undefined
         ? repositoryRetryKey(target)
@@ -107,10 +123,11 @@ export function createController({
     }
     try {
       await observe();
+      if (operationSignal?.aborted) return false;
       retries.delete(key);
       return true;
     } catch (error) {
-      if (error instanceof GitHubDrainError && signal?.aborted) return false;
+      if (operationSignal?.aborted || error instanceof GitHubDrainError) return false;
       if (error instanceof GitHubTransientError || error instanceof PullRequestHeadChangedError)
         retries.extend(
           [key],
@@ -139,7 +156,7 @@ export function createController({
     for (const [target, selectionEntry] of selection) {
       if (!selectionEntry.discover) continue;
       for (const workflow of store.listWorkflows(target.repository)) {
-        if (signal?.aborted) return false;
+        if (stopping()) return false;
         const { pullRequest } = workflow.identity;
         if (workflow.githubStatus !== "merged") selectionEntry.pullRequests.add(pullRequest);
         else if (coordinate && pr.needsExecutionRecovery(workflow.id)) {
@@ -153,6 +170,7 @@ export function createController({
         }
       }
     }
+    if (stopping()) return false;
     const secondary = rateLimits.get("secondary");
     if (secondary && (isSecondaryLimitPaused(secondary) || secondary.retryAt > now())) {
       reportError(
@@ -163,7 +181,7 @@ export function createController({
       return false;
     }
     for (const [target, { discover, pullRequests }] of selection) {
-      if (signal?.aborted) return false;
+      if (stopping()) return false;
       let discovered = false;
       if (discover) {
         for (const { pullRequest } of pr.requests(target.repository)) pullRequests.add(pullRequest);
@@ -178,30 +196,37 @@ export function createController({
               pullRequests.add(publication.pullRequest);
           }
         }
-        discovered = await attempt(target, undefined, async () => {
-          for (const number of await github.listOpenPullRequests(target, signal))
-            pullRequests.add(number);
-          if (!coordinatePlans) github.completeReconciliation(target);
-          // An untracked PR absent from a complete listing has no active retry owner.
-          const prefix = `pr:${target.installationId}:${target.repository}:`;
-          retireInactiveGitHubRetry(
-            rateLimits,
-            (key) =>
-              isRetryOwnerActive(key) &&
-              (!key.startsWith(prefix) || pullRequests.has(Number(key.slice(prefix.length)))),
-          );
-        });
+        discovered = await attempt(
+          target,
+          undefined,
+          async () => {
+            for (const number of await discoverPullRequests(target)) pullRequests.add(number);
+            if (admission?.aborted) return;
+            if (!coordinatePlans) github.completeReconciliation(target);
+            // An untracked PR absent from a complete listing has no active retry owner.
+            const prefix = `pr:${target.installationId}:${target.repository}:`;
+            retireInactiveGitHubRetry(
+              rateLimits,
+              (key) =>
+                isRetryOwnerActive(key) &&
+                (!key.startsWith(prefix) || pullRequests.has(Number(key.slice(prefix.length)))),
+            );
+          },
+          admission,
+        );
         if (!discovered) succeeded = false;
       }
       for (const pullRequest of pullRequests) {
-        if (signal?.aborted) return false;
+        if (stopping()) return false;
         if (
           !(await attempt(target, pullRequest, async () => {
             const selected = { ...target, pullRequest };
             await reconcile(selected, signal, !coordinate);
+            if (signal?.aborted) return;
             pr.acknowledge(target.repository, pullRequest);
             if (coordinate) {
               if (await coordinate(selected, signal)) schedule(target, pullRequest);
+              if (signal?.aborted) return;
               github.completeReconciliation(target, pullRequest);
             }
           }))
@@ -214,16 +239,19 @@ export function createController({
         !(await attempt(target, undefined, async () => {
           await coordinatePlans(target, signal);
           // Both discovery steps share the repository secondary-rate-limit retry owner.
+          if (signal?.aborted) return;
           if (discovered) github.completeReconciliation(target);
         }))
       )
         succeeded = false;
     }
+    if (stopping()) return false;
     retireInactiveGitHubRetry(rateLimits, isRetryOwnerActive);
-    return succeeded && !signal?.aborted;
+    return succeeded;
   }
 
   function schedule(target: GitHubRepository, pullRequest: number | null) {
+    if (stopping()) return;
     let selection = pending.get(target);
     if (!selection) {
       selection = { discover: false, pullRequests: new Set() };
@@ -237,7 +265,7 @@ export function createController({
   return {
     notify(hint: ReconcileHint) {
       const target = enabled.get(hint.repository);
-      if (!target || hint.installationId !== target.installationId || signal?.aborted) return;
+      if (!target || hint.installationId !== target.installationId) return;
       schedule(target, hint.pullRequest);
     },
 
@@ -247,18 +275,18 @@ export function createController({
 
     async waitForWork() {
       const stop = () => wake.resolve();
-      if (pending.size || signal?.aborted) return;
-      signal?.addEventListener("abort", stop, { once: true });
+      if (pending.size || stopping()) return;
+      admission?.addEventListener("abort", stop, { once: true });
       try {
         await wake.promise;
       } finally {
-        signal?.removeEventListener("abort", stop);
+        admission?.removeEventListener("abort", stop);
       }
     },
 
     runPass() {
       if (running) return running;
-      if (signal?.aborted || !pending.size) return Promise.resolve(!signal?.aborted);
+      if (stopping() || !pending.size) return Promise.resolve(!stopping());
       const selection = pending;
       pending = new Map();
       wake = Promise.withResolvers<void>();
@@ -298,6 +326,8 @@ export async function runController({
   const periodic = onceOnly
     ? undefined
     : setInterval(controller.scheduleSweep, reconcileIntervalMs);
+  const stopTimer = () => clearInterval(periodic);
+  signal.addEventListener("abort", stopTimer, { once: true });
   try {
     report("worker_started", {
       pid: process.pid,
@@ -316,7 +346,8 @@ export async function runController({
     }
     return false;
   } finally {
-    clearInterval(periodic);
+    stopTimer();
+    signal.removeEventListener("abort", stopTimer);
     store.updateWorker(workerId, { stoppedAt: at() });
     report("worker_stopped", { interrupted: signal.aborted });
   }

@@ -102,12 +102,7 @@ export function createReconciler(
     try {
       const start = await github.readPullRequest(target, signal);
       const status = statusOf(start, repository);
-      const current = findWorkflow();
-      // An observed closure, eligibility loss or head change invalidates current evidence
-      // even if shutdown or a failed GitHub request prevents a second read.
-      const invalidatesCurrent =
-        current && (status !== "eligible" || start.headSha !== current.headSha);
-      if (!invalidatesCurrent) checkGitHubDrain(signal);
+      checkGitHubDrain(signal);
       let active = status === "eligible";
       apply((observation) => {
         const tracked = findWorkflow();
