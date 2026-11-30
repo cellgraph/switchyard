@@ -196,8 +196,7 @@ export function createPrStore(
             JOIN agent_executions AS execution ON execution.id=assignment.execution_id
             WHERE assignment.workflow_id=? AND assignment.execution_id=?
               AND assignment.superseded=0
-              AND (execution.status IN ('failed','completed')
-                OR (execution.status='unknown' AND assignment.proof IS NOT NULL))
+              AND execution.status IN ('failed','completed','unknown')
           `,
             )
             .get(id, action.executionId);
@@ -210,7 +209,7 @@ export function createPrStore(
             throw new Error(
               replacing
                 ? "Replacement requires a held workflow and a corroborated review or adjudication."
-                : "Abandonment requires a held, terminal execution without corroborated publication evidence.",
+                : "Abandonment requires a held workflow and an unknown, failed or completed execution without corroborated publication evidence.",
             );
           db.prepare("UPDATE pr_assignments SET superseded=1 WHERE id=?").run(eligible.id!);
         }
@@ -455,13 +454,22 @@ export function createPrStore(
       );
     },
     blockingExecutions(workflowId: string): string[] {
+      // Supersession alone does not release an unresolved attempt. Match the operator event
+      // using its existing execution ID prefix.
       return db
         .prepare(
           `
-        SELECT agent_executions.id FROM pr_assignments
-        JOIN agent_executions ON agent_executions.id=pr_assignments.execution_id
-        WHERE workflow_id!=? AND proof IS NULL AND agent_executions.status IN ('running','unknown')
-          AND remote_result_digest IS NULL
+        SELECT execution.id FROM pr_assignments AS assignment
+        JOIN agent_executions AS execution ON execution.id=assignment.execution_id
+        WHERE assignment.workflow_id!=? AND assignment.proof IS NULL
+          AND execution.status IN ('running','unknown') AND execution.remote_result_digest IS NULL
+          AND NOT (
+            execution.status='unknown' AND assignment.superseded=1 AND EXISTS (
+              SELECT 1 FROM pr_operator_events AS event
+              WHERE event.workflow_id=assignment.workflow_id AND event.kind='abandon'
+                AND instr(event.reason, assignment.execution_id || ': ')=1
+            )
+          )
       `,
         )
         .all(workflowId)
