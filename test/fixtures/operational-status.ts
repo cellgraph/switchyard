@@ -1,6 +1,6 @@
 import { WorkflowStore } from "../../src/store.ts";
 
-export function makeStatusFixture(path: string) {
+export function makeStatusFixture(path: string, outcome: "unknown" | "not_started" = "unknown") {
   const repository = "fixture/switchboard";
   const pullRequest = 17;
   const workflowId = `${repository}#${pullRequest}`;
@@ -62,7 +62,10 @@ export function makeStatusFixture(path: string) {
     });
     agent.finish(
       executionId,
-      { outcome: "unknown", reason: "Connection lost during publication." },
+      {
+        outcome,
+        reason: outcome === "unknown" ? "Connection lost during publication." : "Launch refused.",
+      },
       null,
     );
 
@@ -72,10 +75,11 @@ export function makeStatusFixture(path: string) {
         "Establish the original execution outcome and obtain operator direction before replay.",
       references: [`execution:${executionId}`],
     };
-    pr.pause(
-      { workflow: store.getWorkflow(workflowId)!, version: pr.version(workflowId) },
-      attention,
-    );
+    if (outcome === "unknown")
+      pr.pause(
+        { workflow: store.getWorkflow(workflowId)!, version: pr.version(workflowId) },
+        attention,
+      );
     return { id: plan.id, workflowId, headSha, revision, executionId, attention };
   } finally {
     store.close();

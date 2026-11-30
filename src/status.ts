@@ -8,10 +8,20 @@ export function operationalStatus(store: WorkflowStore, now = Date.now()) {
   const observedAt = new Date(now).toISOString();
   const worker = store.workerRecord();
   const agents = store.agentExecutions();
-  const executionRef = ({ id, status, sessionId, remote, reason, claimedAt }: ExecutionRecord) => ({
+  const executionRef = ({
     id,
     status,
-    startedAt: claimedAt,
+    sessionId,
+    remote,
+    reason,
+    claimedAt,
+    finishedAt,
+  }: ExecutionRecord) => ({
+    id,
+    status,
+    claimedAt,
+    startedAt: status === "not_started" ? null : claimedAt,
+    finishedAt,
     reason,
     sessionId,
     nativeSessionId: agents.session(sessionId)?.nativeId ?? remote?.expectedNativeId ?? null,
@@ -112,8 +122,13 @@ export function operationalStatus(store: WorkflowStore, now = Date.now()) {
           const active = refs(assignment.id);
           const current =
             !assignment.superseded && !assignment.proof && assignment.headSha === headSha;
-          const execution = current && recordedAttention && agents.get(assignment.executionId);
-          if (!active.length && execution && execution.status === "failed")
+          const execution = current && agents.get(assignment.executionId);
+          if (
+            !active.length &&
+            execution &&
+            (execution.status === "not_started" ||
+              (execution.status === "failed" && recordedAttention))
+          )
             active.push(executionRef(execution));
           return active.length || current
             ? [
@@ -141,8 +156,13 @@ export function operationalStatus(store: WorkflowStore, now = Date.now()) {
           const active = refs(assignment.id);
           const current = item === increment && assignment === item.assignments.at(-1);
           const lastId = assignment.executionIds.at(-1);
-          const execution = current && plan.attention && lastId && agents.get(lastId);
-          if (!active.length && execution && execution.status === "failed")
+          const execution = current && lastId && agents.get(lastId);
+          if (
+            !active.length &&
+            execution &&
+            (execution.status === "not_started" ||
+              (execution.status === "failed" && plan.attention))
+          )
             active.push(executionRef(execution));
           return active.length || (current && !assignment.claim)
             ? [
@@ -228,7 +248,7 @@ export function statusText(status: ReturnType<typeof operationalStatus>) {
       lines.push(`  Assignment ${assignment.id} (${assignment.role ?? "standalone"})`);
       for (const execution of assignment.executions)
         lines.push(
-          `    Execution ${execution.id} (${execution.status}), started ${execution.startedAt}. Session ${execution.sessionId}${execution.nativeSessionId ? `, native ${execution.nativeSessionId}` : ""}${execution.blockId ? `, Rex block ${execution.blockId}` : ""}.`,
+          `    Execution ${execution.id} (${execution.status}), ${execution.startedAt ? `started ${execution.startedAt}` : `claimed ${execution.claimedAt}`}${execution.finishedAt ? `, outcome recorded ${execution.finishedAt}` : ""}. Session ${execution.sessionId}${execution.nativeSessionId ? `, native ${execution.nativeSessionId}` : ""}${execution.blockId ? `, Rex block ${execution.blockId}` : ""}.`,
           `    ${execution.reason ? `${execution.reason} ` : ""}Inspect with ${execution.inspect}.`,
         );
     }

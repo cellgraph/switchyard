@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { currentIncrement } from "../src/plan-store.ts";
 import { operationalStatus } from "../src/status.ts";
 import { WorkflowStore } from "../src/store.ts";
 import { makeStatusFixture } from "./fixtures/operational-status.ts";
@@ -172,6 +173,87 @@ it("includes committed live WAL observations and invalidates evidence when the h
         requiredChecks: [{ outcome: "missing" }, { outcome: "missing" }],
       },
     });
+  } finally {
+    store.close();
+  }
+});
+
+it("reports confirmed launch failures for current assignments before attention is required", () => {
+  const fixture = makeStatusFixture(path, "not_started");
+  const result = cli("status", "--json");
+  expect(result.status, result.stderr).toBe(0);
+  const workflow = JSON.parse(result.stdout).workflows[0];
+  expect(workflow.attention).toBeNull();
+  const execution = workflow.assignments[0].executions[0];
+  expect(execution).toMatchObject({
+    id: fixture.executionId,
+    status: "not_started",
+    claimedAt: expect.any(String),
+    startedAt: null,
+    finishedAt: expect.any(String),
+    reason: "Launch refused.",
+  });
+  const readable = cli("status");
+  expect(readable.status, readable.stderr).toBe(0);
+  expect(readable.stdout).toContain(
+    `(not_started), claimed ${execution.claimedAt}, outcome recorded ${execution.finishedAt}`,
+  );
+  expect(readable.stdout).toContain("Launch refused.");
+});
+
+it("reports the latest confirmed launch failure for the plan assignment requiring attention", () => {
+  const fixture = makeStatusFixture(path);
+  const store = new WorkflowStore(path);
+  try {
+    const plans = store.plans();
+    const plan = plans.get(fixture.id)!;
+    const assignmentId = "plan-assignment";
+    const executionIds = ["first-attempt", "second-attempt", "third-attempt"];
+    plans.update(plan, (next) => {
+      currentIncrement(next)!.assignments.push({
+        id: assignmentId,
+        branch: "feat/fixture",
+        agentName: "fixture-implementer",
+        producerId: 1,
+        createdAt: plan.approvedAt,
+        executionIds,
+        direction: null,
+        claim: null,
+      });
+      next.state = "attention";
+      next.attention = {
+        reason: "Three attempts confirmed that the assignment did not start.",
+        action: "Resolve the launch problem and explicitly authorize another assignment.",
+        references: ["execution:third-attempt"],
+      };
+    });
+    const agents = store.agentExecutions();
+    for (const id of executionIds) {
+      agents.claim({
+        id,
+        assignmentId,
+        context: { provider: "codex", workingDirectory: "/fixture" },
+      });
+      agents.finish(id, { outcome: "not_started", reason: "Launch refused." }, null);
+    }
+
+    const execution = agents.get("third-attempt")!;
+    expect(operationalStatus(store).plans[0]?.assignments).toMatchObject([
+      {
+        id: assignmentId,
+        role: "implementer",
+        executions: [
+          {
+            id: execution.id,
+            status: "not_started",
+            claimedAt: execution.claimedAt,
+            startedAt: null,
+            finishedAt: execution.finishedAt,
+            reason: execution.reason,
+          },
+        ],
+      },
+    ]);
   } finally {
     store.close();
   }
