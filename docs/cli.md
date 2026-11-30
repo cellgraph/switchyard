@@ -1,6 +1,6 @@
 # Switchyard CLI operating guide
 
-From a checkout, use `npm start -- COMMAND`. This guide abbreviates that invocation as `switchyard COMMAND`. For scripts, run `node src/main.ts COMMAND` from the checkout or deployed release to receive application output directly.
+From a checkout, use `pnpm start COMMAND`. pnpm passes a literal `--` through to the CLI, so omit it. This guide abbreviates that invocation as `switchyard COMMAND`. For scripts, run `node src/main.ts COMMAND` from the checkout or deployed release to receive application output directly.
 
 Run `switchyard --help`, `switchyard plan --help`, `switchyard workflow --help` or `switchyard agent --help` for arguments and operation types. Read this guide from the CLI with `switchyard --guide`. Help and the guide work with no config, credentials or database.
 

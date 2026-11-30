@@ -57,7 +57,7 @@ async function main(): Promise<void> {
   const dbPath = process.env.SWITCHYARD_DB_PATH ?? "switchyard.sqlite";
   process.umask(0o077);
   if (args[0] === "--help" || args[0] === "-h") {
-    console.info(`Usage: switchyard COMMAND (from a checkout, npm start -- COMMAND)
+    console.info(`Usage: switchyard COMMAND (from a checkout, pnpm start COMMAND)
   status [--json]                        Read-only, text by default
   --guide                                Read-only, operating guide in Markdown
   plan --help                            Approved plans and operator actions
@@ -140,7 +140,7 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
   const configPath = args[onceOnly ? 1 : 0];
   if (!configPath || configPath.startsWith("--") || args.length !== (onceOnly ? 2 : 1))
     throw new Error(
-      "Usage: npm start -- [--once] CONFIG.json or npm start -- --worker-status | --resume-github | --review-status WORKFLOW_ID",
+      "Usage: pnpm start [--once] CONFIG.json or pnpm start --worker-status | --resume-github | --review-status WORKFLOW_ID",
     );
 
   const telegram = telegramFromEnvironment(process.env, console.error);

@@ -26,7 +26,7 @@ Use the same configuration, App credentials and `SWITCHYARD_DB_PATH` as the runn
 
 ## Inspect and operate
 
-Commands after `npm start --silent --` return JSON. Approval and operator actions take effect during the next full reconciliation sweep.
+Commands after `pnpm --silent start` return JSON. Approval and operator actions take effect during the next full reconciliation sweep.
 
 | Command                                                                          | Effect                                                                                                                                                                                           |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

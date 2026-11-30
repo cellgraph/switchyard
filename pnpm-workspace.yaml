@@ -1,0 +1,6 @@
+overrides:
+  "@typescript-eslint/typescript-estree>minimatch": ^11.0.1
+
+# Dependency install scripts stay blocked, as under npm. An unreviewed build script fails the install.
+allowBuilds:
+  fsevents: false

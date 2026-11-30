@@ -23,10 +23,22 @@ See the [CLI operating guide](docs/cli.md) for local inspection, JSON output, op
 ## Development environment
 
 - Node.js 26 LTS (see `.node-version`).
-- npm, pinned by `packageManager` in `package.json`.
+- pnpm, pinned by `packageManager` in `package.json`.
 - TypeScript with strict checking.
 
-Install dependencies with `npm ci`. Run `npm run format:check`, `npm run lint`, `npm run typecheck`, and `npm test`. `npm run format` applies formatting. CI runs the same checks. The webhook and REST fixtures run offline.
+Install dependencies with `pnpm install --frozen-lockfile`. Run `pnpm run format:check`, `pnpm run lint`, `pnpm run typecheck`, and `pnpm test`. `pnpm run format` applies formatting. CI runs the same checks. The webhook and REST fixtures run offline.
+
+`pnpm-workspace.yaml` carries the dependency override and the install-script policy. Dependency install scripts stay blocked, and an unreviewed build script fails the install.
+
+### Release and worktree installs
+
+The controller release and the Rex executor release each run from their own checkout of a reviewed commit with production dependencies only:
+
+```sh
+pnpm install --frozen-lockfile --prod --ignore-scripts
+```
+
+Agent worktrees install the full dependency set with `pnpm install --frozen-lockfile`. Each worktree keeps its own `node_modules` links. pnpm hard-links package files from one content-addressed store per account, so retained worktrees share files instead of copying them. Keep that store on the filesystem holding the worktrees; across filesystems pnpm copies instead. The default store is `~/.local/share/pnpm/store`. Check it with `pnpm store path`. [pnpm filesystem guidance](https://pnpm.io/faq#does-pnpm-work-across-multiple-drives-or-filesystems)
 
 ## Contributing
 

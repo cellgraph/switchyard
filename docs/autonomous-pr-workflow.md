@@ -37,7 +37,7 @@ Keep the configuration and SQLite state private. Configure each placement's nati
 
 Run these commands against the controller's SQLite path. Quote ids containing `#`. The commands print JSON for use by humans or agents.
 
-| Command after `npm start --silent --`                                                                        | Effect                                                                                                                                                               |
+| Command after `pnpm --silent start`                                                                          | Effect                                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workflow list`                                                                                              | Lists observed workflows, lifecycle, readiness, remaining capacity and queued explicit requests.                                                                     |
 | `workflow attention`                                                                                         | Lists operator holds with the reason, evidence references and requested action.                                                                                      |
@@ -83,7 +83,7 @@ The [Phase D verification report](phase-d-verification.md) records the candidate
 
 Production cutover requires separate operator authorization. Record the deployed Git commit, service configuration, environment and database paths before starting.
 
-1. Prepare the reviewed Switchyard checkout, pinned Node and locked npm dependencies on both machines. Test controller-to-Rex connectivity and scoped App reads. Confirm the expected repository, role IDs and required Check Runs.
+1. Prepare the reviewed Switchyard checkout, pinned Node and pnpm, and the [frozen production install](../README.md#release-and-worktree-installs) on both machines. Test controller-to-Rex connectivity and scoped App reads. Confirm the expected repository, role IDs and required Check Runs.
 2. Stop the existing service and verify its worker has exited. Archive the closed SQLite database together with any WAL and SHM files. Preserve the existing service definition, config and runnable checkout for rollback.
 3. Preserve native profiles and sessions, repository clones and worktrees, and Rex attempt evidence separately. Select a fresh, empty SQLite path. Schema 22 requires a fresh database.
 4. Point the service at the reviewed checkout, fresh database and new config. Start one controller. Check startup, repository discovery, worker status and one representative exact-head observation. Confirm the new process runs under the `switchyard` account and is the only authoritative controller. Check documentation and scope before enabling additional repositories.

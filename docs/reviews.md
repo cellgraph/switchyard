@@ -45,7 +45,7 @@ The store accepts structured references as metadata. Phase D adds agent-owned pu
 Set `SWITCHYARD_DB_PATH` to the controller's database to inspect the recorded metadata.
 
 ```sh
-npm start -- --review-status owner/repo#7
+pnpm start --review-status owner/repo#7
 ```
 
 The command returns the current recorded SHA and any review metadata, including entries for earlier heads. Ordinary B2 reconciliation records lifecycle and CI. Review references recorded separately remain inspectable even after closure or reopening.

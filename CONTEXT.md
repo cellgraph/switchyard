@@ -36,7 +36,7 @@ Use a persistent TypeScript and Node.js controller on a VM with SQLite. Configur
 - Use semantic commits and branches. Send changes to `main` through a PR.
 - CI checks formatting, linting, types and tests. Implementation PRs receive independent automated agent review and passing required CI on the exact handoff head.
 - Keep pull requests required for merge. Repository-owner approval is optional by default.
-- Dependabot updates npm dependencies and GitHub Actions.
+- pnpm manages dependencies through `pnpm-lock.yaml`. Dependabot updates them and GitHub Actions.
 
 ## Outside current scope
 

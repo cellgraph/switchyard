@@ -39,7 +39,7 @@ export class GitHubRateLimitError extends Error {
   constructor(retryAt: number, status?: number, paused = false) {
     super(
       paused
-        ? "GitHub API requests paused after repeated secondary rate limits. Run npm start -- --resume-github to resume."
+        ? "GitHub API requests paused after repeated secondary rate limits. Run pnpm start --resume-github to resume."
         : status === undefined
           ? "GitHub API rate limit is active."
           : `GitHub API rate limit reached (HTTP ${status}).`,

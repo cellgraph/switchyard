@@ -2,7 +2,7 @@
 
 Switchyard runs explicit Codex SDK and Claude Code CLI assignments in a local directory or through Rex. It can start a new native session or continue a recorded one. The execution CLI needs a controller SQLite database and does not require PR or GitHub App context.
 
-Prepare the working directory, software and native account on the execution host. The native runtime owns credentials, permissions, billing and conversation history. The npm Codex SDK uses its own bundled CLI. Check subscription sign-in through that CLI's `login status` or through `claude auth status` in the invocation environment. For subscription runs, also check inherited environment and native settings for billing or routing overrides.
+Prepare the working directory, software and native account on the execution host. The native runtime owns credentials, permissions, billing and conversation history. The Codex SDK package uses its own bundled CLI. Check subscription sign-in through that CLI's `login status` or through `claude auth status` in the invocation environment. For subscription runs, also check inherited environment and native settings for billing or routing overrides.
 
 ## Run and continue
 
@@ -11,13 +11,13 @@ Point `SWITCHYARD_DB_PATH` at a fresh [controller database](state-model.md#sqlit
 ```sh
 export SWITCHYARD_DB_PATH=/absolute/path/to/switchyard-dev.sqlite
 
-npm start --silent -- agent run --provider codex --cwd /path/to/clone \
+pnpm --silent start agent run --provider codex --cwd /path/to/clone \
   --execution codex-first --prompt /path/to/first.txt
 
-npm start --silent -- agent run --agent remote-claude --agents /path/to/agents.json \
+pnpm --silent start agent run --agent remote-claude --agents /path/to/agents.json \
   --execution claude-first --prompt /path/to/first.txt --schema /path/to/schema.json
 
-npm start --silent -- agent run --session SESSION_ID \
+pnpm --silent start agent run --session SESSION_ID \
   --execution claude-next --prompt /path/to/next.txt --schema /path/to/schema.json
 ```
 
@@ -31,7 +31,7 @@ The run command prints the execution ID on stderr before dispatch and returns JS
 
 The controller runs as `switchyard` on `switchyard-controller.exe.xyz`. The executor runs as `exedev` on `switchyard-agent.exe.xyz`. Rex preview.25 (API revision 24) is installed on both hosts. On the agent VM, Rex runs under persistent systemd user units. The controller account uses its existing VM-scoped SSH identity and strict host-key verification to reach the execution account's Unix socket.
 
-Prepare the reviewed Switchyard source and locked runtime dependencies on both hosts, a working directory on the agent VM, and an agent-owned state directory with mode `0700`. Prepare a dedicated Rex session on the agent VM and obtain the full `session_id` from `rex new --json` using the endpoint below. Keep the session available for dispatch, file transfer and process inspection.
+Prepare the reviewed Switchyard source and locked runtime dependencies on both hosts with the [release install](../README.md#release-and-worktree-installs), a working directory on the agent VM, and an agent-owned state directory with mode `0700`. Prepare a dedicated Rex session on the agent VM and obtain the full `session_id` from `rex new --json` using the endpoint below. Keep the session available for dispatch, file transfer and process inspection.
 
 ```sh
 sudo -u switchyard -H /usr/local/bin/rex --autostart=false \
@@ -88,10 +88,10 @@ SQLite commits the claim with an attempt key before any Rex contact. Switchyard 
 | `unknown`     | Switchyard holds the assignment and session for inspection.                                                |
 
 ```sh
-npm start --silent -- agent status EXECUTION_ID
-npm start --silent -- agent inspect EXECUTION_ID
-npm start --silent -- agent recover
-npm start --silent -- agent cancel EXECUTION_ID
+pnpm --silent start agent status EXECUTION_ID
+pnpm --silent start agent inspect EXECUTION_ID
+pnpm --silent start agent recover
+pnpm --silent start agent cancel EXECUTION_ID
 ```
 
 `status` reads SQLite only. Rex `inspect` checks the recorded attempt's files and block, reconciles available evidence and can return the same confirmed result repeatedly. `recover` does the same for unresolved remote attempts without returning response content. Run recovery in a separate CLI invocation after controller restart to keep GitHub polling independent of the Rex connection. Each operation observes existing work without dispatching.

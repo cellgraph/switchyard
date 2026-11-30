@@ -12,20 +12,20 @@ Use a [fresh SQLite path](state-model.md#sqlite-baseline). Set the App client ID
 export SWITCHYARD_DB_PATH=/absolute/path/to/switchyard-dev.sqlite
 export GITHUB_APP_CLIENT_ID=YOUR_APP_CLIENT_ID
 export GITHUB_APP_PRIVATE_KEY_PATH=/absolute/path/to/github-app.pem
-npm start -- /absolute/path/to/config.json
+pnpm start /absolute/path/to/config.json
 ```
 
 Use the same database path in a second terminal to inspect the worker and its tracked PRs. The JSON output includes the enabled repositories, process state, last pass timestamps and success, current PR heads and GitHub status, and operator holds. Worker logs report pass outcomes and repository or PR errors. Review references have their own inspection command.
 
 ```sh
-npm start -- --worker-status
-npm start -- --review-status owner/repo#7
+pnpm start --worker-status
+pnpm start --review-status owner/repo#7
 ```
 
 Stop the continuous worker before running a one-off sweep against the same database. The command exits with a failure status if a discovery or observation fails or is deferred. Other successful updates from the same pass are retained.
 
 ```sh
-npm start -- --once /absolute/path/to/config.json
+pnpm start --once /absolute/path/to/config.json
 ```
 
 ## Stop and restart

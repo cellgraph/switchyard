@@ -48,12 +48,12 @@ Supply the App client ID and PEM path through the environment. Use a fresh datab
 export GITHUB_APP_CLIENT_ID=your-app-client-id
 export GITHUB_APP_PRIVATE_KEY_PATH=/path/to/private-key.pem
 export SWITCHYARD_DB_PATH=/path/to/switchyard.sqlite
-npm start -- /path/to/switchyard.json
+pnpm start /path/to/switchyard.json
 ```
 
 Set `GITHUB_WEBHOOK_SECRET` from your secret store to enable the receiver on `127.0.0.1`. The optional `SWITCHYARD_WEBHOOK_PORT` defaults to `3000`. Continuous operation always runs periodic sweeps, including when the webhook receiver is enabled. Set `reconcileIntervalMs` to an integer from 1 through 2,147,483,647 milliseconds or omit it for the 60-second default.
 
-Use `npm start -- --worker-status` to inspect the worker and its tracked workflows. Stop the continuous worker before running `npm start -- --once /path/to/switchyard.json` against the same database. One-off mode performs one full sweep and exits. See the [operating guide](unattended.md).
+Use `pnpm start --worker-status` to inspect the worker and its tracked workflows. Stop the continuous worker before running `pnpm start --once /path/to/switchyard.json` against the same database. One-off mode performs one full sweep and exits. See the [operating guide](unattended.md).
 
 ### Webhook signals and recovery
 
@@ -67,10 +67,10 @@ The client serializes reads per installation. Primary quota exhaustion defers th
 
 SQLite retains rate-limit deadlines and scoped retry metadata across restart. A GitHub `Retry-After` can defer a token exchange for a repository, a discovery listing, one PR's reads or a shared CI endpoint at one commit. Transient failures and changing heads without a GitHub deadline get a 30-second cooldown. Upcoming signals or sweeps can retry after the deadline. Errors include the affected repository or PR and any known deadline.
 
-After five secondary throttles, the pause persists across restarts and requires operator action. Stop the worker and run `npm start -- --resume-github` against the same database. This clears the operator pause and preserves the last cooldown. Start the worker again to reconcile. [GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
+After five secondary throttles, the pause persists across restarts and requires operator action. Stop the worker and run `pnpm start --resume-github` against the same database. This clears the operator pause and preserves the last cooldown. Start the worker again to reconcile. [GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
 
 ## Verification
 
-Run `npm test` without App credentials. Offline fixtures sign notifications, send them to a loopback server and exercise the read-only REST client with a generated RSA key. A live App grant and receiver check remains part of deployment verification. Use a fresh SQLite path and run `--once` against an installed App to check discovery and compare tracked heads and check results with GitHub. The production GraphQL review thread integration is gated pending Phase D corroboration requirements and credential and rate-limit verification. [Plan 003 integration gates](plans/003-architectural-simplification.md#remaining-implementation-choices)
+Run `pnpm test` without App credentials. Offline fixtures sign notifications, send them to a loopback server and exercise the read-only REST client with a generated RSA key. A live App grant and receiver check remains part of deployment verification. Use a fresh SQLite path and run `--once` against an installed App to check discovery and compare tracked heads and check results with GitHub. The production GraphQL review thread integration is gated pending Phase D corroboration requirements and credential and rate-limit verification. [Plan 003 integration gates](plans/003-architectural-simplification.md#remaining-implementation-choices)
 
 For [autonomous PR coordination](autonomous-pr-workflow.md#configure-a-repository), also grant **Issues: Read-only** and **Contents: Read-only**. The controller uses them to verify deferred issues and signed revisions, respectively. Approve the updated App permissions on each installation before enabling coordination.
