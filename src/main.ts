@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import { createAgentController } from "./agent-controller.ts";
 import { runAgentCommand } from "./agent-command.ts";
 import {
@@ -66,7 +67,8 @@ async function main(): Promise<void> {
   --worker-status                        Read-only, JSON
   --review-status WORKFLOW_ID            Read-only, JSON
   --resume-github                        Changes state, clears the GitHub retry pause
-  [--once] CONFIG.json                   Changes state, runs the controller and can dispatch
+  [--once] [--closed-admission] CONFIG.json  Runs the controller
+  --closed-admission                     Reconcile and recover without dispatching for this process
 Use SWITCHYARD_DB_PATH to select the SQLite database.
 Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (docs/cli.md)`);
     return;
@@ -136,12 +138,19 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
     }
     return;
   }
-  const onceOnly = args[0] === "--once";
-  const configPath = args[onceOnly ? 1 : 0];
-  if (!configPath || configPath.startsWith("--") || args.length !== (onceOnly ? 2 : 1))
-    throw new Error(
-      "Usage: npm start -- [--once] CONFIG.json or npm start -- --worker-status | --resume-github | --review-status WORKFLOW_ID",
-    );
+  const { values, positionals } = parseArgs({
+    args,
+    options: {
+      once: { type: "boolean" },
+      "closed-admission": { type: "boolean" },
+    },
+    allowPositionals: true,
+  });
+  const [configPath] = positionals;
+  if (!configPath || positionals.length !== 1)
+    throw new Error("Usage: npm start -- [--once] [--closed-admission] CONFIG.json");
+  const onceOnly = values.once ?? false;
+  const closedAdmission = values["closed-admission"] ?? false;
 
   const telegram = telegramFromEnvironment(process.env, console.error);
   const config = loadConfig(configPath);
@@ -149,6 +158,7 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
   const secret = process.env.GITHUB_WEBHOOK_SECRET;
   const reportError = (message: string) => console.error(message);
   const admission = new AbortController();
+  const canAdmit = () => !closedAdmission && !admission.signal.aborted;
   const deadline = new AbortController();
   let drainTimer: NodeJS.Timeout | undefined;
   let exitTimer: NodeJS.Timeout | undefined;
@@ -191,7 +201,7 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
       reconcile,
       execute,
       inspect: rex.inspect,
-      canAdmit: () => !admission.signal.aborted,
+      canAdmit,
       otherExecutions: () => planBlockingExecutions(store),
     });
     const planCoordinator = createPlanCoordinator({
@@ -199,7 +209,7 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
       github,
       execute,
       inspect: rex.inspect,
-      canAdmit: () => !admission.signal.aborted,
+      canAdmit,
     });
     const controller = createController({
       store,
@@ -220,6 +230,7 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
       admission: admission.signal,
     });
 
+    console.info(JSON.stringify({ event: "controller_admission", open: canAdmit() }));
     if (!onceOnly && secret) {
       const port = Number(process.env.SWITCHYARD_WEBHOOK_PORT ?? "3000");
       if (!positiveInteger(port) || port > 65_535) throw new Error("Invalid webhook port.");

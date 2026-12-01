@@ -318,15 +318,16 @@ async function fixture() {
   };
 
   let admission = new AbortController();
-  function build() {
+  function build(closedAdmission = false) {
     const reconcile = createReconciler(store, github, () => ["quality"]);
+    const canAdmit = () => !closedAdmission && !admission.signal.aborted;
     const plans = createPlanCoordinator({
       store,
       github,
       execute,
       inspect,
       now: () => clock,
-      canAdmit: () => !admission.signal.aborted,
+      canAdmit,
     });
     const pr = createPrCoordinator({
       store,
@@ -335,6 +336,7 @@ async function fixture() {
       execute,
       inspect,
       now: () => clock,
+      canAdmit,
       otherExecutions: () => planBlockingExecutions(store),
     });
     return createController({
@@ -404,12 +406,12 @@ async function fixture() {
     stopAdmission() {
       admission.abort();
     },
-    restart() {
+    restart(closedAdmission = false) {
       admission = new AbortController();
       store.close();
       store = new WorkflowStore(dbPath);
       interruptBeforeClaim = false;
-      controller = build();
+      controller = build(closedAdmission);
     },
   };
 }
@@ -1125,6 +1127,31 @@ it("drains a plan merge already in progress and defers the next increment until 
   expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
   expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
   expect(f.read().increments[1]!.assignments).toEqual([]);
+  f.restart();
+  await f.sweep();
+  expect(f.read().increments[1]!.assignments).toHaveLength(1);
+});
+
+it("reconciles a resumed plan's merge after a closed start without assigning the next increment", async () => {
+  const f = await fixture();
+  await f.sweep();
+  f.publish(1, 5, head);
+  await f.sweep();
+  await f.sweep();
+  f.operate({ kind: "stop", reason: "Fixture hold" });
+  f.merge(5);
+  f.restart(true);
+  await f.sweep();
+  expect(f.store.findWorkflow(target.repository, 5)?.githubStatus).toBe("merged");
+  expect(f.read().increments[0]!.merge).toBeNull();
+
+  f.operate({ kind: "resume", reason: "Reconcile the observed merge" });
+  const priorCalls = f.calls.length;
+  expect(await f.sweep()).toBe(true);
+  expect(f.read().increments[0]!.merge).toMatchObject({ headSha: head, mergeSha });
+  expect(f.read().increments[1]!.assignments).toEqual([]);
+  expect(f.calls).toHaveLength(priorCalls);
+
   f.restart();
   await f.sweep();
   expect(f.read().increments[1]!.assignments).toHaveLength(1);
