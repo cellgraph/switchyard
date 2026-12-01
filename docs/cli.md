@@ -31,16 +31,16 @@ Successful commands use stdout and exit 0. Diagnostics go to stderr. Invalid arg
 
 State-changing operations require a writable database and appropriate operator authority:
 
-| Command                                                                    | Effect and additional access                                                                                                |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `plan approve`                                                             | Reads the exact revision with the controller config and GitHub App credentials. Authorizes dispatch through the controller. |
-| `plan direction`, `plan stop`, `plan resume`                               | Record direction, association or retry, stop future dispatch, or resume. A retry can authorize additional execution.        |
-| `workflow initiate`                                                        | Uses the controller config and queues coordination that can dispatch.                                                       |
-| `workflow direction`, `workflow grant`, `workflow stop`, `workflow resume` | Record direction or recovery, grant capacity, stop future dispatch, or resume.                                              |
-| `agent run`                                                                | Dispatches using the selected native runtime, working directory and credentials.                                            |
-| `agent inspect`, `agent recover`, `agent cancel`                           | Can contact Rex using the configured SSH access, reconcile attempts or request interruption.                                |
-| `--resume-github`                                                          | Clears the retry pause and retains recorded deadlines.                                                                      |
-| `[--once] CONFIG.json`                                                     | Runs the controller and can dispatch. Requires configured GitHub App and native execution access.                           |
+| Command                                                                    | Effect and additional access                                                                                                   |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `plan approve`                                                             | Reads the exact revision with the controller config and GitHub App credentials. Authorizes dispatch through the controller.    |
+| `plan direction`, `plan stop`, `plan resume`                               | Record direction, association or retry, stop future dispatch, or resume. A retry can authorize additional execution.           |
+| `workflow initiate`                                                        | Uses the controller config and queues coordination that can dispatch.                                                          |
+| `workflow direction`, `workflow grant`, `workflow stop`, `workflow resume` | Record direction or recovery, grant capacity, stop future dispatch, or resume.                                                 |
+| `agent run`                                                                | Dispatches using the selected native runtime, working directory and credentials.                                               |
+| `agent inspect`, `agent recover`, `agent cancel`                           | Can contact Rex using the configured SSH access, reconcile attempts or request interruption.                                   |
+| `--resume-github`                                                          | Clears the retry pause and retains recorded deadlines.                                                                         |
+| `[--once] [--closed-admission] CONFIG.json`                                | Runs the controller. Admission is open by default. See [closed admission](unattended.md#start-with-dispatch-admission-closed). |
 
 Detailed procedures are in the [approved plan guide](approved-plan-workflow.md), [PR workflow guide](autonomous-pr-workflow.md), [worker guide](unattended.md) and [native execution guide](agent-sessions.md).
 
