@@ -1,6 +1,7 @@
 # ADR-0007: Drain controller coordination on shutdown
 
 - Status: Operator-approved
+- Current status: Superseded by [ADR-0008](0008-run-plans-unattended.md#crash-recovery-is-the-shutdown-path).
 - Date: 2026-11-29
 
 ## Context

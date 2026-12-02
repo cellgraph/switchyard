@@ -1,6 +1,6 @@
 # Switchyard
 
-Switchyard coordinates coding agents through the lifecycle of a software change. Its first workflow is GitHub PR review and revision. Switchyard never merges a pull request.
+Switchyard coordinates coding agents through the lifecycle of a software change. Its first workflow is GitHub PR review and revision. Its second runs implementation plans unattended on a plan branch. Switchyard never merges into the default branch.
 
 ## First milestone
 
