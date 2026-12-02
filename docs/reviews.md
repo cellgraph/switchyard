@@ -35,6 +35,8 @@ Report concrete, actionable defects with consequential effects. Each finding sta
 
 Distinguish correctness defects from optional improvements. Avoid speculative hardening and obscure scenarios with negligible practical impact.
 
+For tests, ask whether each one would fail if the behavior broke. A test that can't fail, or that tests mechanism rather than behavior, is a finding. [Testing guide](testing.md)
+
 Report unneeded mechanism as a finding. This includes new states, flags, tables, guards, options or procedures that the increment's Done-when checks don't require, and places where a simpler approach would satisfy them.
 
 ### Adjudicator responsibilities

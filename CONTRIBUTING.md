@@ -5,7 +5,7 @@ Switchyard is an open-source project. Before proposing implementation changes, r
 ## Workflow
 
 1. Create a feature branch from `main`.
-2. Make a focused change and add tests for behavior and failure recovery.
+2. Make a focused change, tested according to the [testing guide](docs/testing.md).
 3. Run `npm run format:check`, `npm run lint`, `npm run typecheck`, and `npm test`.
 4. Use a semantic commit message and open a pull request to `main`.
 5. Allow independent automated agent review and required CI to complete. Resolve blocking findings and verify the configured reviewer's structured evidence and CI results for the exact handoff head. [Verify handoff evidence](docs/autonomous-pr-workflow.md#verify-handoff-evidence)

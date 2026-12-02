@@ -17,6 +17,7 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - A script in this repository deploys a given commit to the controller VM. Another provisions an agent VM with Rex and pinned provider CLIs. Both take their values from `switchyard-infra`, which holds only configuration.
 - Running the scripts against new VMs produces a working controller and agent VM.
 - A ruleset prevents the App from updating `main`.
+- A fixture repository exists, and a smoke test checks reconciliation and `status` against it. Tests follow the [testing guide](../testing.md).
 
 **Out of scope:** Porting old code that a Done-when check doesn't need.
 
@@ -43,6 +44,7 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - Each increment reads its scope from the plan file on the default branch when it starts.
 - After the last increment, Switchyard opens the plan-branch PR to the default branch and notifies the operator.
 - Switchyard has no code path that merges into the default branch.
+- The smoke test runs a two-increment plan in the fixture repository to a plan-branch PR.
 
 **Out of scope:** Merging the default branch into a plan branch during the plan. Rebasing plan branches.
 
@@ -55,4 +57,5 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - The App private key, webhook secret and provider logins have been rotated. The agent VM holds no operator credentials.
 - The old controller and agent VMs are deleted.
 - Operating docs describe only the new commands.
+- The smoke test passes against the production VMs.
 - Plan 008 runs unattended through the new controller to a plan-branch PR.
