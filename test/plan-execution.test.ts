@@ -10,7 +10,11 @@ import type { AgentResult } from "../src/agent.ts";
 import { loadApproval, parseIncrements } from "../src/approved-plan.ts";
 import type { PrWorkflowConfig } from "../src/config.ts";
 import { createController } from "../src/controller.ts";
-import { createGitHubReader, type PlanPullRequest } from "../src/github-api.ts";
+import {
+  createGitHubReader,
+  type PlanGitHubReader,
+  type PlanPullRequest,
+} from "../src/github-api.ts";
 import { GitHubResponseError } from "../src/github-app.ts";
 import { runPlanCommand } from "../src/plan-command.ts";
 import { createPlanCoordinator, planBlockingExecutions } from "../src/plan-execution.ts";
@@ -71,7 +75,7 @@ afterEach(() => {
   cleanups.splice(0).forEach((cleanup) => cleanup());
 });
 
-async function fixture() {
+async function fixture(workflowConfig: PrWorkflowConfig = config) {
   const directory = mkdtempSync(join(tmpdir(), "switchyard-plan-"));
   const dbPath = join(directory, "phase-e.sqlite");
   let store = new WorkflowStore(dbPath);
@@ -113,7 +117,12 @@ async function fixture() {
   const outputs = new Map<string, Result>();
   const calls: Array<Parameters<Execute>[0]> = [];
   const errors: string[] = [];
-  const blockedSignatures = new Set<string>();
+  const unsignedCommits = new Set<string>();
+  const readBranchActivity = vi.fn<PlanGitHubReader["readBranchActivity"]>(async () => ({
+    data: [],
+    hasNext: false,
+  }));
+  const wrongCommitter = new Set<string>();
   const failedChecks = new Set<string>();
   const parents = new Map<string, string>();
   let deferReview = false;
@@ -155,12 +164,13 @@ async function fixture() {
     async readComparison(_: unknown, base: string) {
       return { status: "ahead", base_commit: { sha: base }, merge_base_commit: { sha: base } };
     },
+    readBranchActivity,
     async readCommit(_: unknown, sha: string) {
       return {
         sha,
         parents: parents.has(sha) ? [{ sha: parents.get(sha) }] : [],
-        committer: { id: config.implementer.producerId },
-        commit: { verification: { verified: !blockedSignatures.has(sha) } },
+        committer: { id: wrongCommitter.has(sha) ? 999 : workflowConfig.implementer.producerId },
+        commit: { verification: { verified: !unsignedCommits.has(sha) } },
       };
     },
   };
@@ -198,7 +208,7 @@ async function fixture() {
       headRepository: target.repository,
       headRef: selected.branch,
       baseRef: "main",
-      authorId: config.implementer.producerId,
+      authorId: selected.producerId,
       createdAt: timestamp(),
       merge: null,
     });
@@ -345,8 +355,8 @@ async function fixture() {
       reconcile,
       repositories: [target],
       reportError: (message) => errors.push(message),
-      coordinate: async (pull) => pr(pull, config, undefined, await plans.pullGate(pull)),
-      coordinatePlans: () => plans.coordinate(target, config),
+      coordinate: async (pull) => pr(pull, workflowConfig, undefined, await plans.pullGate(pull)),
+      coordinatePlans: () => plans.coordinate(target, workflowConfig),
       admission: admission.signal,
     });
   }
@@ -383,7 +393,8 @@ async function fixture() {
     github,
     operate,
     finish,
-    blockedSignatures,
+    unsignedCommits,
+    wrongCommitter,
     failedChecks,
     get store() {
       return store;
@@ -685,7 +696,8 @@ it("holds multiple candidates and invalid evidence, then honors an explicit veri
     reason: "PR 6 is the reviewed implementation publication.",
   });
   const readCommit = vi.spyOn(f.github, "readCommit");
-  f.blockedSignatures.add(secondHead);
+  f.unsignedCommits.add(secondHead);
+  f.wrongCommitter.add(secondHead);
   f.operate({ kind: "resume", reason: "Verify PR 6." });
   await f.sweep();
   expect(f.read().attention?.reason).toContain("lacks verified publication");
@@ -696,8 +708,12 @@ it("holds multiple candidates and invalid evidence, then honors an explicit veri
     "repository",
   );
   expect(f.read().increments[0]!.publication).toBeNull();
-  f.blockedSignatures.delete(secondHead);
-  f.operate({ kind: "resume", reason: "Signature verified by GitHub." });
+  f.wrongCommitter.delete(secondHead);
+  f.unsignedCommits.delete(secondHead);
+  f.operate({
+    kind: "resume",
+    reason: "Verified signature and committer identity confirmed by GitHub.",
+  });
   await f.sweep();
   await f.sweep();
   expect(f.read().increments[0]!.publication).toMatchObject({ pullRequest: 6, source: "operator" });
@@ -1289,4 +1305,86 @@ it("omits the head from plan attention when the associated PR cannot be read", a
     reason: "GitHub no longer returns the associated PR.",
   });
   expect(attention?.payload).not.toHaveProperty("headSha");
+});
+
+it("derives initial Implementer publication scope from the approved plan repository", async () => {
+  const workflowConfig: PrWorkflowConfig = structuredClone(config);
+  workflowConfig.implementer.agent.rex!.githubAuth = "installation";
+  const f = await fixture(workflowConfig);
+  await f.sweep();
+  expect(f.calls).toHaveLength(1);
+  expect(f.calls[0]?.publication).toEqual({
+    target,
+    role: "implementer",
+    producerId: f.assignment().producerId,
+  });
+});
+
+it.each([
+  "created",
+  "pushed",
+  "missing",
+  "actor",
+  "ref",
+  "sha",
+  "ambiguous",
+  "truncated",
+  "denied",
+])(
+  "corroborates unsigned initial App publication using exact GitHub activity (%s)",
+  async (activity) => {
+    const workflowConfig: PrWorkflowConfig = structuredClone(config);
+    workflowConfig.implementer.agent.rex!.githubAuth = "installation";
+    workflowConfig.implementer.producerId = 360048809;
+    const f = await fixture(workflowConfig);
+    await f.sweep();
+    f.publish(1, 5, head);
+    f.unsignedCommits.add(head);
+    // A later PR head still requires exact evidence for the originally reported SHA.
+    f.pulls.get(5)!.headSha = secondHead;
+    const ref = `refs/heads/${f.assignment().branch}`;
+    const entry = {
+      activity_type: activity === "pushed" ? "push" : "branch_creation",
+      ref: activity === "ref" ? "refs/heads/other" : ref,
+      after: activity === "sha" ? secondHead : head,
+      actor: { id: activity === "actor" ? 999 : workflowConfig.implementer.producerId },
+    };
+    const data = activity === "missing" ? [] : [entry];
+    if (activity === "ambiguous") data.push({ ...entry, actor: { id: 999 } });
+    if (activity === "denied")
+      f.github.readBranchActivity.mockRejectedValue(new GitHubResponseError(403, "/activity"));
+    else f.github.readBranchActivity.mockResolvedValue({ data, hasNext: activity === "truncated" });
+
+    await f.sweep();
+    expect(f.github.readBranchActivity).toHaveBeenCalledWith(
+      { ...target, pullRequest: 5 },
+      ref,
+      undefined,
+      "repository",
+    );
+    if (activity === "created" || activity === "pushed") {
+      expect(f.read().increments[0]!.publication?.headSha).toBe(head);
+    } else {
+      expect(f.read().increments[0]!.publication).toBeNull();
+      expect(f.read().attention?.action).toContain("plan direction --associate");
+      if (activity === "denied") expect(f.read().attention?.reason).toContain("HTTP 403");
+      expect(f.calls).toHaveLength(1);
+    }
+  },
+);
+
+it("requires verified signatures for legacy initial publication", async () => {
+  const f = await fixture();
+  await f.sweep();
+  expect(f.calls[0]?.prompt).toContain("Make signed commits");
+  f.publish(1, 5, head);
+  f.unsignedCommits.add(head);
+  await f.sweep();
+  expect(f.read().increments[0]!.publication).toBeNull();
+  expect(f.github.readBranchActivity).not.toHaveBeenCalled();
+
+  f.unsignedCommits.delete(head);
+  f.operate({ kind: "resume", reason: "GitHub now reports a verified signature." });
+  await f.sweep();
+  expect(f.read().increments[0]!.publication?.headSha).toBe(head);
 });

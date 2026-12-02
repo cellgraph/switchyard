@@ -9,12 +9,10 @@ import {
   type AgentTurn,
 } from "./agent.ts";
 
-export function createClaudeAgent({
-  workingDirectory,
-  model,
-  reasoningEffort,
-  configDirectory,
-}: AgentContext): AgentAdapter {
+export function createClaudeAgent(
+  { workingDirectory, model, reasoningEffort, configDirectory }: AgentContext,
+  env?: Record<string, string>,
+): AgentAdapter {
   async function run(turn: AgentTurn, nativeId?: string): Promise<AgentResult> {
     if (turn.signal?.aborted)
       return { outcome: "not_started", reason: "Canceled before Claude Code launch." };
@@ -30,7 +28,9 @@ export function createClaudeAgent({
     try {
       child = spawn("claude", args, {
         cwd: workingDirectory,
-        env: configDirectory ? { ...process.env, CLAUDE_CONFIG_DIR: configDirectory } : process.env,
+        env: configDirectory
+          ? { ...(env ?? process.env), CLAUDE_CONFIG_DIR: configDirectory }
+          : (env ?? process.env),
         signal: turn.signal,
         stdio: ["pipe", "pipe", "pipe"],
       });

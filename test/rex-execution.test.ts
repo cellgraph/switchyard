@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RexPlacement } from "../src/agent-config.ts";
 import { createAgentController } from "../src/agent-controller.ts";
 import type { ExecutionRecord } from "../src/agent-store.ts";
+import type { PublicationCredential, PublicationScope } from "../src/github-app.ts";
 import { createRexExecution } from "../src/rex-execution.ts";
 import { WorkflowStore } from "../src/store.ts";
 import { earlyExitPrompt, earlyExitStub } from "./fixtures/execution.ts";
@@ -75,6 +76,10 @@ const transport = vi.fn(async (binary: string, args: string[]) => {
     return "";
   }
   if (command === "run") {
+    if (args.includes("/bin/rm")) {
+      await rm(args.at(-1)!, { force: true });
+      return "";
+    }
     if (launchError) throw launchError;
     const blockId = "block:" + randomUUID();
     const position = args.indexOf("--");
@@ -163,9 +168,12 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function subsystem(connection = store) {
+function subsystem(
+  connection = store,
+  issue?: (publication: PublicationScope) => Promise<PublicationCredential>,
+) {
   const executions = connection.agentExecutions();
-  const remote = createRexExecution(executions, transport);
+  const remote = createRexExecution(executions, transport, undefined, issue);
   const local = vi.fn(() => {
     throw new Error("Remote assignment reached local adapter.");
   });
@@ -294,13 +302,18 @@ it("fences a staged launch when fresh external confirmation fails", async () => 
   expect(runs.size).toBe(0);
 });
 
-it("releases a claim after its controller is killed after staging and retries under a new ID", async () => {
-  const killed = spawnSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      `
+it.each([false, true])(
+  "recovers an unlaunched claim after the staging owner exits (App=%s)",
+  async (app) => {
+    const request = app ? appIntent() : intent();
+    const requestFile = app ? "app-request.json" : "request.json";
+    const killed = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+    import { readFileSync } from "node:fs";
     import { cp } from "node:fs/promises";
     import { basename, join } from "node:path";
     import { setTimeout as delay } from "node:timers/promises";
@@ -315,36 +328,49 @@ it("releases a claim after its controller is killed after staging and retries un
       await cp(source, join(destination.slice(1), basename(source)), { recursive: true });
       process.kill(process.pid, "SIGKILL");
       await delay(60_000);
-    });
+    }, undefined, async () => JSON.parse(readFileSync(0, "utf8")));
     await createAgentController(executions, undefined, remote).execute(JSON.parse(process.argv[2]));
   `,
-      db,
-      JSON.stringify(intent()),
-    ],
-    { encoding: "utf8", env: { ...process.env, TMPDIR: root }, timeout: 4000 },
-  );
-  expect(killed.signal, killed.stderr).toBe("SIGKILL");
-  const staged = store.agentExecutions().get("execution")!;
-  expect(staged).toMatchObject({ status: "running", remote: { launchAuthorized: false } });
-  await expect(stat(join(statePath(staged), "request.json"))).resolves.toBeDefined();
+        db,
+        JSON.stringify(request),
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, TMPDIR: root },
+        input: JSON.stringify(appCredential()),
+        timeout: 4000,
+      },
+    );
+    expect(killed.signal, killed.stderr).toBe("SIGKILL");
+    const staged = store.agentExecutions().get("execution")!;
+    expect(staged).toMatchObject({ status: "running", remote: { launchAuthorized: false } });
+    await expect(stat(join(statePath(staged), requestFile))).resolves.toBeDefined();
 
-  store.close();
-  store = new WorkflowStore(db);
-  const restarted = subsystem();
-  expect(await restarted.recover()).toMatchObject([
-    { execution: { status: "not_started", remote: { launchAuthorized: false } } },
-  ]);
-  expect(await restarted.recover()).toEqual([]);
-  expect((await restarted.execute(intent())).execution.status).toBe("not_started");
-  expect(transport).not.toHaveBeenCalled();
-  const retried = await restarted.execute(intent("retry"));
-  expect(retried.execution).toMatchObject({
-    status: "completed",
-    remote: { launchAuthorized: true },
-  });
-  expect(retried.execution.remote?.key).not.toBe(staged.remote?.key);
-  expect(runs.size).toBe(1);
-});
+    store.close();
+    store = new WorkflowStore(db);
+    const restarted = subsystem(store, async () => appCredential());
+    expect(await restarted.recover()).toMatchObject([
+      { execution: { status: "not_started", remote: { launchAuthorized: false } } },
+    ]);
+    expect(await restarted.recover()).toEqual([]);
+    expect((await restarted.execute(request)).execution.status).toBe("not_started");
+    if (app) {
+      await expect(stat(join(statePath(staged), requestFile))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(transport.mock.calls.map(([, args]) => args[3])).toEqual(["run"]);
+    } else {
+      expect(transport).not.toHaveBeenCalled();
+    }
+    const retried = await restarted.execute({ ...request, id: "retry", waitForResult: true });
+    expect(retried.execution).toMatchObject({
+      status: "completed",
+      remote: { launchAuthorized: true },
+    });
+    expect(retried.execution.remote?.key).not.toBe(staged.remote?.key);
+    expect(runs.size).toBe(1);
+  },
+);
 
 it("leaves live staging alone and prevents dispatch once prelaunch recovery wins", async () => {
   const controller = subsystem();
@@ -886,4 +912,128 @@ it("passes recorded model and effort through the Rex executor on start and resum
   });
   expect(continued.result).toEqual(started.result);
   expect(continued.session).toEqual(started.session);
+});
+
+const appScope: PublicationScope = {
+  target: { repository: "example/project", installationId: 42 },
+  role: "implementer",
+  producerId: 123,
+};
+const appCredential = (value = "synthetic_app_secret_1"): PublicationCredential => ({
+  value,
+  repository: appScope.target.repository,
+  bot: { id: appScope.producerId, login: "fixture[bot]" },
+});
+const appIntent = (prompt = "inspect app") => ({
+  ...intent("execution", prompt),
+  rex: { ...rex, githubAuth: "installation" as const },
+  publication: appScope,
+  waitForResult: false,
+});
+
+it("uses a fresh credential on coordinated continuation after restart", async () => {
+  const issue = vi.fn(async () => appCredential(`synthetic_app_secret_${issue.mock.calls.length}`));
+  const first = subsystem(store, issue);
+  const launched = await first.execute(appIntent());
+  await Promise.all([...runs.values()].map((run) => run.exited));
+  store.close();
+  store = new WorkflowStore(db);
+  const restarted = subsystem(store, issue);
+  const finished = await restarted.inspect(launched.execution.id);
+  expect(finished.session.rex?.githubAuth).toBe("installation");
+  expect(finished.result?.structuredOutput).toMatchObject({
+    fileMode: 0o600,
+    tokenInEnvironment: false,
+    committerEmail: "123+fixture[bot]@users.noreply.github.com",
+  });
+  const { ghDirectory } = finished.result!.structuredOutput as { ghDirectory: string };
+  await expect(stat(ghDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(join(statePath(launched.execution), "app-request.json"))).rejects.toMatchObject(
+    { code: "ENOENT" },
+  );
+  expect(issue).toHaveBeenCalledTimes(1);
+
+  const continuation = {
+    id: "continuation",
+    assignmentId: "next-assignment",
+    sessionId: finished.session.id,
+    prompt: "inspect app",
+    waitForResult: false,
+  };
+  await expect(restarted.execute(continuation)).rejects.toThrow(
+    "explicit coordinated publication scope",
+  );
+  await restarted.execute({ ...continuation, publication: appScope });
+  await Promise.all([...runs.values()].map((run) => run.exited));
+  const resumed = await restarted.inspect("continuation");
+  expect(resumed.execution.status).toBe("completed");
+  expect(resumed.session.nativeId).toBe(finished.session.nativeId);
+  expect(issue).toHaveBeenCalledTimes(2);
+  for (const execution of [finished.execution, resumed.execution]) {
+    expect(await readFile(join(statePath(execution), "evidence.json"), "utf8")).not.toContain(
+      "synthetic_app_secret",
+    );
+  }
+  expect(JSON.stringify(transport.mock.calls)).not.toContain("synthetic_app_secret");
+  for (const path of [db, db + "-wal"])
+    expect(await readFile(path, "utf8")).not.toContain("synthetic_app_secret");
+});
+
+it("discards a staged credential if the exact-head precondition fails", async () => {
+  const controller = subsystem(store, async () => appCredential());
+  const result = await controller.execute({
+    ...appIntent(),
+    confirmLaunch: async () => false,
+  });
+  expect(result.execution.status).toBe("not_started");
+  expect(runs.size).toBe(0);
+  await expect(stat(join(statePath(result.execution), "app-request.json"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+it("fails closed with sanitized evidence when credential issuance fails", async () => {
+  const controller = subsystem(store, async () => {
+    throw new Error("upstream error includes synthetic_app_secret");
+  });
+  const result = await controller.execute(appIntent());
+  expect(result.execution).toMatchObject({
+    status: "not_started",
+    reason: "Could not issue a matching GitHub App publication credential.",
+  });
+  expect(transport).not.toHaveBeenCalled();
+});
+
+it("lets the native turn surface GitHub expiry as an ordinary publication failure", async () => {
+  const issue = vi.fn(async () => appCredential());
+  const controller = subsystem(store, issue);
+  pauseStage = async () => {
+    const execution = store.agentExecutions().get("execution")!;
+    const path = join(statePath(execution), "app-request.json");
+    const request = JSON.parse(await readFile(path, "utf8"));
+    expect(request.credential).not.toHaveProperty("expiresAt");
+    // A staged request from the prior executor may still carry this field.
+    request.credential.expiresAt = 1;
+    await writeFile(path, JSON.stringify(request));
+  };
+  const { execution } = await controller.execute(appIntent("simulate expired publication"));
+  await Promise.all([...runs.values()].map((run) => run.exited));
+  expect((await controller.inspect(execution.id)).execution).toMatchObject({
+    status: "failed",
+    reason: "GitHub authentication failed during publication.",
+  });
+  expect(issue).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a credential echoed by a native agent out of Rex evidence", async () => {
+  const controller = subsystem(store, async () => appCredential());
+  const { execution } = await controller.execute(appIntent("echo app secret"));
+  await Promise.all([...runs.values()].map((run) => run.exited));
+  expect((await controller.inspect(execution.id)).execution).toMatchObject({
+    status: "unknown",
+    reason: "Native result contained sensitive credential material.",
+  });
+  expect(await readFile(join(statePath(execution), "evidence.json"), "utf8")).not.toContain(
+    "synthetic_app_secret",
+  );
 });

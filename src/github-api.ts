@@ -10,6 +10,7 @@ import type { CheckEvidence, CheckOutcome } from "./workflow.ts";
 export type PullRequestTarget = GitHubRepository & { pullRequest: number };
 export type PullRequestState = {
   headSha: string;
+  headRef?: string;
   state: "open" | "closed";
   draft: boolean;
   merged: boolean;
@@ -41,6 +42,7 @@ export type PlanGitHubReader = Pick<
   | "readPlanFile"
   | "readDefaultBranch"
   | "readCommit"
+  | "readBranchActivity"
   | "readComparison"
 >;
 
@@ -73,6 +75,7 @@ function readPullRequestState(data: unknown, target: PullRequestTarget): PullReq
     throw new Error("GitHub returned an invalid pull request response.");
   return {
     headSha,
+    ...(typeof head?.ref === "string" && head.ref ? { headRef: head.ref } : {}),
     state,
     draft: pullRequest.draft,
     merged: pullRequest.merged,
@@ -255,6 +258,15 @@ export function createGitHubReader(
     ) {
       return (await client.get(target, `/commits/${sha}`, target.pullRequest, signal, retryScope))
         .data;
+    },
+    readBranchActivity(
+      target: PullRequestTarget,
+      ref: string,
+      signal?: AbortSignal,
+      retryScope?: "repository",
+    ) {
+      const query = new URLSearchParams({ ref, per_page: "100" });
+      return client.get(target, `/activity?${query}`, target.pullRequest, signal, retryScope);
     },
     async readComparison(
       target: PullRequestTarget,

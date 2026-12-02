@@ -66,6 +66,8 @@ export function createPrCoordinator({
   const executions = store.agentExecutions();
 
   async function inspectExisting(id: string) {
+    const prior = executions.get(id)!;
+    if (executions.session(prior.sessionId)?.rex?.githubAuth === "installation") return inspect(id);
     executions.recoverRemotePrelaunch(id);
     const execution = executions.get(id)!;
     return execution.status === "not_started" ? { execution } : await inspect(id);
@@ -226,7 +228,8 @@ export function createPrCoordinator({
         session.context.workingDirectory === configured.agent.context.workingDirectory &&
         session.context.model === configured.agent.context.model &&
         session.context.reasoningEffort === configured.agent.context.reasoningEffort &&
-        session.context.configDirectory === configured.agent.context.configDirectory;
+        session.context.configDirectory === configured.agent.context.configDirectory &&
+        session.rex.githubAuth === rex.githubAuth;
       const requiredFailures =
         assignment.input.role === "implementer" ? assignment.input.failedChecks : [];
       let ciChanged = false;
@@ -244,12 +247,22 @@ export function createPrCoordinator({
         target,
         direction && direction.id <= assignment.operatorVersion ? direction.reason : undefined,
         priorReview,
+        configured.agent.rex?.githubAuth === "installation",
       );
       const result = await execute({
         id: assignment.executionId,
         assignmentId: assignment.id,
         ...(contextMatches && session.nativeId ? { sessionId: session.id } : configured.agent),
         ...turn,
+        ...(configured.agent.rex?.githubAuth === "installation"
+          ? {
+              publication: {
+                target,
+                role: assignment.input.role,
+                producerId: assignment.producerId,
+              },
+            }
+          : {}),
         prompt: gate?.context ? `${turn.prompt}\n${gate.context}` : turn.prompt,
         ...(signal ? { signal } : {}),
         confirmLaunch: requiredFailures.length
@@ -457,7 +470,12 @@ export function createPrCoordinator({
             return false;
           }
         }
+        const publicationExecution = revision ? executions.get(assignment.executionId) : null;
+        const appRevision =
+          publicationExecution &&
+          executions.session(publicationExecution.sessionId)?.rex?.githubAuth === "installation";
         let evidence;
+        let publicationError = "";
         try {
           let retained: boolean | null = true;
           if (revision) {
@@ -478,16 +496,29 @@ export function createPrCoordinator({
               }
             }
           }
-          if (retained)
+          let branch: string | undefined;
+          if (retained && appRevision) {
+            const pull = await github.readPullRequest(target, signal);
+            if (pull.headSha !== workflow.headSha || pull.headRepository !== target.repository)
+              throw new PullRequestHeadChangedError();
+            branch = pull.headRef;
+          }
+          if (retained && (!appRevision || branch))
             evidence = await publicationProof(
               github,
               target,
               snapshot,
               { ...assignment, claim },
               signal,
+              branch,
             );
         } catch (error) {
-          if (!(error instanceof GitHubResponseError) || error.status !== 404) throw error;
+          if (
+            !(error instanceof GitHubResponseError) ||
+            (error.status !== 404 && !(appRevision && error.status === 403))
+          )
+            throw error;
+          publicationError = ` GitHub publication read returned HTTP ${error.status}.`;
         }
         checkGitHubDrain(signal);
         if (!evidence || (assignment.proof && evidence.proof !== assignment.proof)) {
@@ -501,10 +532,15 @@ export function createPrCoordinator({
             return false;
           }
           pause(
-            `GitHub publication for the ${assignment.input.role} assignment is missing, conflicting or changed.`,
-            recovered
-              ? "Inspect the references, submit corrected publication evidence with workflow direction --recover-outcome, and resume."
-              : "Inspect the referenced GitHub publication and execution, restore corroborable evidence, and resume.",
+            `GitHub publication for the ${assignment.input.role} assignment is missing, conflicting or changed.` +
+              publicationError,
+            appRevision
+              ? recovered
+                ? "Inspect authenticated GitHub activity for the PR branch, exact published SHA and assigned producer. Submit corrected publication references with workflow direction --recover-outcome before resuming."
+                : "Inspect authenticated GitHub activity for the PR branch, exact published SHA and assigned producer. Resume once GitHub can corroborate the recorded publication."
+              : recovered
+                ? "Inspect the references, submit corrected publication evidence with workflow direction --recover-outcome, and resume."
+                : "Inspect the referenced GitHub publication and execution, restore corroborable evidence, and resume.",
             [assignmentRef(assignment)],
           );
           return false;

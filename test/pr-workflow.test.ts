@@ -8,11 +8,13 @@ import type { PrWorkflowConfig } from "../src/config.ts";
 import { createController, createGitHubRetryOwnerCheck } from "../src/controller.ts";
 import {
   GitHubRateLimitError,
+  GitHubResponseError,
   GitHubTransientError,
   pullRequestRetryKey,
 } from "../src/github-app.ts";
 import type { PullRequestState } from "../src/github-api.ts";
 import { findingUrl, prRoles, type Disposition, type PrRole } from "../src/pr-assignments.ts";
+import type { PublicationReader } from "../src/pr-evidence.ts";
 import { runPrCommand } from "../src/pr-command.ts";
 import { createPrCoordinator } from "../src/pr-workflow.ts";
 import { createReconciler } from "../src/reconcile.ts";
@@ -48,17 +50,22 @@ type Execute = ReturnType<typeof createAgentController>["execute"];
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
 
-function fixture() {
+function fixture(appPublication = false) {
   const directory = mkdtempSync(join(tmpdir(), "switchyard-pr-test-"));
   const path = join(directory, "workflow.sqlite");
   let store = new WorkflowStore(path);
   const configured = structuredClone(config);
+  if (appPublication) {
+    for (const { agent } of Object.values(configured)) agent.rex!.githubAuth = "installation";
+    for (const role of Object.values(configured)) role.producerId = 360048809;
+  }
   cleanups.push(() => {
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
   const snapshot: PullRequestState = {
     headSha: heads[0]!,
+    headRef: "feat/fixture",
     state: "open",
     draft: false,
     merged: false,
@@ -84,8 +91,8 @@ function fixture() {
   const commits = new Map<string, unknown>();
   const comparisons = new Map<string, unknown>();
   const outputs = new Map<string, Extract<AgentResult, { outcome: "completed" }>>();
-  const reviewer = { id: config.reviewer.producerId };
-  const adjudicator = { id: config.adjudicator.producerId };
+  const reviewer = { id: configured.reviewer.producerId };
+  const adjudicator = { id: configured.adjudicator.producerId };
   let finding = false;
   let findingCount = 1;
   let resolvePrevious = true;
@@ -102,7 +109,13 @@ function fixture() {
   const published = () => new Date(clock).toISOString();
   let latestFinding = 0;
 
+  const activity: unknown[] = [];
+  const readBranchActivity = vi.fn<PublicationReader["readBranchActivity"]>(async () => ({
+    data: activity,
+    hasNext: false,
+  }));
   const github = {
+    readBranchActivity,
     completeReconciliation(_: unknown, pullRequest?: number) {
       if (pullRequest !== undefined) completions.push(pullRequest);
     },
@@ -235,8 +248,14 @@ function fixture() {
       commits.set(nextHead, {
         sha: nextHead,
         parents: [{ sha: headSha }],
-        committer: { id: config.implementer.producerId },
+        committer: { id: configured.implementer.producerId },
         commit: { verification: { verified: !unsigned } },
+      });
+      activity.push({
+        activity_type: "push",
+        ref: `refs/heads/${snapshot.headRef}`,
+        after: nextHead,
+        actor: { id: configured.implementer.producerId },
       });
       snapshot.headSha = nextHead;
       check = "passed";
@@ -403,6 +422,8 @@ function fixture() {
     set interrupt(value: boolean) {
       interrupt = value;
     },
+    activity,
+    readBranchActivity,
     set unsigned(value: boolean) {
       unsigned = value;
     },
@@ -447,6 +468,34 @@ function fixture() {
 }
 
 describe("autonomous PR coordination", () => {
+  it("dispatches an independent exact-head COMMENT review after an unsigned revision by the shared App bot", async () => {
+    const f = fixture(true);
+    f.unsigned = true;
+    f.check = "failed";
+    await f.tick();
+    await f.tick();
+    await f.tick();
+    await f.tick();
+    expect(f.workflow?.state).toBe("ready");
+    expect(f.assignments[1]?.proof).toEqual(expect.any(String));
+    expect(f.readBranchActivity).toHaveBeenCalledWith(
+      target,
+      "refs/heads/feat/fixture",
+      undefined,
+      undefined,
+    );
+    expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
+    expect(f.calls.map(({ publication }) => publication)).toEqual(
+      f.roles.map((role) => ({ target, role, producerId: 360048809 })),
+    );
+    expect(new Set(f.calls.map(({ id }) => id)).size).toBe(3);
+    expect(f.reviews.at(-1)).toMatchObject({
+      state: "COMMENTED",
+      commit_id: heads[1],
+      user: { id: 360048809 },
+    });
+  });
+
   it("automatically enrolls, reviews, adjudicates, revises and hands off passing exact-head evidence", async () => {
     const f = fixture();
     f.hasFinding = true;
@@ -793,9 +842,9 @@ describe("autonomous PR coordination", () => {
   });
 
   it.each([true, false])(
-    "verifies a signed revision covered by an external push when retained=%s",
+    "corroborates an unsigned revision only if an external push retains it (retained=%s)",
     async (retained) => {
-      const f = fixture();
+      const f = fixture(true);
       f.check = "failed";
       f.unsigned = true;
       f.retainedCommit = retained;
@@ -803,14 +852,10 @@ describe("autonomous PR coordination", () => {
       await f.tick();
       f.move(2);
       await f.tick();
-      if (retained) {
-        expect(f.workflow?.state).toBe("escalated");
-        expect(f.roles).toEqual(["reviewer", "implementer"]);
-      } else {
-        await f.tick();
-        expect(f.workflow?.state).toBe("ready");
-        expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
-      }
+      await f.tick();
+      expect(f.assignments[1]?.proof).toEqual(retained ? expect.any(String) : null);
+      expect(f.workflow?.state).toBe("ready");
+      expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
     },
   );
 
@@ -1270,15 +1315,56 @@ describe("autonomous PR coordination", () => {
     },
   );
 
-  it("blocks an unsigned revision even after the GitHub head advanced", async () => {
+  it.each(["missing", "actor", "ref", "sha", "ambiguous", "truncated", "denied", "force_push"])(
+    "holds App revisions with uncorroborated GitHub activity (%s)",
+    async (activity) => {
+      const f = fixture(true);
+      f.check = "failed";
+      f.unsigned = true;
+      const ref = "refs/heads/feat/fixture";
+      const entry = {
+        activity_type: activity === "force_push" ? "force_push" : "push",
+        ref: activity === "ref" ? "refs/heads/other" : ref,
+        after: activity === "sha" ? heads[2] : heads[1],
+        actor: { id: activity === "actor" ? 999 : 360048809 },
+      };
+      const data = activity === "missing" ? [] : [entry];
+      if (activity === "ambiguous") data.push({ ...entry, actor: { id: 999 } });
+      if (activity === "denied")
+        f.readBranchActivity.mockRejectedValue(new GitHubResponseError(403, "/activity"));
+      else f.readBranchActivity.mockResolvedValue({ data, hasNext: activity === "truncated" });
+
+      await f.tick();
+      await f.tick();
+      await f.tick();
+      expect(f.readBranchActivity).toHaveBeenCalledWith(target, ref, undefined, undefined);
+      expect(f.workflow?.state).toBe("escalated");
+      expect(f.assignments[1]?.proof).toBeNull();
+      expect(f.attention?.action).toContain("Inspect authenticated GitHub activity");
+      if (activity === "denied") expect(f.attention?.reason).toContain("HTTP 403");
+      expect(f.roles).toEqual(["reviewer", "implementer"]);
+
+      if (activity === "missing") {
+        f.readBranchActivity.mockResolvedValue({ data: [entry], hasNext: false });
+        f.store.prWorkflows().operate(id, { kind: "resume", reason: "GitHub now shows the push." });
+        await f.tick();
+        expect(f.assignments[1]?.proof).toEqual(expect.any(String));
+        expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
+      }
+    },
+  );
+
+  it("requires verified signatures for legacy revisions even with matching GitHub activity", async () => {
     const f = fixture();
     f.check = "failed";
     f.unsigned = true;
     await f.tick();
     await f.tick();
     await f.tick();
+    expect(f.calls[1]?.prompt).toContain("Sign the published commit");
     expect(f.workflow?.state).toBe("escalated");
-    expect(f.roles).toEqual(["reviewer", "implementer"]);
+    expect(f.assignments[1]?.proof).toBeNull();
+    expect(f.readBranchActivity).not.toHaveBeenCalled();
   });
 
   it("revokes readiness on edited evidence and on missing CI", async () => {

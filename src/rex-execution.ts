@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { record, validRexId, type RexPlacement } from "./agent-config.ts";
 import type { createAgentStore, ExecutionRecord, SessionRecord } from "./agent-store.ts";
 import type { AgentResult, AgentTurn } from "./agent.ts";
+import type { PublicationCredential, PublicationScope } from "./github-app.ts";
+import { publicationRequestFile, readPublicationCredential } from "./publication-auth.ts";
 import { readEvidence, type ExecutionCorrelation } from "./remote-execution.ts";
 
 type RexCommand = (binary: string, args: string[], signal?: AbortSignal) => Promise<string>;
@@ -42,6 +44,10 @@ export function createRexExecution(
   executions: ReturnType<typeof createAgentStore>,
   run: RexCommand = runRex,
   deadline?: AbortSignal,
+  issuePublication?: (
+    scope: PublicationScope,
+    signal?: AbortSignal,
+  ) => Promise<PublicationCredential>,
 ) {
   function command(rex: RexPlacement, ...args: string[]): Promise<string> {
     deadline?.throwIfAborted();
@@ -72,6 +78,29 @@ export function createRexExecution(
 
   function hold(id: string, reason: string): void {
     executions.recordRemote(id, { outcome: { outcome: "unknown", reason } });
+  }
+
+  async function discardPublicationRequest(rex: RexPlacement, directory: string): Promise<void> {
+    try {
+      await command(
+        rex,
+        "run",
+        "-s",
+        rex.session,
+        "--wait",
+        "--shell=none",
+        "--focus=false",
+        "--",
+        "/bin/rm",
+        "-f",
+        "--",
+        posix.join(directory, publicationRequestFile),
+      );
+    } catch {
+      throw new Error(
+        "Could not remove the staged App request. Inspect the private Rex attempt directory.",
+      );
+    }
   }
 
   async function processEvidence(
@@ -113,12 +142,17 @@ export function createRexExecution(
     deadline?.throwIfAborted();
     const { execution, session, rex, correlation, directory } = attempt(id);
     const remote = execution.remote!;
-    if (!remote.launchAuthorized)
+    if (!remote.launchAuthorized) {
+      if (rex.githubAuth === "installation" && executions.exitedPrelaunchOwner(id) !== undefined) {
+        await discardPublicationRequest(rex, directory);
+        executions.recoverRemotePrelaunch(id);
+      }
       return {
-        execution,
+        execution: executions.get(id)!,
         session,
         observation: { process: { state: "unavailable" }, evidence: "unavailable" },
       };
+    }
 
     // The acknowledgement can bridge startup until the executor publishes its block.
     let processBlockId = remote.blockId ?? remote.acknowledgedBlockId;
@@ -251,7 +285,7 @@ export function createRexExecution(
     async recover() {
       const observations = [];
       for (const id of executions.unresolvedRemote()) {
-        executions.recoverRemotePrelaunch(id);
+        if (attempt(id).rex.githubAuth !== "installation") executions.recoverRemotePrelaunch(id);
         const { execution, observation } = await inspect(id);
         observations.push({ execution, observation });
       }
@@ -268,11 +302,13 @@ export function createRexExecution(
         mayLaunch,
         canAdmit = () => true,
         waitForResult = true,
+        publication,
       }: Pick<AgentTurn, "prompt" | "outputSchema" | "signal"> & {
         confirmLaunch?: () => Promise<boolean>;
         mayLaunch?: () => boolean;
         canAdmit?: () => boolean;
         waitForResult?: boolean;
+        publication?: PublicationScope;
       },
     ) {
       deadline?.throwIfAborted();
@@ -288,39 +324,101 @@ export function createRexExecution(
         return saved();
       };
 
-      if (!canAdmit()) return saved();
-      if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
-      try {
+      const app = session.rex?.githubAuth === "installation";
+      if (app !== Boolean(publication) || (app && !issuePublication))
+        return notStarted("The Rex attempt has no configured App publication scope.");
+      async function stage(credential?: PublicationCredential) {
         await temporary(async (local) => {
           const source = join(local, correlation.key);
           await mkdir(source, { mode: 0o700 });
           await writeFile(
-            join(source, "request.json"),
-            JSON.stringify({ ...correlation, context: session.context, prompt, outputSchema }),
+            join(source, credential ? publicationRequestFile : "request.json"),
+            JSON.stringify({
+              ...correlation,
+              context: session.context,
+              prompt,
+              outputSchema,
+              credential,
+            }),
             { mode: 0o600 },
           );
           await command(rex, "cp", "-s", rex.session, "-r", source, ":" + rex.stateDirectory + "/");
         });
-      } catch {
-        return notStarted("Could not stage the Rex request before dispatch.");
       }
+
       if (!canAdmit()) return saved();
       if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
-      if (confirmLaunch) {
+      if (!app) {
         try {
-          const confirmed = await confirmLaunch();
-          if (!canAdmit()) return saved();
-          if (!confirmed) return notStarted("Rex dispatch preconditions no longer apply.");
-        } catch (error) {
-          notStarted("Could not confirm Rex dispatch preconditions.");
-          throw error;
+          await stage();
+        } catch {
+          return notStarted("Could not stage the Rex request before dispatch.");
         }
       }
       if (!canAdmit()) return saved();
       if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
-      deadline?.throwIfAborted();
-      if (!executions.authorizeRemoteDispatch(id, () => canAdmit() && (mayLaunch?.() ?? true)))
-        return notStarted("Rex dispatch authorization no longer applies.");
+      if (app) {
+        let credential;
+        try {
+          const signals = [signal, deadline].filter((entry) => entry !== undefined);
+          credential = readPublicationCredential(
+            await issuePublication!(
+              publication!,
+              signals.length ? AbortSignal.any(signals) : undefined,
+            ),
+          );
+          if (
+            credential.repository !== publication!.target.repository ||
+            credential.bot.id !== publication!.producerId
+          )
+            throw new Error("Publication credential does not match the assignment.");
+        } catch {
+          return notStarted("Could not issue a matching GitHub App publication credential.");
+        }
+        if (!canAdmit()) return saved();
+        if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
+        try {
+          await stage(credential);
+        } catch {
+          await discardPublicationRequest(rex, directory);
+          return notStarted("Could not stage the App request before dispatch.");
+        }
+      }
+      let authorized = false;
+      let approved = true;
+      let confirmFailed = false;
+      let confirmationError: unknown;
+      try {
+        if (canAdmit() && !signal?.aborted && confirmLaunch) {
+          try {
+            approved = await confirmLaunch();
+          } catch (error) {
+            confirmFailed = true;
+            confirmationError = error;
+          }
+        }
+        deadline?.throwIfAborted();
+        if (approved && !confirmFailed && canAdmit() && !signal?.aborted)
+          authorized = executions.authorizeRemoteDispatch(
+            id,
+            () => !signal?.aborted && canAdmit() && (mayLaunch?.() ?? true),
+          );
+      } finally {
+        if (app && !authorized) await discardPublicationRequest(rex, directory);
+      }
+      if (confirmFailed) {
+        notStarted("Could not confirm Rex dispatch preconditions.");
+        throw confirmationError;
+      }
+      if (!authorized) {
+        if (!canAdmit()) return saved();
+        if (signal?.aborted) return notStarted("Canceled before Rex dispatch.");
+        return notStarted(
+          approved
+            ? "Rex dispatch authorization no longer applies."
+            : "Rex dispatch preconditions no longer apply.",
+        );
+      }
 
       let ack: unknown;
       try {
@@ -348,8 +446,10 @@ export function createRexExecution(
         if (
           syscall === "spawn " + rex.executable &&
           (code === "ENOENT" || code === "EACCES" || code === "EPERM")
-        )
+        ) {
+          if (app) await discardPublicationRequest(rex, directory);
           return notStarted("Could not launch the local Rex client.");
+        }
         // Failure to receive a usable acknowledgement does not authorize a second launch.
       }
       deadline?.throwIfAborted();

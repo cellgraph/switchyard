@@ -8,12 +8,10 @@ import {
   type AgentTurn,
 } from "./agent.ts";
 
-export function createCodexAgent({
-  workingDirectory,
-  model,
-  reasoningEffort,
-  configDirectory,
-}: AgentContext): AgentAdapter {
+export function createCodexAgent(
+  { workingDirectory, model, reasoningEffort, configDirectory }: AgentContext,
+  env?: Record<string, string>,
+): AgentAdapter {
   async function run(turn: AgentTurn, nativeId?: string): Promise<AgentResult> {
     if (turn.signal?.aborted)
       return { outcome: "not_started", reason: "Canceled before Codex launch." };
@@ -26,7 +24,11 @@ export function createCodexAgent({
     let thread;
     try {
       const codex = new Codex(
-        configDirectory ? { env: { ...process.env, CODEX_HOME: configDirectory } } : undefined,
+        configDirectory
+          ? { env: { ...(env ?? process.env), CODEX_HOME: configDirectory } }
+          : env
+            ? { env }
+            : undefined,
       );
       thread = nativeId ? codex.resumeThread(nativeId, options) : codex.startThread(options);
     } catch {

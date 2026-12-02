@@ -13,6 +13,7 @@ import {
   type ExecutionRecord,
   type SessionRecord,
 } from "./agent-store.ts";
+import type { PublicationScope } from "./github-app.ts";
 import { createNativeAgent } from "./native-agent.ts";
 import { createRexExecution } from "./rex-execution.ts";
 
@@ -22,6 +23,7 @@ type Assignment = ExecutionIntent &
     mayLaunch?: () => boolean;
     canAdmit?: () => boolean;
     waitForResult?: boolean;
+    publication?: PublicationScope;
   };
 
 const persistenceRetryDelays = [25, 75];
@@ -50,6 +52,14 @@ export function createAgentController(
       if (!prompt.trim()) throw new Error("An assignment prompt is required.");
       if (assignment.agentName !== undefined && !validIdentifier(assignment.agentName))
         throw new Error("An agent name must be a short identifier.");
+
+      const placement = assignment.sessionId
+        ? executions.session(assignment.sessionId)?.rex
+        : assignment.rex;
+      if ((placement?.githubAuth === "installation") !== Boolean(assignment.publication))
+        throw new Error(
+          "App-authenticated attempts require an explicit coordinated publication scope.",
+        );
 
       const rex = assignment.rex && parseRexPlacement(assignment.rex);
       const claim = executions.claim(

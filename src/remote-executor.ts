@@ -1,6 +1,7 @@
 import {
   closeSync,
   fsyncSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,6 +15,12 @@ import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { validRemoteKey, validRexId } from "./agent-config.ts";
 import { validNativeId, type AgentAdapter, type AgentContext, type AgentResult } from "./agent.ts";
 import { createNativeAgent } from "./native-agent.ts";
+import {
+  nativePublicationAuth,
+  publicationRequestFile,
+  readPublicationCredential,
+} from "./publication-auth.ts";
+import { object } from "./github-data.ts";
 import { readCorrelation, readRequest, type RemoteEvidence } from "./remote-execution.ts";
 
 function privateDirectory(path: string): boolean {
@@ -47,7 +54,10 @@ function publish(directory: string, evidence: RemoteEvidence): void {
 export async function runRemoteExecutor(
   directory: string,
   blockId: string | undefined,
-  adapterFor: (context: AgentContext) => AgentAdapter = createNativeAgent,
+  adapterFor: (
+    context: AgentContext,
+    env?: Record<string, string>,
+  ) => AgentAdapter = createNativeAgent,
 ): Promise<void> {
   if (
     !isAbsolute(directory) ||
@@ -68,23 +78,32 @@ export async function runRemoteExecutor(
   }
   syncDirectory(directory);
   syncDirectory(dirname(directory));
-  const path = join(directory, "request.json");
+  const appPath = join(directory, publicationRequestFile);
+  const isApp = existsSync(appPath);
+  const path = isApp ? appPath : join(directory, "request.json");
   const file = lstatSync(path);
   if (!file.isFile() || file.uid !== process.getuid?.() || (file.mode & 0o077) !== 0)
     throw new Error("Remote request file must be private.");
-  const request = readRequest(JSON.parse(readFileSync(path, "utf8")));
+  const raw = readFileSync(path, "utf8");
+  if (isApp) {
+    unlinkSync(path);
+    syncDirectory(directory);
+  }
+  const payload: unknown = JSON.parse(raw);
+  const request = readRequest(payload);
   if (request.key !== basename(directory))
     throw new Error("Request key does not match its directory.");
   const correlation = readCorrelation(request);
   let nativeId = request.expectedNativeId;
   const evidence = () => ({ ...correlation, blockId, nativeId });
   publish(directory, evidence());
-  unlinkSync(path);
+  if (!isApp) unlinkSync(path);
 
   const abort = new AbortController();
   const stop = () => abort.abort();
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  let auth: ReturnType<typeof nativePublicationAuth> | undefined;
   try {
     let result: AgentResult;
     let conflictingSession = false;
@@ -106,8 +125,24 @@ export async function runRemoteExecutor(
       return;
     }
 
+    let credential;
+    if (isApp) {
+      try {
+        credential = readPublicationCredential(object(payload)?.credential);
+        auth = nativePublicationAuth(credential);
+      } catch {
+        publish(directory, {
+          ...evidence(),
+          result: {
+            outcome: "not_started",
+            reason: "App publication credentials are unavailable.",
+          },
+        });
+        return;
+      }
+    }
     try {
-      const adapter = adapterFor(request.context);
+      const adapter = adapterFor(request.context, auth?.env);
       const turn = {
         prompt: request.prompt,
         ...(request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema }),
@@ -135,8 +170,16 @@ export async function runRemoteExecutor(
       (result.outcome === "not_started" && nativeId !== request.expectedNativeId)
     )
       result = { outcome: "unknown", reason: "Could not confirm the native execution evidence." };
+    if (credential && JSON.stringify(result).includes(credential.value))
+      result = {
+        outcome: "unknown",
+        reason: "Native result contained sensitive credential material.",
+      };
+    auth?.close();
+    auth = undefined;
     publish(directory, { ...evidence(), result });
   } finally {
+    auth?.close();
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
   }
