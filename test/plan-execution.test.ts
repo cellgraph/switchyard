@@ -71,7 +71,7 @@ afterEach(() => {
   cleanups.splice(0).forEach((cleanup) => cleanup());
 });
 
-async function fixture() {
+async function fixture(workflowConfig: PrWorkflowConfig = config) {
   const directory = mkdtempSync(join(tmpdir(), "switchyard-plan-"));
   const dbPath = join(directory, "phase-e.sqlite");
   let store = new WorkflowStore(dbPath);
@@ -113,7 +113,8 @@ async function fixture() {
   const outputs = new Map<string, Result>();
   const calls: Array<Parameters<Execute>[0]> = [];
   const errors: string[] = [];
-  const blockedSignatures = new Set<string>();
+  const unsignedCommits = new Set<string>();
+  const wrongCommitter = new Set<string>();
   const failedChecks = new Set<string>();
   const parents = new Map<string, string>();
   let deferReview = false;
@@ -159,8 +160,8 @@ async function fixture() {
       return {
         sha,
         parents: parents.has(sha) ? [{ sha: parents.get(sha) }] : [],
-        committer: { id: config.implementer.producerId },
-        commit: { verification: { verified: !blockedSignatures.has(sha) } },
+        committer: { id: wrongCommitter.has(sha) ? 999 : config.implementer.producerId },
+        commit: { verification: { verified: !unsignedCommits.has(sha) } },
       };
     },
   };
@@ -345,8 +346,8 @@ async function fixture() {
       reconcile,
       repositories: [target],
       reportError: (message) => errors.push(message),
-      coordinate: async (pull) => pr(pull, config, undefined, await plans.pullGate(pull)),
-      coordinatePlans: () => plans.coordinate(target, config),
+      coordinate: async (pull) => pr(pull, workflowConfig, undefined, await plans.pullGate(pull)),
+      coordinatePlans: () => plans.coordinate(target, workflowConfig),
       admission: admission.signal,
     });
   }
@@ -383,7 +384,8 @@ async function fixture() {
     github,
     operate,
     finish,
-    blockedSignatures,
+    unsignedCommits,
+    wrongCommitter,
     failedChecks,
     get store() {
       return store;
@@ -685,7 +687,8 @@ it("holds multiple candidates and invalid evidence, then honors an explicit veri
     reason: "PR 6 is the reviewed implementation publication.",
   });
   const readCommit = vi.spyOn(f.github, "readCommit");
-  f.blockedSignatures.add(secondHead);
+  f.unsignedCommits.add(secondHead);
+  f.wrongCommitter.add(secondHead);
   f.operate({ kind: "resume", reason: "Verify PR 6." });
   await f.sweep();
   expect(f.read().attention?.reason).toContain("lacks verified publication");
@@ -696,8 +699,8 @@ it("holds multiple candidates and invalid evidence, then honors an explicit veri
     "repository",
   );
   expect(f.read().increments[0]!.publication).toBeNull();
-  f.blockedSignatures.delete(secondHead);
-  f.operate({ kind: "resume", reason: "Signature verified by GitHub." });
+  f.wrongCommitter.delete(secondHead);
+  f.operate({ kind: "resume", reason: "Committer identity confirmed by GitHub." });
   await f.sweep();
   await f.sweep();
   expect(f.read().increments[0]!.publication).toMatchObject({ pullRequest: 6, source: "operator" });
@@ -1289,4 +1292,17 @@ it("omits the head from plan attention when the associated PR cannot be read", a
     reason: "GitHub no longer returns the associated PR.",
   });
   expect(attention?.payload).not.toHaveProperty("headSha");
+});
+
+it("derives initial Implementer publication scope from the approved plan repository", async () => {
+  const workflowConfig: PrWorkflowConfig = structuredClone(config);
+  workflowConfig.implementer.agent.rex!.githubAuth = "installation";
+  const f = await fixture(workflowConfig);
+  await f.sweep();
+  expect(f.calls).toHaveLength(1);
+  expect(f.calls[0]?.publication).toEqual({
+    target,
+    role: "implementer",
+    producerId: f.assignment().producerId,
+  });
 });

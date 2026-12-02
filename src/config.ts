@@ -58,6 +58,15 @@ export function loadConfig(path: string) {
       requiredChecks.set(repository, names);
     }
   }
+  const bot = object(config.githubAppBot);
+  const githubAppBot =
+    positiveInteger(bot?.id) &&
+    typeof bot?.login === "string" &&
+    /^[a-z0-9][a-z0-9-]*\[bot\]$/.test(bot.login)
+      ? { id: bot.id, login: bot.login }
+      : undefined;
+  if (config.githubAppBot !== undefined && !githubAppBot)
+    throw new Error("githubAppBot requires a numeric id and GitHub bot login.");
   const workflows = new Map<string, PrWorkflowConfig>();
   const checkApps = new Map<string, Map<string, number>>();
   if (config.prWorkflows !== undefined) {
@@ -77,6 +86,10 @@ export function loadConfig(path: string) {
         const agent = loadNamedAgent(resolve(dirname(path), agentsFile), name);
         if (!agent.rex)
           throw new Error(`Autonomous ${role} dispatch requires a supervised Rex placement.`);
+        if (agent.rex.githubAuth === "installation" && githubAppBot?.id !== githubUserId)
+          throw new Error("App-authenticated roles require the configured GitHub App bot user ID.");
+        if (githubAppBot?.id === githubUserId && agent.rex.githubAuth !== "installation")
+          throw new Error("The configured App bot requires App-authenticated Rex placement.");
         return [role, { agent: { ...agent, agentName: name }, producerId: githubUserId }] as const;
       });
       if (
@@ -104,5 +117,12 @@ export function loadConfig(path: string) {
       workflows.set(repository, Object.fromEntries(roles) as PrWorkflowConfig);
     }
   }
-  return { repositories, reconcileIntervalMs: interval, requiredChecks, workflows, checkApps };
+  return {
+    repositories,
+    reconcileIntervalMs: interval,
+    requiredChecks,
+    workflows,
+    checkApps,
+    ...(githubAppBot ? { githubAppBot } : {}),
+  };
 }

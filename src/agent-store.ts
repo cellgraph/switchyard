@@ -140,6 +140,18 @@ export function createAgentStore(
     };
   }
 
+  function exitedPrelaunchOwner(id: string): number | undefined {
+    const owner = db
+      .prepare(
+        `
+      SELECT owner_pid AS pid FROM agent_executions
+      WHERE id=? AND remote_key IS NOT NULL AND status='running' AND remote_launch_authorized=0
+    `,
+      )
+      .get(id) as { pid: number } | undefined;
+    return owner && !ownerAlive(owner.pid) ? owner.pid : undefined;
+  }
+
   function session(id: string): SessionRecord | null {
     const row = db
       .prepare(
@@ -260,16 +272,10 @@ export function createAgentStore(
             .run(id, process.pid).changes === 1,
       );
     },
+    exitedPrelaunchOwner,
     recoverRemotePrelaunch(id: string): void {
-      const owner = db
-        .prepare(
-          `
-        SELECT owner_pid AS pid FROM agent_executions
-        WHERE id=? AND remote_key IS NOT NULL AND status='running' AND remote_launch_authorized=0
-      `,
-        )
-        .get(id) as { pid: number } | undefined;
-      if (!owner || ownerAlive(owner.pid)) return;
+      const pid = exitedPrelaunchOwner(id);
+      if (pid === undefined) return;
       // This update and dispatch authorization compete for the same pending claim.
       db.prepare(
         `
@@ -280,7 +286,7 @@ export function createAgentStore(
         "Execution owner exited before authorizing Rex dispatch.",
         new Date().toISOString(),
         id,
-        owner.pid,
+        pid,
       );
     },
     recordRemoteAcknowledgement(id: string, blockId: string): void {

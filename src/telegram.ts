@@ -97,7 +97,7 @@ const safeActions = new Set([
   "Reopen the associated PR and resume, or stop the plan.",
   "Restore PR coordination in the controller configuration, then resume.",
   "Inspect the assignment and candidate PRs, then record an unambiguous association and resume.",
-  "Inspect the original PR, exact head and signed commit, then resume with corroborable evidence.",
+  "Inspect the original PR, exact head and published commit, then resume with corroborable evidence.",
   "Inspect correlated Rex evidence. Restore the result or record a verified PR association after Rex confirms exit, then resume.",
   "Inspect the candidate PRs and record the verified association before resuming.",
   "Record direction and explicitly authorize another assignment, or recover the original publication.",

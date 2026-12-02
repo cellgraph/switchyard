@@ -29,7 +29,7 @@ import { telegramFromEnvironment } from "./telegram.ts";
 import { WorkflowStore } from "./store.ts";
 import { createWebhookServer } from "./webhook.ts";
 
-function makeReader(
+function makeAppClient(
   store: WorkflowStore,
   repositories: GitHubRepository[],
   checkApps: ReadonlyMap<string, ReadonlyMap<string, number>>,
@@ -38,19 +38,24 @@ function makeReader(
   const keyPath = process.env.GITHUB_APP_PRIVATE_KEY_PATH;
   if (!clientId || !keyPath)
     throw new Error("Set GITHUB_APP_CLIENT_ID and GITHUB_APP_PRIVATE_KEY_PATH.");
-  return createGitHubReader(
-    createGitHubAppClient({
-      clientId,
-      workflowEvidence: (target) => checkApps.has(target.repository),
-      privateKey: readFileSync(keyPath, "utf8"),
-      rateLimits: store.githubRateLimits(),
-      retryDeadlines: store.reconciliationRetries(),
-      isRetryOwnerActive: createGitHubRetryOwnerCheck(store, repositories),
-      canReadPullRequestChecks: (target, pullRequest) =>
-        canReadPullRequestChecks(store, target.repository, pullRequest),
-    }),
-    checkApps,
-  );
+  return createGitHubAppClient({
+    clientId,
+    workflowEvidence: (target) => checkApps.has(target.repository),
+    privateKey: readFileSync(keyPath, "utf8"),
+    rateLimits: store.githubRateLimits(),
+    retryDeadlines: store.reconciliationRetries(),
+    isRetryOwnerActive: createGitHubRetryOwnerCheck(store, repositories),
+    canReadPullRequestChecks: (target, pullRequest) =>
+      canReadPullRequestChecks(store, target.repository, pullRequest),
+  });
+}
+
+function makeReader(
+  store: WorkflowStore,
+  repositories: GitHubRepository[],
+  checkApps: ReadonlyMap<string, ReadonlyMap<string, number>>,
+) {
+  return createGitHubReader(makeAppClient(store, repositories, checkApps), checkApps);
 }
 
 async function main(): Promise<void> {
@@ -186,9 +191,26 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
   process.on("SIGTERM", stop);
 
   try {
-    const github = makeReader(store, config.repositories, config.checkApps);
+    const app = makeAppClient(store, config.repositories, config.checkApps);
+    const github = createGitHubReader(app, config.checkApps);
     const executions = store.agentExecutions();
-    const rex = createRexExecution(executions, undefined, deadline.signal);
+    const rex = createRexExecution(
+      executions,
+      undefined,
+      deadline.signal,
+      async (scope, signal) => {
+        const bot = config.githubAppBot;
+        const target = config.repositories.find(
+          (entry) =>
+            entry.repository === scope.target.repository &&
+            entry.installationId === scope.target.installationId,
+        );
+        if (!target || !bot || bot.id !== scope.producerId)
+          throw new Error("Publication is outside configured App scope.");
+        const token = await app.issuePublicationToken({ ...scope, target }, signal);
+        return { ...token, repository: target.repository, bot };
+      },
+    );
     const execute = createAgentController(executions, undefined, rex).execute;
     const reconcile = createReconciler(
       store,

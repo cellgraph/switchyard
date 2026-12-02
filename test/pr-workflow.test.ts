@@ -48,11 +48,15 @@ type Execute = ReturnType<typeof createAgentController>["execute"];
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
 
-function fixture() {
+function fixture(appPublication = false) {
   const directory = mkdtempSync(join(tmpdir(), "switchyard-pr-test-"));
   const path = join(directory, "workflow.sqlite");
   let store = new WorkflowStore(path);
   const configured = structuredClone(config);
+  if (appPublication) {
+    for (const { agent } of Object.values(configured)) agent.rex!.githubAuth = "installation";
+    for (const role of Object.values(configured)) role.producerId = 360048809;
+  }
   cleanups.push(() => {
     store.close();
     rmSync(directory, { recursive: true, force: true });
@@ -84,8 +88,8 @@ function fixture() {
   const commits = new Map<string, unknown>();
   const comparisons = new Map<string, unknown>();
   const outputs = new Map<string, Extract<AgentResult, { outcome: "completed" }>>();
-  const reviewer = { id: config.reviewer.producerId };
-  const adjudicator = { id: config.adjudicator.producerId };
+  const reviewer = { id: configured.reviewer.producerId };
+  const adjudicator = { id: configured.adjudicator.producerId };
   let finding = false;
   let findingCount = 1;
   let resolvePrevious = true;
@@ -235,7 +239,7 @@ function fixture() {
       commits.set(nextHead, {
         sha: nextHead,
         parents: [{ sha: headSha }],
-        committer: { id: config.implementer.producerId },
+        committer: { id: configured.implementer.producerId },
         commit: { verification: { verified: !unsigned } },
       });
       snapshot.headSha = nextHead;
@@ -447,6 +451,27 @@ function fixture() {
 }
 
 describe("autonomous PR coordination", () => {
+  it("dispatches an independent exact-head COMMENT review after an unsigned revision by the shared App bot", async () => {
+    const f = fixture(true);
+    f.unsigned = true;
+    f.check = "failed";
+    await f.tick();
+    await f.tick();
+    await f.tick();
+    await f.tick();
+    expect(f.workflow?.state).toBe("ready");
+    expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
+    expect(f.calls.map(({ publication }) => publication)).toEqual(
+      f.roles.map((role) => ({ target, role, producerId: 360048809 })),
+    );
+    expect(new Set(f.calls.map(({ id }) => id)).size).toBe(3);
+    expect(f.reviews.at(-1)).toMatchObject({
+      state: "COMMENTED",
+      commit_id: heads[1],
+      user: { id: 360048809 },
+    });
+  });
+
   it("automatically enrolls, reviews, adjudicates, revises and hands off passing exact-head evidence", async () => {
     const f = fixture();
     f.hasFinding = true;
@@ -793,7 +818,7 @@ describe("autonomous PR coordination", () => {
   });
 
   it.each([true, false])(
-    "verifies a signed revision covered by an external push when retained=%s",
+    "corroborates an unsigned revision only if an external push retains it (retained=%s)",
     async (retained) => {
       const f = fixture();
       f.check = "failed";
@@ -803,14 +828,10 @@ describe("autonomous PR coordination", () => {
       await f.tick();
       f.move(2);
       await f.tick();
-      if (retained) {
-        expect(f.workflow?.state).toBe("escalated");
-        expect(f.roles).toEqual(["reviewer", "implementer"]);
-      } else {
-        await f.tick();
-        expect(f.workflow?.state).toBe("ready");
-        expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
-      }
+      await f.tick();
+      expect(f.assignments[1]?.proof).toEqual(retained ? expect.any(String) : null);
+      expect(f.workflow?.state).toBe("ready");
+      expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
     },
   );
 
@@ -1270,10 +1291,14 @@ describe("autonomous PR coordination", () => {
     },
   );
 
-  it("blocks an unsigned revision even after the GitHub head advanced", async () => {
+  it("blocks an unsigned revision with the wrong committer even after the GitHub head advanced", async () => {
     const f = fixture();
     f.check = "failed";
     f.unsigned = true;
+    f.editEvidence = (role) => {
+      if (role === "implementer")
+        Object.assign(f.commits.get(heads[1]!) as object, { committer: { id: 999 } });
+    };
     await f.tick();
     await f.tick();
     await f.tick();

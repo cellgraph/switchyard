@@ -286,11 +286,9 @@ export async function publicationProof(
   }
 
   const result = object(await github.readCommit(target, claim.publishedHeadSha, signal));
-  const commit = object(result?.commit);
   if (
     commitSha(result?.sha) !== claim.publishedHeadSha ||
-    object(result?.committer)?.id !== assignment.producerId ||
-    object(commit?.verification)?.verified !== true
+    object(result?.committer)?.id !== assignment.producerId
   )
     return null;
   const parents: unknown[] = Array.isArray(result?.parents) ? result.parents : [];

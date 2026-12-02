@@ -2440,3 +2440,88 @@ describe("GitHub App and REST adapter", () => {
     expect(fetcher).toHaveBeenCalledTimes(15);
   });
 });
+
+describe("agent publication tokens", () => {
+  it("uses explicit role grants and leaves controller reads on their separate cached credential", async () => {
+    let now = Date.parse("2026-12-02T12:00:00Z");
+    const grants: unknown[] = [];
+    const readCredentials: (string | null)[] = [];
+    const client = createGitHubAppClient({
+      clientId: "fake-app",
+      privateKey,
+      now: () => now,
+      workflowEvidence: () => true,
+      fetcher: async (input, init) => {
+        const path = requestUrl(input).pathname;
+        if (path === "/app/installations/42/access_tokens") {
+          const request = JSON.parse(String(init?.body));
+          expect(request.repositories).toEqual(["repo"]);
+          grants.push(request.permissions);
+          return Response.json({
+            token: `synthetic_token_${grants.length}`,
+            expires_at: new Date(now + 3_600_000).toISOString(),
+            permissions: { ...request.permissions, metadata: "read" },
+            repositories: [{ full_name: "Owner/Repo" }],
+          });
+        }
+        readCredentials.push(new Headers(init?.headers).get("authorization"));
+        return Response.json({});
+      },
+    });
+    const publication = { target, producerId: 123 };
+    await client.get(target, "/pulls/7");
+    const first = await client.issuePublicationToken({ ...publication, role: "implementer" });
+    const second = await client.issuePublicationToken({ ...publication, role: "implementer" });
+    expect(second.value).not.toBe(first.value);
+    await client.issuePublicationToken({ ...publication, role: "reviewer" });
+    await client.issuePublicationToken({ ...publication, role: "adjudicator" });
+    await client.get(target, "/pulls/7");
+    expect(grants).toEqual([
+      { contents: "read", issues: "read", pull_requests: "read", checks: "read", statuses: "read" },
+      { contents: "write", pull_requests: "write", checks: "read", statuses: "read" },
+      { contents: "write", pull_requests: "write", checks: "read", statuses: "read" },
+      { contents: "read", pull_requests: "write", checks: "read", statuses: "read" },
+      { contents: "read", pull_requests: "write", issues: "write" },
+    ]);
+    expect(readCredentials).toEqual(["Bearer synthetic_token_1", "Bearer synthetic_token_1"]);
+
+    now = first.expiresAt;
+    const later = await client.issuePublicationToken({ ...publication, role: "implementer" });
+    expect(later.expiresAt).toBeGreaterThan(first.expiresAt);
+    expect(later.value).not.toBe(first.value);
+    await client.get(target, "/pulls/7");
+    expect(readCredentials.at(-1)).toBe("Bearer synthetic_token_7");
+  });
+
+  it.each(["wrong-repository", "extra-permission", "near-expiry", "denied"])(
+    "rejects %s without returning or logging the credential",
+    async (fault) => {
+      const now = Date.parse("2026-12-02T12:00:00Z");
+      const client = createGitHubAppClient({
+        clientId: "fake-app",
+        privateKey,
+        now: () => now,
+        fetcher: async (_input, init) => {
+          const request = JSON.parse(String(init?.body));
+          const response = {
+            token: "synthetic_secret_material",
+            expires_at: new Date(now + (fault === "near-expiry" ? 15_000 : 90_000)).toISOString(),
+            permissions: {
+              ...request.permissions,
+              ...(fault === "extra-permission" ? { issues: "write" } : {}),
+            },
+            repositories: [
+              { full_name: fault === "wrong-repository" ? "another/repo" : "owner/repo" },
+            ],
+          };
+          return Response.json(response, { status: fault === "denied" ? 422 : 201 });
+        },
+      });
+      await expect(
+        client.issuePublicationToken({ target, producerId: 123, role: "reviewer" }),
+      ).rejects.toThrow(
+        /^GitHub (returned invalid publication token scope or expiry|installation token request failed \(HTTP 422\))\.$/,
+      );
+    },
+  );
+});

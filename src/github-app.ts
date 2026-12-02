@@ -1,5 +1,5 @@
 import { createPrivateKey, sign } from "node:crypto";
-import { object } from "./github-data.ts";
+import { object, repositoryName } from "./github-data.ts";
 
 const permissions = {
   pull_requests: "read",
@@ -112,11 +112,28 @@ export function resumeGitHubAfterSecondaryLimit(rateLimits: GitHubRateLimits): b
 }
 
 type Token = { value: string; expiresAt: number };
+export type PublicationScope = {
+  target: GitHubRepository;
+  role: "reviewer" | "adjudicator" | "implementer";
+  producerId: number;
+};
+export type PublicationCredential = Token & {
+  repository: string;
+  bot: { id: number; login: string };
+};
+type PublicationPermissions = Record<string, "read" | "write">;
+
+const publicationPermissions: Record<PublicationScope["role"], PublicationPermissions> = {
+  implementer: { contents: "write", pull_requests: "write", checks: "read", statuses: "read" },
+  reviewer: { contents: "read", pull_requests: "write", checks: "read", statuses: "read" },
+  adjudicator: { contents: "read", pull_requests: "write", issues: "write" },
+};
 type ApiRequest = {
   path: string;
   reconcilePullRequest?: number | undefined;
   repositoryReconciliation?: boolean | undefined;
   reviewThread?: boolean | undefined;
+  publicationToken?: boolean;
   commitRetryKey?: string | undefined;
   drainSignal?: AbortSignal | undefined;
 } & (
@@ -134,6 +151,10 @@ export function pullRequestRetryKey(target: GitHubRepository, pullRequest: numbe
 
 export function tokenRetryKey(target: GitHubRepository): string {
   return `token:${target.installationId}:${target.repository}`;
+}
+
+function publicationTokenRetryKey(target: GitHubRepository): string {
+  return `publication:${target.installationId}:${target.repository}`;
 }
 
 export function repositoryRetryKey(target: GitHubRepository): string {
@@ -264,6 +285,7 @@ export function createGitHubAppClient({
       reconcilePullRequest,
       repositoryReconciliation,
       reviewThread,
+      publicationToken,
       commitRetryKey,
       drainSignal,
     }: ApiRequest,
@@ -284,7 +306,9 @@ export function createGitHubAppClient({
         : pullRequestRetryKey(target, reconcilePullRequest);
     const tokenRequest = method === "POST" && path.startsWith("/app/installations/");
     const requestKey = tokenRequest
-      ? tokenRetryKey(target)
+      ? publicationToken
+        ? publicationTokenRetryKey(target)
+        : tokenRetryKey(target)
       : repositoryReconciliation
         ? repositoryRetryKey(target)
         : pullRequestKey !== undefined
@@ -434,19 +458,35 @@ export function createGitHubAppClient({
     const cached = tokens.get(cacheKey);
     if (cached && cached.expiresAt - now() > 60_000) return cached;
 
-    checkRetryDeadline(tokenRetryKey(target));
+    const token = await mintToken(
+      target,
+      workflowEvidence(target) ? { ...permissions, issues: "read", contents: "read" } : permissions,
+      reconcilePullRequest,
+      drainSignal,
+    );
+    tokens.set(cacheKey, token);
+    return token;
+  }
+
+  async function mintToken(
+    target: GitHubRepository,
+    grants: PublicationPermissions,
+    reconcilePullRequest: number | undefined,
+    drainSignal?: AbortSignal,
+    publicationToken = false,
+  ): Promise<Token> {
+    checkRetryDeadline(publicationToken ? publicationTokenRetryKey(target) : tokenRetryKey(target));
     const response = await request(
       target,
       {
         path: `/app/installations/${target.installationId}/access_tokens`,
         method: "POST",
+        ...(publicationToken ? { publicationToken: true } : {}),
         reconcilePullRequest,
         drainSignal,
         body: JSON.stringify({
           repositories: [target.repository.split("/")[1]],
-          permissions: workflowEvidence(target)
-            ? { ...permissions, issues: "read", contents: "read" }
-            : permissions,
+          permissions: grants,
         }),
       },
       appJwt(),
@@ -458,9 +498,24 @@ export function createGitHubAppClient({
     const expiresAt = typeof data?.expires_at === "string" ? Date.parse(data.expires_at) : NaN;
     if (!data || typeof data.token !== "string" || !data.token || !(expiresAt > now()))
       throw new Error("GitHub returned an invalid installation token response.");
-    const token = { value: data.token, expiresAt };
-    tokens.set(cacheKey, token);
-    return token;
+    if (publicationToken) {
+      const returned = Array.isArray(data.repositories) ? (data.repositories as unknown[]) : [];
+      const actual = object(data.permissions);
+      if (
+        expiresAt - now() <= 60_000 ||
+        returned.length !== 1 ||
+        repositoryName(object(returned[0])?.full_name) !== target.repository ||
+        !actual ||
+        Object.entries(grants).some(([name, value]) => actual[name] !== value) ||
+        Object.entries(actual).some(([name, value]) =>
+          name === "metadata"
+            ? value !== "read"
+            : !Object.hasOwn(grants, name) || grants[name] !== value,
+        )
+      )
+        throw new Error("GitHub returned invalid publication token scope or expiry.");
+    }
+    return { value: data.token, expiresAt };
   }
 
   async function installationRead(target: GitHubRepository, read: ApiRequest): Promise<Response> {
@@ -481,6 +536,17 @@ export function createGitHubAppClient({
   }
 
   return {
+    async issuePublicationToken(scope: PublicationScope, signal?: AbortSignal): Promise<Token> {
+      if (
+        repositoryName(scope.target.repository) !== scope.target.repository ||
+        !Number.isSafeInteger(scope.target.installationId) ||
+        scope.target.installationId <= 0 ||
+        !Object.hasOwn(publicationPermissions, scope.role)
+      )
+        throw new Error("Invalid publication token scope.");
+      return mintToken(scope.target, publicationPermissions[scope.role], undefined, signal, true);
+    },
+
     completeReconciliation(target: GitHubRepository, pullRequest?: number): void {
       clearSecondaryAttempts(now(), (key) => belongsToReconciliation(key, target, pullRequest));
     },

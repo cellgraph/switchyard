@@ -66,6 +66,8 @@ export function createPrCoordinator({
   const executions = store.agentExecutions();
 
   async function inspectExisting(id: string) {
+    const prior = executions.get(id)!;
+    if (executions.session(prior.sessionId)?.rex?.githubAuth === "installation") return inspect(id);
     executions.recoverRemotePrelaunch(id);
     const execution = executions.get(id)!;
     return execution.status === "not_started" ? { execution } : await inspect(id);
@@ -226,7 +228,8 @@ export function createPrCoordinator({
         session.context.workingDirectory === configured.agent.context.workingDirectory &&
         session.context.model === configured.agent.context.model &&
         session.context.reasoningEffort === configured.agent.context.reasoningEffort &&
-        session.context.configDirectory === configured.agent.context.configDirectory;
+        session.context.configDirectory === configured.agent.context.configDirectory &&
+        session.rex.githubAuth === rex.githubAuth;
       const requiredFailures =
         assignment.input.role === "implementer" ? assignment.input.failedChecks : [];
       let ciChanged = false;
@@ -250,6 +253,15 @@ export function createPrCoordinator({
         assignmentId: assignment.id,
         ...(contextMatches && session.nativeId ? { sessionId: session.id } : configured.agent),
         ...turn,
+        ...(configured.agent.rex?.githubAuth === "installation"
+          ? {
+              publication: {
+                target,
+                role: assignment.input.role,
+                producerId: assignment.producerId,
+              },
+            }
+          : {}),
         prompt: gate?.context ? `${turn.prompt}\n${gate.context}` : turn.prompt,
         ...(signal ? { signal } : {}),
         confirmLaunch: requiredFailures.length

@@ -10,6 +10,7 @@ export type RexPlacement = {
   node: string;
   executor: string;
   stateDirectory: string;
+  githubAuth?: "installation";
 };
 
 export type AgentSelection = { context: AgentContext; agentName?: string; rex?: RexPlacement };
@@ -78,7 +79,10 @@ export function parseAgentContext(value: unknown, remote: boolean): AgentContext
 }
 
 export function parseRexPlacement(value: unknown): RexPlacement {
-  const { endpoint, session, executable, node, executor, stateDirectory } = record(value) ?? {};
+  const { endpoint, session, executable, node, executor, stateDirectory, githubAuth } =
+    record(value) ?? {};
+  if (githubAuth !== undefined && githubAuth !== "installation")
+    throw new Error('Rex githubAuth must be "installation" when configured.');
   if (
     typeof endpoint !== "string" ||
     !/^ssh:\/\/[a-z0-9_][a-z0-9_.-]*@[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?\/[a-z0-9_./-]+$/i.test(
@@ -97,7 +101,15 @@ export function parseRexPlacement(value: unknown): RexPlacement {
       "Rex placement requires an explicit SSH socket, a full Rex session ID, and absolute Rex, Node, executor and state paths.",
     );
   }
-  return { endpoint, session, executable, node, executor, stateDirectory };
+  return {
+    endpoint,
+    session,
+    executable,
+    node,
+    executor,
+    stateDirectory,
+    ...(githubAuth === undefined ? {} : { githubAuth }),
+  };
 }
 
 export function loadNamedAgent(path: string, name: string): AgentSelection {
