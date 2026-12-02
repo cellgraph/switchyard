@@ -30,6 +30,8 @@ await runRemoteExecutor(process.argv[2]!, process.env.REX_BLOCK, (context, env) 
         },
       };
     }
+    if (turn.prompt === "simulate expired publication")
+      return { outcome: "failed", reason: "GitHub authentication failed during publication." };
     if (turn.prompt === "inspect context")
       return { outcome: "completed", response: JSON.stringify(context) };
     if (turn.prompt === "wait for release" || turn.prompt === "wait then fail") {

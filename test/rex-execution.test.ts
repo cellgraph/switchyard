@@ -921,7 +921,6 @@ const appScope: PublicationScope = {
 };
 const appCredential = (value = "synthetic_app_secret_1"): PublicationCredential => ({
   value,
-  expiresAt: Date.now() + 3_600_000,
   repository: appScope.target.repository,
   bot: { id: appScope.producerId, login: "fixture[bot]" },
 });
@@ -1005,21 +1004,25 @@ it("fails closed with sanitized evidence when credential issuance fails", async 
   expect(transport).not.toHaveBeenCalled();
 });
 
-it("rejects credentials that expire between staging and native launch", async () => {
-  const controller = subsystem(store, async () => appCredential());
+it("lets the native turn surface GitHub expiry as an ordinary publication failure", async () => {
+  const issue = vi.fn(async () => appCredential());
+  const controller = subsystem(store, issue);
   pauseStage = async () => {
     const execution = store.agentExecutions().get("execution")!;
     const path = join(statePath(execution), "app-request.json");
     const request = JSON.parse(await readFile(path, "utf8"));
-    request.credential.expiresAt = Date.now() - 1;
+    expect(request.credential).not.toHaveProperty("expiresAt");
+    // A staged request from the prior executor may still carry this field.
+    request.credential.expiresAt = 1;
     await writeFile(path, JSON.stringify(request));
   };
-  const { execution } = await controller.execute(appIntent());
+  const { execution } = await controller.execute(appIntent("simulate expired publication"));
   await Promise.all([...runs.values()].map((run) => run.exited));
   expect((await controller.inspect(execution.id)).execution).toMatchObject({
-    status: "not_started",
-    reason: "App publication credentials are unavailable or expired.",
+    status: "failed",
+    reason: "GitHub authentication failed during publication.",
   });
+  expect(issue).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a credential echoed by a native agent out of Rex evidence", async () => {

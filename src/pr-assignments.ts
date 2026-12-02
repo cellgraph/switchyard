@@ -157,6 +157,7 @@ export function assignmentTurn(
   identity: WorkflowIdentity,
   direction?: string,
   priorReview?: PriorReview,
+  appPublication = false,
 ) {
   const input = assignment.input;
   const prompt = [
@@ -196,6 +197,9 @@ export function assignmentTurn(
         `Fix the accepted findings: ${JSON.stringify(links(input.findingIds))}`,
         `Investigate and fix these required CI failures: ${JSON.stringify(input.failedChecks)}`,
         "Use a separate worktree at the exact head and validate the change. Publish a commit descending from the assigned head to this PR's existing branch. Merge commits and multi-commit revisions are allowed. Never force push, change another branch, or create another PR.",
+        ...(appPublication
+          ? []
+          : ["Sign the published commit and confirm GitHub reports its signature as verified."]),
         "Return the target head and the verified published commit SHA as publishedHeadSha, even if the PR head has advanced since publication. Return null as publishedHeadSha only if you cannot establish verified publication.",
       );
       break;

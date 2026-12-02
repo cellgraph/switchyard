@@ -117,7 +117,8 @@ export type PublicationScope = {
   role: "reviewer" | "adjudicator" | "implementer";
   producerId: number;
 };
-export type PublicationCredential = Token & {
+export type PublicationCredential = {
+  value: string;
   repository: string;
   bot: { id: number; login: string };
 };
@@ -502,7 +503,6 @@ export function createGitHubAppClient({
       const returned = Array.isArray(data.repositories) ? (data.repositories as unknown[]) : [];
       const actual = object(data.permissions);
       if (
-        expiresAt - now() <= 60_000 ||
         returned.length !== 1 ||
         repositoryName(object(returned[0])?.full_name) !== target.repository ||
         !actual ||
@@ -513,7 +513,7 @@ export function createGitHubAppClient({
             : !Object.hasOwn(grants, name) || grants[name] !== value,
         )
       )
-        throw new Error("GitHub returned invalid publication token scope or expiry.");
+        throw new Error("GitHub returned invalid publication token scope.");
     }
     return { value: data.token, expiresAt };
   }

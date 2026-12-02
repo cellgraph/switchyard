@@ -207,8 +207,8 @@ Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (
         );
         if (!target || !bot || bot.id !== scope.producerId)
           throw new Error("Publication is outside configured App scope.");
-        const token = await app.issuePublicationToken({ ...scope, target }, signal);
-        return { ...token, repository: target.repository, bot };
+        const { value } = await app.issuePublicationToken({ ...scope, target }, signal);
+        return { value, repository: target.repository, bot };
       },
     );
     const execute = createAgentController(executions, undefined, rex).execute;

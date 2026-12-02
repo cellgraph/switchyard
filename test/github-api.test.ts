@@ -2465,11 +2465,22 @@ describe("agent publication tokens", () => {
           });
         }
         readCredentials.push(new Headers(init?.headers).get("authorization"));
+        if (path.endsWith("/activity")) {
+          const query = requestUrl(input).searchParams;
+          expect(query.get("ref")).toBe("refs/heads/feat/fixture#1");
+          expect(query.get("per_page")).toBe("100");
+          expect(query.has("actor")).toBe(false);
+          return Response.json([], {
+            headers: { link: '<https://invalid.example/next>; rel="next"' },
+          });
+        }
         return Response.json({});
       },
     });
     const publication = { target, producerId: 123 };
-    await client.get(target, "/pulls/7");
+    await expect(
+      createGitHubReader(client).readBranchActivity(target, "refs/heads/feat/fixture#1"),
+    ).resolves.toEqual({ data: [], hasNext: true });
     const first = await client.issuePublicationToken({ ...publication, role: "implementer" });
     const second = await client.issuePublicationToken({ ...publication, role: "implementer" });
     expect(second.value).not.toBe(first.value);
@@ -2493,7 +2504,7 @@ describe("agent publication tokens", () => {
     expect(readCredentials.at(-1)).toBe("Bearer synthetic_token_7");
   });
 
-  it.each(["wrong-repository", "extra-permission", "near-expiry", "denied"])(
+  it.each(["wrong-repository", "extra-permission", "expired", "denied"])(
     "rejects %s without returning or logging the credential",
     async (fault) => {
       const now = Date.parse("2026-12-02T12:00:00Z");
@@ -2505,7 +2516,7 @@ describe("agent publication tokens", () => {
           const request = JSON.parse(String(init?.body));
           const response = {
             token: "synthetic_secret_material",
-            expires_at: new Date(now + (fault === "near-expiry" ? 15_000 : 90_000)).toISOString(),
+            expires_at: new Date(now + (fault === "expired" ? 0 : 15_000)).toISOString(),
             permissions: {
               ...request.permissions,
               ...(fault === "extra-permission" ? { issues: "write" } : {}),
@@ -2520,7 +2531,7 @@ describe("agent publication tokens", () => {
       await expect(
         client.issuePublicationToken({ target, producerId: 123, role: "reviewer" }),
       ).rejects.toThrow(
-        /^GitHub (returned invalid publication token scope or expiry|installation token request failed \(HTTP 422\))\.$/,
+        /^GitHub (returned (?:invalid publication token scope|an invalid installation token response)|installation token request failed \(HTTP 422\))\.$/,
       );
     },
   );

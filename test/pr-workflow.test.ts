@@ -8,11 +8,13 @@ import type { PrWorkflowConfig } from "../src/config.ts";
 import { createController, createGitHubRetryOwnerCheck } from "../src/controller.ts";
 import {
   GitHubRateLimitError,
+  GitHubResponseError,
   GitHubTransientError,
   pullRequestRetryKey,
 } from "../src/github-app.ts";
 import type { PullRequestState } from "../src/github-api.ts";
 import { findingUrl, prRoles, type Disposition, type PrRole } from "../src/pr-assignments.ts";
+import type { PublicationReader } from "../src/pr-evidence.ts";
 import { runPrCommand } from "../src/pr-command.ts";
 import { createPrCoordinator } from "../src/pr-workflow.ts";
 import { createReconciler } from "../src/reconcile.ts";
@@ -63,6 +65,7 @@ function fixture(appPublication = false) {
   });
   const snapshot: PullRequestState = {
     headSha: heads[0]!,
+    headRef: "feat/fixture",
     state: "open",
     draft: false,
     merged: false,
@@ -106,7 +109,13 @@ function fixture(appPublication = false) {
   const published = () => new Date(clock).toISOString();
   let latestFinding = 0;
 
+  const activity: unknown[] = [];
+  const readBranchActivity = vi.fn<PublicationReader["readBranchActivity"]>(async () => ({
+    data: activity,
+    hasNext: false,
+  }));
   const github = {
+    readBranchActivity,
     completeReconciliation(_: unknown, pullRequest?: number) {
       if (pullRequest !== undefined) completions.push(pullRequest);
     },
@@ -241,6 +250,12 @@ function fixture(appPublication = false) {
         parents: [{ sha: headSha }],
         committer: { id: configured.implementer.producerId },
         commit: { verification: { verified: !unsigned } },
+      });
+      activity.push({
+        activity_type: "push",
+        ref: `refs/heads/${snapshot.headRef}`,
+        after: nextHead,
+        actor: { id: configured.implementer.producerId },
       });
       snapshot.headSha = nextHead;
       check = "passed";
@@ -407,6 +422,8 @@ function fixture(appPublication = false) {
     set interrupt(value: boolean) {
       interrupt = value;
     },
+    activity,
+    readBranchActivity,
     set unsigned(value: boolean) {
       unsigned = value;
     },
@@ -460,6 +477,13 @@ describe("autonomous PR coordination", () => {
     await f.tick();
     await f.tick();
     expect(f.workflow?.state).toBe("ready");
+    expect(f.assignments[1]?.proof).toEqual(expect.any(String));
+    expect(f.readBranchActivity).toHaveBeenCalledWith(
+      target,
+      "refs/heads/feat/fixture",
+      undefined,
+      undefined,
+    );
     expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
     expect(f.calls.map(({ publication }) => publication)).toEqual(
       f.roles.map((role) => ({ target, role, producerId: 360048809 })),
@@ -820,7 +844,7 @@ describe("autonomous PR coordination", () => {
   it.each([true, false])(
     "corroborates an unsigned revision only if an external push retains it (retained=%s)",
     async (retained) => {
-      const f = fixture();
+      const f = fixture(true);
       f.check = "failed";
       f.unsigned = true;
       f.retainedCommit = retained;
@@ -1291,19 +1315,56 @@ describe("autonomous PR coordination", () => {
     },
   );
 
-  it("blocks an unsigned revision with the wrong committer even after the GitHub head advanced", async () => {
+  it.each(["missing", "actor", "ref", "sha", "ambiguous", "truncated", "denied", "force_push"])(
+    "holds App revisions with uncorroborated GitHub activity (%s)",
+    async (activity) => {
+      const f = fixture(true);
+      f.check = "failed";
+      f.unsigned = true;
+      const ref = "refs/heads/feat/fixture";
+      const entry = {
+        activity_type: activity === "force_push" ? "force_push" : "push",
+        ref: activity === "ref" ? "refs/heads/other" : ref,
+        after: activity === "sha" ? heads[2] : heads[1],
+        actor: { id: activity === "actor" ? 999 : 360048809 },
+      };
+      const data = activity === "missing" ? [] : [entry];
+      if (activity === "ambiguous") data.push({ ...entry, actor: { id: 999 } });
+      if (activity === "denied")
+        f.readBranchActivity.mockRejectedValue(new GitHubResponseError(403, "/activity"));
+      else f.readBranchActivity.mockResolvedValue({ data, hasNext: activity === "truncated" });
+
+      await f.tick();
+      await f.tick();
+      await f.tick();
+      expect(f.readBranchActivity).toHaveBeenCalledWith(target, ref, undefined, undefined);
+      expect(f.workflow?.state).toBe("escalated");
+      expect(f.assignments[1]?.proof).toBeNull();
+      expect(f.attention?.action).toContain("Inspect authenticated GitHub activity");
+      if (activity === "denied") expect(f.attention?.reason).toContain("HTTP 403");
+      expect(f.roles).toEqual(["reviewer", "implementer"]);
+
+      if (activity === "missing") {
+        f.readBranchActivity.mockResolvedValue({ data: [entry], hasNext: false });
+        f.store.prWorkflows().operate(id, { kind: "resume", reason: "GitHub now shows the push." });
+        await f.tick();
+        expect(f.assignments[1]?.proof).toEqual(expect.any(String));
+        expect(f.roles).toEqual(["reviewer", "implementer", "reviewer"]);
+      }
+    },
+  );
+
+  it("requires verified signatures for legacy revisions even with matching GitHub activity", async () => {
     const f = fixture();
     f.check = "failed";
     f.unsigned = true;
-    f.editEvidence = (role) => {
-      if (role === "implementer")
-        Object.assign(f.commits.get(heads[1]!) as object, { committer: { id: 999 } });
-    };
     await f.tick();
     await f.tick();
     await f.tick();
+    expect(f.calls[1]?.prompt).toContain("Sign the published commit");
     expect(f.workflow?.state).toBe("escalated");
-    expect(f.roles).toEqual(["reviewer", "implementer"]);
+    expect(f.assignments[1]?.proof).toBeNull();
+    expect(f.readBranchActivity).not.toHaveBeenCalled();
   });
 
   it("revokes readiness on edited evidence and on missing CI", async () => {

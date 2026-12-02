@@ -14,16 +14,13 @@ export function readPublicationCredential(value: unknown): PublicationCredential
     !repository ||
     typeof entry?.value !== "string" ||
     !/^[a-zA-Z0-9_.-]{16,4096}$/.test(entry.value) ||
-    !positiveInteger(entry.expiresAt) ||
-    entry.expiresAt <= Date.now() ||
     !positiveInteger(bot?.id) ||
     typeof bot.login !== "string" ||
     !/^[a-z0-9][a-z0-9-]*\[bot\]$/.test(bot.login)
   )
-    throw new Error("Invalid or expired App publication credential.");
+    throw new Error("Invalid App publication credential.");
   return {
     value: entry.value,
-    expiresAt: entry.expiresAt,
     repository,
     bot: { id: bot.id, login: bot.login },
   };

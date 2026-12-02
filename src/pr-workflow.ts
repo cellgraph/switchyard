@@ -247,6 +247,7 @@ export function createPrCoordinator({
         target,
         direction && direction.id <= assignment.operatorVersion ? direction.reason : undefined,
         priorReview,
+        configured.agent.rex?.githubAuth === "installation",
       );
       const result = await execute({
         id: assignment.executionId,
@@ -469,7 +470,12 @@ export function createPrCoordinator({
             return false;
           }
         }
+        const publicationExecution = revision ? executions.get(assignment.executionId) : null;
+        const appRevision =
+          publicationExecution &&
+          executions.session(publicationExecution.sessionId)?.rex?.githubAuth === "installation";
         let evidence;
+        let publicationError = "";
         try {
           let retained: boolean | null = true;
           if (revision) {
@@ -490,16 +496,29 @@ export function createPrCoordinator({
               }
             }
           }
-          if (retained)
+          let branch: string | undefined;
+          if (retained && appRevision) {
+            const pull = await github.readPullRequest(target, signal);
+            if (pull.headSha !== workflow.headSha || pull.headRepository !== target.repository)
+              throw new PullRequestHeadChangedError();
+            branch = pull.headRef;
+          }
+          if (retained && (!appRevision || branch))
             evidence = await publicationProof(
               github,
               target,
               snapshot,
               { ...assignment, claim },
               signal,
+              branch,
             );
         } catch (error) {
-          if (!(error instanceof GitHubResponseError) || error.status !== 404) throw error;
+          if (
+            !(error instanceof GitHubResponseError) ||
+            (error.status !== 404 && !(appRevision && error.status === 403))
+          )
+            throw error;
+          publicationError = ` GitHub publication read returned HTTP ${error.status}.`;
         }
         checkGitHubDrain(signal);
         if (!evidence || (assignment.proof && evidence.proof !== assignment.proof)) {
@@ -513,10 +532,15 @@ export function createPrCoordinator({
             return false;
           }
           pause(
-            `GitHub publication for the ${assignment.input.role} assignment is missing, conflicting or changed.`,
-            recovered
-              ? "Inspect the references, submit corrected publication evidence with workflow direction --recover-outcome, and resume."
-              : "Inspect the referenced GitHub publication and execution, restore corroborable evidence, and resume.",
+            `GitHub publication for the ${assignment.input.role} assignment is missing, conflicting or changed.` +
+              publicationError,
+            appRevision
+              ? recovered
+                ? "Inspect authenticated GitHub activity for the PR branch, exact published SHA and assigned producer. Submit corrected publication references with workflow direction --recover-outcome before resuming."
+                : "Inspect authenticated GitHub activity for the PR branch, exact published SHA and assigned producer. Resume once GitHub can corroborate the recorded publication."
+              : recovered
+                ? "Inspect the references, submit corrected publication evidence with workflow direction --recover-outcome, and resume."
+                : "Inspect the referenced GitHub publication and execution, restore corroborable evidence, and resume.",
             [assignmentRef(assignment)],
           );
           return false;

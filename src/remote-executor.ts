@@ -104,8 +104,6 @@ export async function runRemoteExecutor(
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   let auth: ReturnType<typeof nativePublicationAuth> | undefined;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
-  let expired = false;
   try {
     let result: AgentResult;
     let conflictingSession = false;
@@ -132,16 +130,12 @@ export async function runRemoteExecutor(
       try {
         credential = readPublicationCredential(object(payload)?.credential);
         auth = nativePublicationAuth(credential);
-        expiry = setTimeout(() => {
-          expired = true;
-          stop();
-        }, credential.expiresAt - Date.now());
       } catch {
         publish(directory, {
           ...evidence(),
           result: {
             outcome: "not_started",
-            reason: "App publication credentials are unavailable or expired.",
+            reason: "App publication credentials are unavailable.",
           },
         });
         return;
@@ -176,11 +170,6 @@ export async function runRemoteExecutor(
       (result.outcome === "not_started" && nativeId !== request.expectedNativeId)
     )
       result = { outcome: "unknown", reason: "Could not confirm the native execution evidence." };
-    if (expired && result.outcome === "unknown")
-      result = {
-        outcome: "unknown",
-        reason: "App publication credentials expired before the turn outcome was confirmed.",
-      };
     if (credential && JSON.stringify(result).includes(credential.value))
       result = {
         outcome: "unknown",
@@ -190,7 +179,6 @@ export async function runRemoteExecutor(
     auth = undefined;
     publish(directory, { ...evidence(), result });
   } finally {
-    clearTimeout(expiry);
     auth?.close();
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);

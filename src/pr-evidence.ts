@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { commitSha, object, positiveInteger } from "./github-data.ts";
 import { GitHubResponseError } from "./github-app.ts";
-import type { PullRequestTarget } from "./github-api.ts";
+import type { PlanGitHubReader, PullRequestTarget } from "./github-api.ts";
 import {
   decisions,
   findingUrl,
@@ -11,7 +11,7 @@ import {
   type ReviewClaim,
 } from "./pr-assignments.ts";
 
-export type PublicationReader = {
+export type PublicationReader = Pick<PlanGitHubReader, "readBranchActivity"> & {
   readReviews(target: PullRequestTarget, signal?: AbortSignal): Promise<unknown[]>;
   readReviewComments(target: PullRequestTarget, signal?: AbortSignal): Promise<unknown[]>;
   readIssue(target: PullRequestTarget, number: number, signal?: AbortSignal): Promise<unknown>;
@@ -234,6 +234,7 @@ export async function publicationProof(
   snapshot: PublicationSnapshot,
   assignment: PrAssignment,
   signal?: AbortSignal,
+  appRevisionBranch?: string,
 ): Promise<{ proof: string; submittedAt?: string } | null> {
   const { claim } = assignment;
   if (!claim) return null;
@@ -286,11 +287,25 @@ export async function publicationProof(
   }
 
   const result = object(await github.readCommit(target, claim.publishedHeadSha, signal));
-  if (
-    commitSha(result?.sha) !== claim.publishedHeadSha ||
-    object(result?.committer)?.id !== assignment.producerId
-  )
+  if (commitSha(result?.sha) !== claim.publishedHeadSha) return null;
+  if (appRevisionBranch !== undefined) {
+    if (
+      !(await authenticatedBranchUpdate(
+        github,
+        target,
+        {
+          branch: appRevisionBranch,
+          sha: claim.publishedHeadSha,
+          producerId: assignment.producerId,
+          kind: "revision",
+        },
+        signal,
+      ))
+    )
+      return null;
+  } else if (!verifiedSignedCommit(result, assignment.producerId)) {
     return null;
+  }
   const parents: unknown[] = Array.isArray(result?.parents) ? result.parents : [];
   if (
     !parents.some((parent) => commitSha(object(parent)?.sha) === claim.headSha) &&
@@ -298,6 +313,43 @@ export async function publicationProof(
   )
     return null;
   return { proof: digest([claim.publishedHeadSha, claim.headSha, assignment.producerId]) };
+}
+
+export function verifiedSignedCommit(
+  commit: Record<string, unknown> | undefined,
+  producerId: number,
+) {
+  return (
+    object(commit?.committer)?.id === producerId &&
+    object(object(commit?.commit)?.verification)?.verified === true
+  );
+}
+
+export async function authenticatedBranchUpdate(
+  github: Pick<PublicationReader, "readBranchActivity">,
+  target: PullRequestTarget,
+  publication: { branch: string; sha: string; producerId: number; kind: "initial" | "revision" },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const ref = `refs/heads/${publication.branch}`;
+  const { data, hasNext } = await github.readBranchActivity(
+    target,
+    ref,
+    signal,
+    publication.kind === "initial" ? "repository" : undefined,
+  );
+  // An incomplete response could hide another actor publishing the same SHA.
+  if (hasNext || !Array.isArray(data) || data.length > 100) return false;
+  const matches = data
+    .map(object)
+    .filter((entry) => entry?.ref === ref && commitSha(entry.after) === publication.sha);
+  const [match] = matches;
+  return (
+    matches.length === 1 &&
+    (match?.activity_type === "push" ||
+      (publication.kind === "initial" && match?.activity_type === "branch_creation")) &&
+    object(match?.actor)?.id === publication.producerId
+  );
 }
 
 export async function includesCommit(
