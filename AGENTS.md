@@ -2,11 +2,10 @@
 
 These shared instructions apply to Codex, Claude Code, and other coding agents. Read `CONTEXT.md`, relevant architecture decision records in `docs/adr/`, and the active plan in `docs/plans/` before implementation. Write and review plans with the [planning guide](docs/planning.md).
 
-For the remaining work on Plan 005, consult the [current-main Plan 005 clarification](docs/plans/005-operational-maturity.md#operator-approved-clarification-for-the-pinned-execution) for the operator-approved narrowing of the pinned scope. Retain unchanged approved requirements. Arbitrary repository edits confer no approval of new scope.
-
 ## Working agreements
 
-- Treat `CONTEXT.md` and accepted ADRs as durable decisions. Plans describe implementation work. Where ADRs conflict, the later one governs: [ADR-0008](docs/adr/0008-run-plans-unattended.md), then [ADR-0006](docs/adr/0006-orchestrate-through-native-tools.md). Surface evidence that warrants revisiting a decision.
+- `CONTEXT.md`, ADRs and plans record current decisions, not permanent constraints. Where ADRs conflict, the later one governs: [ADR-0008](docs/adr/0008-run-plans-unattended.md), then [ADR-0006](docs/adr/0006-orchestrate-through-native-tools.md).
+- When a prior decision, repository setting or process rule makes a change expensive, propose revisiting it instead of building mechanism around it. Read decisions at the scope they were made; don't extend them.
 - Requirements come from the plan's Goal and Done-when checks, ADRs and the operator. Don't infer new requirements or restrictions. Propose them as open questions instead.
 - Let agents implement, validate, commit, push, and publish review content under workflow policy. Use role instructions and task scope to communicate expectations. Delegate credentials and native permissions to the operator.
 - Keep state transitions deterministic and durable. Check that review and CI evidence matches the exact PR head SHA.

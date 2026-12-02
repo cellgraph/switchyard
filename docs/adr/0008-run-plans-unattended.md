@@ -51,12 +51,15 @@ On SIGTERM the controller stops taking new work and exits. On restart it reconci
 
 A single authenticated REST read is authoritative for a PR's lifecycle, head, reviews and checks. Switchyard does not require several APIs to agree.
 
-### Agent VM boundary and credentials
+### Runtime safety comes from the VM
 
-- The agent VM is the sandbox. It holds no controller secrets.
-- Agents run with their native permission prompts bypassed inside the VM.
-- Their GitHub access is a short-lived, repository-scoped App token that the controller refreshes on the VM while turns run. A turn's length is therefore not limited by token expiry.
-- GitHub rulesets protect the default branch.
+Agents are not adversaries. The risk is an agent making an expensive mistake, so the boundary is about what a mistake can reach:
+
+- Agents run on a separate, disposable VM, with their native permission prompts bypassed. Anything they break there is rebuilt by provisioning.
+- The VM holds no controller secrets: no App private key, notification credentials or controller database. Its GitHub access is a short-lived App token that the controller refreshes while turns run, so turn length isn't limited by token expiry.
+- On GitHub, an agent's mistakes land on a branch or PR. A ruleset keeps the App off the default branch.
+
+This replaces in-VM isolation between agents, Rex and Switchyard on the agent VM.
 
 ### Complexity is a cost in review
 
