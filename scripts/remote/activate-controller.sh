@@ -44,6 +44,11 @@ WRAPPER
 chmod 0755 /usr/local/bin/switchyard
 
 install -d -o switchyard -g switchyard -m 0755 /var/lib/switchyard
+# Rex reaches the agent VM over SSH with this key. The environment authorizes it there.
+key=/var/lib/switchyard/.ssh/id_ed25519
+install -d -o switchyard -g switchyard -m 0700 /var/lib/switchyard/.ssh
+[[ -f $key ]] || sudo -u switchyard ssh-keygen -q -t ed25519 -N '' -C switchyard-controller -f "$key"
+echo "Controller SSH key: $(cat "$key.pub")"
 ln -sfn "$release" "$root/current.next"
 mv -T "$root/current.next" "$root/current"
 systemctl daemon-reload

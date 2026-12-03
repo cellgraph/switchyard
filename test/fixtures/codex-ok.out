@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a23a9c-f206-7451-ad18-cc67a71b3b27"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"{\"outcome\":\"clean\",\"headSha\":\"abc123\",\"reviewId\":42,\"summary\":\"hello\"}"}}
+{"type":"turn.completed","usage":{"input_tokens":14172,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":31,"reasoning_output_tokens":0}}
