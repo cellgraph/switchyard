@@ -183,7 +183,6 @@ export class Controller {
         turns,
         review: this.#store.latestReview(workflow.repository, workflow.number, workflow.headSha),
         checks,
-        rate: this.#store.rateLimit(),
         runningTurns: this.#store.runningTurns().length,
         limits: this.#config,
       });

@@ -14,14 +14,12 @@ const base: Situation = {
   turns: [],
   review: null,
   checks: null,
-  rate: { limit: 5000, remaining: 4000, resetAt: later },
   runningTurns: 0,
   limits: {
     maxConcurrentTurns: 2,
     maxAttempts: 3,
     maxReviews: 3,
     maxRevisions: 2,
-    rateFloor: 1000,
   },
 };
 
@@ -188,38 +186,11 @@ const cases: [string, Partial<Situation>, Action][] = [
     { kind: "ready" },
   ],
 
-  // Shared capacity
+  // Capacity
   [
     "full turn slots hold back a dispatch",
     { runningTurns: 2 },
     { kind: "wait", why: "turn slots full" },
-  ],
-  [
-    "a low shared rate limit holds back a dispatch",
-    { rate: { limit: 5000, remaining: 999, resetAt: later } },
-    { kind: "wait", why: "GitHub rate limit low" },
-  ],
-  [
-    "a low shared rate limit holds back check reads",
-    {
-      turns: [reviewedAgain],
-      review: { outcome: "clean", turnId: reviewedAgain.id },
-      rate: { limit: 5000, remaining: 10, resetAt: later },
-    },
-    { kind: "wait", why: "GitHub rate limit low" },
-  ],
-  [
-    "a low limit that has since reset doesn't hold anything back",
-    { rate: { limit: 5000, remaining: 10, resetAt: earlier } },
-    dispatch("reviewer", "review"),
-  ],
-  [
-    "a low rate limit doesn't stop a running turn's deadline",
-    {
-      turns: [turn({ id: 60, state: "running", outcome: null, deadline: earlier })],
-      rate: { limit: 5000, remaining: 0, resetAt: later },
-    },
-    { kind: "interrupt", turnId: 60 },
   ],
 ];
 

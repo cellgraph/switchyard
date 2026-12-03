@@ -23,8 +23,6 @@ export type Config = {
   maxAttempts: number;
   maxReviews: number;
   maxRevisions: number;
-  /** Below this many remaining GitHub requests, no new turns or check reads start. */
-  rateFloor: number;
 };
 
 export function loadConfig(path: string): Config {
@@ -83,6 +81,5 @@ export function loadConfig(path: string): Config {
     maxAttempts: integer("maxAttempts", 1, 3),
     maxReviews: integer("maxReviews", 1, 6),
     maxRevisions: integer("maxRevisions", 1, 5),
-    rateFloor: integer("rateFloor", 0, 1000),
   };
 }

@@ -27,7 +27,7 @@ A turn runs `claude -p` or `codex exec` with JSON output on the agent VM through
 
 ### GitHub rate limit
 
-The controller's read-only integration and the agents' integrations act as one GitHub App installation, so they share its hourly limit. The controller records the remaining count from every response. Below `rateFloor`, it starts no turns and reads no checks until the limit resets. A sweep reads checks only for PRs whose head has a clean review, once each sweep, because a rerun job can change a head's result.
+The controller's read-only integration and the agents' integrations act as one GitHub App installation, so they share its hourly limit. The controller records the remaining count from every response and shows it in `status`. A whole smoke run, with three turns, used 22 requests, so nothing holds work back for the limit. A failed request is retried on the next sweep, and a turn that keeps failing pauses its workflow. A sweep reads checks only for PRs whose head has a clean review, once each sweep, because a rerun job can change a head's result.
 
 ## Commands
 
@@ -47,7 +47,7 @@ The file at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.json`) sets:
 - `agentLogin`: the GitHub login agent reviews appear under
 - `timeZone`: for notification times
 - `reviewer` and `implementer`: each `{"provider": "claude" | "codex", "model": "..."}`
-- optional limits, with defaults: `maxConcurrentTurns` (2), `turnTimeoutMinutes` (45), `maxAttempts` (3), `maxReviews` (6), `maxRevisions` (5), `rateFloor` (1000)
+- optional limits, with defaults: `maxConcurrentTurns` (2), `turnTimeoutMinutes` (45), `maxAttempts` (3), `maxReviews` (6), `maxRevisions` (5)
 
 The controller holds no GitHub credential. It reaches GitHub read-only through `githubApiUrl`.
 

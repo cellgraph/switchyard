@@ -1,5 +1,5 @@
 import type { AgentResult, Role } from "./agents.ts";
-import type { Checks, RateLimit } from "./github.ts";
+import type { Checks } from "./github.ts";
 import type { Reason } from "./prompts.ts";
 
 export type TurnState = "running" | "succeeded" | "failed" | "unknown";
@@ -28,14 +28,12 @@ export type Situation = {
   review: { outcome: "clean" | "findings"; turnId: number } | null;
   /** CI on the current head, or null until it's read. */
   checks: Checks | null;
-  rate: RateLimit | null;
   runningTurns: number;
   limits: {
     maxConcurrentTurns: number;
     maxAttempts: number;
     maxReviews: number;
     maxRevisions: number;
-    rateFloor: number;
   };
 };
 
@@ -59,14 +57,9 @@ export function decide(s: Situation): Action {
   if (s.paused) return { kind: "wait", why: "paused" };
   if (s.pr.draft) return { kind: "wait", why: "draft" };
 
-  // Agents share the controller's GitHub rate limit, so a low limit holds back new work until
-  // it resets rather than letting turns fail and use up their retries.
-  const rateLow =
-    s.rate !== null && s.rate.remaining < s.limits.rateFloor && s.now < s.rate.resetAt;
   const dispatch = (role: Role, reason: Reason, attempt: number): Action => {
     if (s.runningTurns >= s.limits.maxConcurrentTurns)
       return { kind: "wait", why: "turn slots full" };
-    if (rateLow) return { kind: "wait", why: "GitHub rate limit low" };
     return { kind: "dispatch", role, reason, attempt };
   };
   const firstAttempts = (role: Role) =>
@@ -98,9 +91,7 @@ export function decide(s: Situation): Action {
       : dispatch("implementer", reason, 1);
   if (s.review.outcome === "findings") return revise("findings");
 
-  if (s.checks === null) {
-    return rateLow ? { kind: "wait", why: "GitHub rate limit low" } : { kind: "read-checks" };
-  }
+  if (s.checks === null) return { kind: "read-checks" };
   if (s.checks === "pending") return { kind: "wait", why: "CI running" };
   if (s.checks === "failed") return revise("ci");
   return { kind: "ready" };
