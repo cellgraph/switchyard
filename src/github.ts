@@ -39,8 +39,11 @@ export function parsePullRequests(data: unknown, repository: string): OpenPullRe
       number: pr.number,
       headSha: pr.head.sha,
       draft: pr.draft,
-      // A deleted fork leaves head.repo null; treat it as external.
-      sameRepository: pr.head.repo?.full_name === repository,
+      // A deleted fork leaves head.repo null; treat it as external. GitHub accepts any case in
+      // a configured name but returns the canonical case, so compare without case.
+      sameRepository:
+        typeof pr.head.repo?.full_name === "string" &&
+        pr.head.repo.full_name.toLowerCase() === repository.toLowerCase(),
     };
   });
 }
