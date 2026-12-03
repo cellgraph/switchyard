@@ -16,6 +16,7 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - The controller starts, reconciles enabled repositories from GitHub over REST, and reports `status`.
 - A script in this repository deploys a given commit to the controller VM. Another provisions an agent VM with Rex and pinned provider CLIs. Both take their values from `switchyard-infra`, which holds only configuration.
 - Running the scripts against new VMs produces a working controller and agent VM.
+- With ten open PRs, a day of operation stays well under the GitHub API rate limit.
 - A ruleset prevents the App from updating `main`.
 - A fixture repository exists, and a smoke test checks reconciliation and `status` against it. Tests follow the [testing guide](../testing.md).
 
@@ -30,8 +31,9 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - Codex and Claude turns run through Rex as `codex exec` or `claude -p` with JSON output, and the controller parses the output file.
 - The Reviewer reports findings with trigger, observed effect and recovery, per the [review guidance](../reviews.md). The Implementer fixes findings or replies with reasons. There is no Adjudicator.
 - A failed, unknown or timed-out turn is retried as a fresh attempt, with a prompt to check for earlier partial work. Turns have a configurable time limit.
+- Completed Rex blocks are closed. A hundred consecutive turns don't exhaust Rex.
 - The controller keeps a repository-scoped App token fresh on the agent VM while turns run.
-- Notifications cover exactly: escalated finding, exhausted allowance, exhausted retries, agent reports blocked, plan ready. Only the affected workflow pauses.
+- Notifications cover exactly: escalated finding, exhausted allowance, exhausted retries, agent reports blocked, plan ready. Only the affected workflow pauses. Messages show the local time, what happened and a PR link, and omit IDs and SHAs, as in [#57](https://github.com/cellgraph/switchyard/issues/57).
 
 ### 3. Plan branches
 
