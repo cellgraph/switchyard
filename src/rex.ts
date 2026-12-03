@@ -30,8 +30,17 @@ export class Rex {
     return stdout;
   }
 
-  /** Starts a turn and returns its session and block. Files land in ~/switchyard-turn-ID. */
-  async start(id: number, files: Record<string, string>, command: string) {
+  /**
+   * Starts a turn and returns its session and block. Files land in ~/switchyard-turn-ID.
+   * `created` receives the session as soon as it exists, so the caller can record it before
+   * anything else can fail.
+   */
+  async start(
+    id: number,
+    files: Record<string, string>,
+    command: string,
+    created: (session: string) => void,
+  ) {
     const directory = `switchyard-turn-${id}`;
     const local = await mkdtemp(join(tmpdir(), "switchyard-"));
     try {
@@ -42,32 +51,27 @@ export class Rex {
       const session = (
         JSON.parse(await this.#rex("new", directory, "--json")) as { session_id: string }
       ).session_id;
-      try {
-        // rex cp needs an existing parent, so turn directories live in the agent's home.
-        await this.#rex("cp", "-s", session, "-r", join(local, directory), ":");
-        const created = JSON.parse(
-          await this.#rex(
-            "run",
-            "-s",
-            session,
-            "--focus=false",
-            "--label",
-            "turn",
-            "--json",
-            "--",
-            "bash",
-            "-c",
-            `cd ~/${directory} && { ${command}; }`,
-          ),
-        ) as { block_ids: string[] };
-        const block = created.block_ids[0];
-        if (block === undefined) throw new Error("Rex created no block for the turn");
-        return { session, block };
-      } catch (error) {
-        // The controller hasn't recorded the session yet, so nothing else would close it.
-        await this.kill(session).catch(() => {});
-        throw error;
-      }
+      created(session);
+      // rex cp needs an existing parent, so turn directories live in the agent's home.
+      await this.#rex("cp", "-s", session, "-r", join(local, directory), ":");
+      const run = JSON.parse(
+        await this.#rex(
+          "run",
+          "-s",
+          session,
+          "--focus=false",
+          "--label",
+          "turn",
+          "--json",
+          "--",
+          "bash",
+          "-c",
+          `cd ~/${directory} && { ${command}; }`,
+        ),
+      ) as { block_ids: string[] };
+      const block = run.block_ids[0];
+      if (block === undefined) throw new Error("Rex created no block for the turn");
+      return { session, block };
     } finally {
       await rm(local, { recursive: true, force: true });
     }

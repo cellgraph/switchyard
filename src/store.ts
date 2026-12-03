@@ -259,7 +259,7 @@ export class Store {
     return Number(lastInsertRowid);
   }
 
-  setTurnSession(id: number, session: string, block: string) {
+  setTurnSession(id: number, session: string, block: string | null) {
     this.#db
       .prepare("UPDATE turns SET session = ?, block = ? WHERE id = ?")
       .run(session, block, id);

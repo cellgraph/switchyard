@@ -21,6 +21,7 @@ for (let turn = 1; turn <= Number(count); turn++) {
     id,
     { "prompt.md": "soak\n" },
     "cat prompt.md >output; echo $? >exit",
+    () => {},
   );
   while (await rex.running(session, block)) await sleep(250);
   const files = await rex.collect(id, session, ["exit", "output"]);

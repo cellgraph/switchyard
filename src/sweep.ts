@@ -104,9 +104,9 @@ export class Controller {
       await this.#stop(turn, "The workflow ended");
       return;
     }
-    // A turn without a session was interrupted while it started.
+    // A turn without a block was interrupted while it started, or its cleanup failed.
     if (turn.session === null || turn.block === null) {
-      this.#store.finishTurn(turn.id, "unknown", null, "The turn didn't start");
+      await this.#stop(turn, "The turn didn't start");
       return;
     }
     if (await this.#rex.running(turn.session, turn.block)) return;
@@ -229,8 +229,9 @@ export class Controller {
         });
         this.#store.setState(repository, number, `${action.role} running`);
         const agent = this.#config[action.role];
+        let session: string | null = null;
         try {
-          const { session, block } = await this.#rex.start(
+          const started = await this.#rex.start(
             id,
             {
               "prompt.md": prompt(action.role, {
@@ -243,8 +244,12 @@ export class Controller {
               "schema.json": JSON.stringify(resultSchema(action.role)),
             },
             turnCommand(agent),
+            (created) => {
+              session = created;
+              this.#store.setTurnSession(id, created, null);
+            },
           );
-          this.#store.setTurnSession(id, session, block);
+          this.#store.setTurnSession(id, started.session, started.block);
           log({
             event: "turn_started",
             turn: id,
@@ -254,6 +259,9 @@ export class Controller {
             attempt: action.attempt,
           });
         } catch (error) {
+          // If the kill fails too, the turn stays running with its session, and settling
+          // stops it on a later sweep.
+          if (session !== null) await this.#rex.kill(session);
           this.#store.finishTurn(id, "failed", null, `Couldn't start the turn: ${message(error)}`);
           throw error;
         }
