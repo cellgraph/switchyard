@@ -14,8 +14,9 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 
 - The repository uses pnpm with a shared store, and TypeScript 7.
 - The controller starts, reconciles enabled repositories from GitHub over REST, and reports `status`.
-- A script in this repository deploys a given commit to the controller VM. Another provisions an agent VM with Rex and pinned provider CLIs. Both take their values from `switchyard-infra`, which holds only configuration.
-- Running the scripts against new VMs produces a working controller and agent VM.
+- A script in this repository deploys a given commit to the controller VM. Another provisions an agent VM with Rex and pinned provider CLIs. Both work on any Linux VM reachable over SSH.
+- `switchyard-infra` holds everything specific to the operator's environment: a script that creates the VMs and their exe.dev integrations, plus hostnames and configuration values.
+- Running the infra script, then the deploy and provisioning scripts, produces a working controller and agent VM.
 - With ten open PRs, a day of operation stays well under the GitHub API rate limit.
 - Agents on the agent VM can clone, push, open PRs, post reviews and read checks through the exe.dev GitHub integration. The controller reads GitHub through a read-only integration.
 - Code in this repository doesn't depend on exe.dev. The GitHub API base URL and the notification endpoint are configuration, and hostnames appear only in `switchyard-infra`.
