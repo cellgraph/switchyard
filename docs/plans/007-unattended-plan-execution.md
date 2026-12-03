@@ -18,7 +18,7 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - `switchyard-infra` holds everything specific to the operator's environment: a script that creates the VMs and their exe.dev integrations, plus hostnames and configuration values.
 - Running the infra script, then the deploy and provisioning scripts, produces a working controller and agent VM.
 - With ten open PRs, a day of operation stays well under the GitHub API rate limit.
-- Agents on the agent VM can clone, push, open PRs, post reviews and read checks through the exe.dev GitHub integration. The controller reads GitHub through a read-only integration.
+- Agents on the agent VM can clone, push, open PRs, post reviews and read checks through the exe.dev GitHub integration. The controller reaches GitHub through its own integration.
 - Code in this repository doesn't depend on exe.dev. The GitHub API base URL and the notification endpoint are configuration, and hostnames appear only in `switchyard-infra`.
 - A ruleset prevents apps from updating `main`.
 - A fixture repository exists, and a smoke test checks reconciliation and `status` against it. Tests follow the [testing guide](../testing.md).
@@ -44,7 +44,8 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 **Done when:**
 
 - `plan start OWNER/REPO docs/plans/NNN.md` creates `plan/NNN-…` from the default branch and starts increment 1.
-- Increment PRs target the plan branch. Switchyard merges each one after review and required CI pass on its head, then starts the next increment.
+- Increment PRs target the plan branch. Switchyard merges each one after a clean review of its head, then starts the next increment. GitHub enforces the repository's own rules, such as required checks ([ADR-0009](../adr/0009-controller-writes-and-repository-rules.md)).
+- In a repository without CI, an increment PR still merges after a clean review.
 - Each increment reads its scope from the plan file on the default branch when it starts.
 - After the last increment, Switchyard opens the plan-branch PR to the default branch and notifies the operator.
 - Switchyard has no code path that merges into the default branch.
