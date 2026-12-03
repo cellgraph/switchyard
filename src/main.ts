@@ -2,6 +2,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadConfig } from "./config.ts";
 import { GitHub } from "./github.ts";
+import { planBranch, planIncrement } from "./plan.ts";
 import { Rex } from "./rex.ts";
 import { status, statusText } from "./status.ts";
 import { Store } from "./store.ts";
@@ -14,6 +15,13 @@ Commands:
   reconcile              Read enabled repositories from GitHub once, without starting turns
   status [--json]        Show repositories, PR workflows and the GitHub rate limit
   resume OWNER/REPO#N    Continue a paused workflow, with fresh review, revision and retry counts
+  plan start OWNER/REPO PATH
+                         Create plan/NAME from the default branch for the plan file at PATH
+                         there, such as docs/plans/NAME.md, and run its increments
+  plan resume OWNER/REPO PATH
+                         Continue a paused plan, with fresh retry counts
+  plan stop OWNER/REPO PATH
+                         Stop running a plan. Its branch and PRs stay on GitHub.
 
 Reads its configuration from SWITCHYARD_CONFIG (default /etc/switchyard/config.json).`;
 
@@ -73,6 +81,73 @@ switch (command) {
     } else {
       console.error(`${match[1]}#${match[2]} isn't an open PR in an enabled repository`);
       process.exitCode = 1;
+    }
+    break;
+  }
+  case "plan": {
+    const [action, name, path] = args;
+    const config = loadConfig(configPath);
+    const repository = config.repositories.find(
+      (entry) => entry.toLowerCase() === name?.toLowerCase(),
+    );
+    const branch = path === undefined ? null : planBranch(path);
+    if (!["start", "resume", "stop"].includes(action ?? "") || branch === null) {
+      console.error(usage);
+      process.exitCode = 2;
+      break;
+    }
+    if (repository === undefined) {
+      console.error(`${name} isn't an enabled repository`);
+      process.exitCode = 1;
+      break;
+    }
+    const store = new Store(config.databasePath);
+    if (action === "resume" || action === "stop") {
+      const done =
+        action === "resume"
+          ? store.resumePlan(repository, path!)
+          : store.endPlan(repository, branch);
+      if (done) {
+        console.log(
+          action === "resume"
+            ? `Resumed ${path}. The next sweep continues it.`
+            : `Stopped ${path}. ${branch} and its PRs stay on GitHub.`,
+        );
+      } else {
+        console.error(
+          `${path} isn't ${action === "resume" ? "a paused" : "a running"} plan in ${repository}`,
+        );
+        process.exitCode = 1;
+      }
+      break;
+    }
+    if (store.plans(repository).some((plan) => plan.branch === branch)) {
+      console.error(`${path} is already running in ${repository}`);
+      process.exitCode = 1;
+      break;
+    }
+    const github = new GitHub(config.githubApiUrl);
+    try {
+      const { defaultBranch, url } = await github.repository(repository);
+      // Increment 1 reads the plan again when it starts. Reading it now catches a wrong path.
+      const text = await github.file(repository, path!, defaultBranch);
+      if (planIncrement(text, 1) === null) {
+        throw new Error(`${path} on ${defaultBranch} has no "### 1. Title" increment`);
+      }
+      await github.createBranch(repository, branch, defaultBranch);
+      store.startPlan({
+        repository,
+        branch,
+        path: path!,
+        url: `${url}/blob/${defaultBranch}/${path}`,
+        defaultBranch,
+      });
+      console.log(`Created ${branch} from ${defaultBranch}. The next sweep starts increment 1.`);
+    } catch (error) {
+      console.error(`Couldn't start ${path}: ${error instanceof Error ? error.message : error}`);
+      process.exitCode = 1;
+    } finally {
+      if (github.rateLimit !== null) store.recordRateLimit(github.rateLimit);
     }
     break;
   }

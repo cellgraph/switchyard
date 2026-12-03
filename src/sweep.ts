@@ -7,12 +7,13 @@ import {
   turnCommand,
 } from "./agents.ts";
 import type { Config } from "./config.ts";
-import { type Action, decide } from "./decide.ts";
-import type { Checks, GitHub, OpenPullRequest } from "./github.ts";
+import { type Action, decide, decidePlan, type PlanAction } from "./decide.ts";
+import type { GitHub, OpenPullRequest } from "./github.ts";
 import { notification, send } from "./notify.ts";
-import { prompt } from "./prompts.ts";
+import { type Increment, planIncrement, planTitle } from "./plan.ts";
+import { incrementPrompt, prompt } from "./prompts.ts";
 import type { Rex } from "./rex.ts";
-import type { Store, TurnRecord, Workflow } from "./store.ts";
+import type { Plan, Store, TurnRecord, Workflow } from "./store.ts";
 
 /**
  * One reconciliation pass: read GitHub, settle finished turns, take each workflow's next step
@@ -23,6 +24,8 @@ export class Controller {
   readonly #store: Store;
   readonly #github: GitHub;
   readonly #rex: Rex;
+  /** Each repository's open PRs as this sweep read them. */
+  readonly #open = new Map<string, OpenPullRequest[]>();
 
   constructor(config: Config, store: Store, github: GitHub, rex: Rex) {
     this.#config = config;
@@ -41,6 +44,13 @@ export class Controller {
         this.#advance(workflow),
       );
     }
+    // After the workflows, so an increment merged in this sweep starts the next one at once.
+    for (const plan of this.#store.plans()) {
+      if (!this.#open.has(plan.repository)) continue;
+      await this.#attempt(`advance ${plan.repository} ${plan.branch}`, () =>
+        this.#advancePlan(plan),
+      );
+    }
     await this.#notify();
   }
 
@@ -56,22 +66,28 @@ export class Controller {
   }
 
   /**
-   * Reads each enabled repository's open PRs and ends the workflows of closed ones. A repository
-   * removed from the configuration ends all its workflows.
+   * Reads each enabled repository's open PRs, ends the workflows of closed ones and follows each
+   * plan's PRs. A repository removed from the configuration ends all its workflows, and its
+   * plans wait until it's enabled again.
    */
   async readRepositories() {
+    this.#open.clear();
     const enabled = new Set(this.#config.repositories);
     for (const repository of new Set(this.#store.workflows().map((w) => w.repository))) {
       if (!enabled.has(repository)) this.#record(repository, []);
     }
     for (const repository of this.#config.repositories) {
       try {
-        // PRs from forks aren't eligible for the workflow.
         const pullRequests = await this.#github.openPullRequests(repository);
+        const plans = new Set(this.#store.plans(repository).map((plan) => plan.branch));
+        // PRs from forks aren't eligible for the workflow, and a plan-branch PR is the
+        // operator's to review.
         this.#record(
           repository,
-          pullRequests.filter((pr) => pr.sameRepository),
+          pullRequests.filter((pr) => pr.sameRepository && !plans.has(pr.head)),
         );
+        await this.#readPlans(repository, pullRequests);
+        this.#open.set(repository, pullRequests);
       } catch (error) {
         this.#store.recordError(repository, message(error));
         log({ event: "sweep_failed", repository, error: message(error) });
@@ -89,6 +105,44 @@ export class Controller {
   }
 
   /**
+   * Matches each plan's current increment to its open PR, and moves the plan on once that PR has
+   * merged. A plan ends when its plan-branch PR closes, merged or not.
+   */
+  async #readPlans(repository: string, pullRequests: OpenPullRequest[]) {
+    for (const plan of this.#store.plans(repository)) {
+      if (plan.pr !== null) {
+        if (!pullRequests.some((pr) => pr.number === plan.pr!.number)) {
+          this.#store.endPlan(repository, plan.branch);
+          log({ event: "plan_ended", repository, plan: plan.path });
+        }
+        continue;
+      }
+      let incrementPr = plan.incrementPr;
+      if (incrementPr !== null) {
+        const open = pullRequests.find((pr) => pr.number === incrementPr);
+        if (
+          open === undefined &&
+          (await this.#github.pullRequest(repository, incrementPr)).merged
+        ) {
+          // Usually the merge was Switchyard's own, recorded when it happened.
+          this.#store.advancePlan(plan, plan.increment);
+          log({ event: "increment_merged", repository, plan: plan.path, number: incrementPr });
+          continue;
+        }
+        // A PR closed without merging, or moved to another base, no longer counts. The
+        // increment starts again.
+        if (open?.base !== plan.branch) incrementPr = null;
+      }
+      // Duplicate agent work can open more than one; the first is the increment's.
+      incrementPr ??=
+        pullRequests
+          .filter((pr) => pr.sameRepository && pr.base === plan.branch)
+          .sort((a, b) => a.number - b.number)[0]?.number ?? null;
+      if (incrementPr !== plan.incrementPr) this.#store.setIncrementPr(plan, incrementPr);
+    }
+  }
+
+  /**
    * Kills a turn and records it as unknown, so its workflow retries it if it still applies. If
    * the kill fails, the turn stays running and a later sweep stops it again.
    */
@@ -100,8 +154,12 @@ export class Controller {
 
   /** Records the outcome of a turn whose block has closed, and stops turns of ended workflows. */
   async #settle(turn: TurnRecord) {
-    if (!this.#store.workflows(turn.repository).some((w) => w.number === turn.number)) {
-      await this.#stop(turn, "The workflow ended");
+    const owner =
+      turn.plan === null
+        ? this.#store.workflows(turn.repository).some((w) => w.number === turn.number)
+        : this.#store.plans(turn.repository).some((p) => p.branch === turn.plan);
+    if (!owner) {
+      await this.#stop(turn, turn.plan === null ? "The workflow ended" : "The plan ended");
       return;
     }
     // A turn without a block was interrupted while it started, or its cleanup failed.
@@ -147,7 +205,7 @@ export class Controller {
       (result.outcome === "clean" || result.outcome === "findings")
     ) {
       // A review counts only if GitHub shows it, by the agent, on the commit it names.
-      const review = (await this.#github.reviews(turn.repository, turn.number)).find(
+      const review = (await this.#github.reviews(turn.repository, turn.number!)).find(
         (entry) => entry.id === result.reviewId,
       );
       if (review?.author !== this.#config.agentLogin || review.commitId !== result.headSha) {
@@ -159,7 +217,7 @@ export class Controller {
       }
       this.#store.recordReview({
         repository: turn.repository,
-        number: turn.number,
+        number: turn.number!,
         headSha: result.headSha,
         reviewId: result.reviewId,
         outcome: result.outcome,
@@ -169,25 +227,37 @@ export class Controller {
     return ["succeeded", result, null];
   }
 
+  /** The plan whose current increment this workflow's PR is, if any. */
+  #incrementPlan(workflow: Workflow): Plan | undefined {
+    return this.#store
+      .plans(workflow.repository)
+      .find(
+        (plan) =>
+          plan.pr === null && plan.incrementPr === workflow.number && plan.branch === workflow.base,
+      );
+  }
+
   async #advance(workflow: Workflow) {
     // CI is read fresh whenever it decides the next step, because a rerun job can change its
     // result without a new head.
-    let checks: Checks | null = null;
+    let checksFailed: boolean | null = null;
+    const plan = this.#incrementPlan(workflow);
     // Reading checks or interrupting a turn changes the situation, so decide again.
     for (let step = 0; step < 3; step++) {
       const turns = this.#store.turns(workflow);
       const action = decide({
         now: new Date().toISOString(),
         pr: { headSha: workflow.headSha, draft: workflow.draft },
+        increment: plan !== undefined,
         paused: workflow.pause !== null,
         turns,
         review: this.#store.latestReview(workflow.repository, workflow.number, workflow.headSha),
-        checks,
+        checksFailed,
         runningTurns: this.#store.runningTurns().length,
         limits: this.#config,
       });
       if (action.kind === "read-checks") {
-        checks = await this.#github.checks(workflow.repository, workflow.headSha);
+        checksFailed = await this.#github.checksFailed(workflow.repository, workflow.headSha);
         if (this.#github.rateLimit !== null) this.#store.recordRateLimit(this.#github.rateLimit);
         continue;
       }
@@ -196,12 +266,124 @@ export class Controller {
         await this.#stop(turn, `Timed out after ${this.#config.turnTimeoutMinutes} minutes`);
         continue;
       }
+      if (action.kind === "merge") {
+        await this.#merge(workflow, plan!);
+        return;
+      }
       await this.#act(workflow, action);
       return;
     }
   }
 
-  async #act(workflow: Workflow, action: Exclude<Action, { kind: "read-checks" | "interrupt" }>) {
+  /**
+   * Merges an increment PR into its plan branch and moves the plan on. When GitHub refuses, for
+   * example because the repository's rules require checks that haven't passed yet, the next
+   * sweep tries again. (ADR-0009)
+   */
+  async #merge(workflow: Workflow, plan: Plan) {
+    const { repository, number } = workflow;
+    try {
+      await this.#github.mergeIntoPlanBranch(repository, workflow, plan);
+    } catch (error) {
+      this.#store.setState(repository, number, `merge refused: ${message(error)}`);
+      throw error;
+    }
+    this.#store.setState(repository, number, "merged");
+    this.#store.advancePlan(plan, plan.increment);
+    log({ event: "increment_merged", repository, plan: plan.path, number, head: workflow.headSha });
+  }
+
+  async #advancePlan(plan: Plan) {
+    // Each increment reads its scope from the default branch when it starts, so the operator's
+    // latest edits to the plan apply.
+    let text: string | null = null;
+    let increment: Increment | null = null;
+    for (let step = 0; step < 3; step++) {
+      const turns = this.#store.planTurns(plan);
+      const action: PlanAction = decidePlan({
+        now: new Date().toISOString(),
+        paused: plan.notice !== null && plan.notice !== "plan-ready",
+        finished: plan.pr !== null,
+        incrementPr: plan.incrementPr !== null,
+        turns,
+        hasIncrement: text === null ? null : increment !== null,
+        runningTurns: this.#store.runningTurns().length,
+        limits: this.#config,
+      });
+      const state = (why: string) =>
+        this.#store.setPlanState(plan, `increment ${plan.increment}: ${why}`);
+      switch (action.kind) {
+        case "read-plan":
+          text = await this.#github.file(plan.repository, plan.path, plan.defaultBranch);
+          increment = planIncrement(text, plan.increment);
+          continue;
+        case "interrupt": {
+          const turn = turns.find((entry) => entry.id === action.turnId)!;
+          await this.#stop(turn, `Timed out after ${this.#config.turnTimeoutMinutes} minutes`);
+          continue;
+        }
+        case "wait":
+          if (plan.notice === null) state(action.why);
+          return;
+        case "pause":
+          this.#store.pausePlan(plan, action.pause);
+          log({
+            event: "plan_paused",
+            repository: plan.repository,
+            plan: plan.path,
+            pause: action.pause,
+          });
+          return;
+        case "dispatch":
+          state(`${action.role} running`);
+          await this.#dispatch(
+            {
+              repository: plan.repository,
+              number: null,
+              plan: plan.branch,
+              increment: plan.increment,
+              headSha: null,
+              ...action,
+            },
+            incrementPrompt({
+              ...plan,
+              increment: plan.increment,
+              text: increment!.text,
+              attempt: action.attempt,
+            }),
+          );
+          return;
+        case "finish":
+          await this.#finish(plan, text!);
+          return;
+      }
+    }
+  }
+
+  /** Opens the plan-branch PR to the default branch, unless an earlier sweep already did. */
+  async #finish(plan: Plan, text: string) {
+    const { repository, branch, defaultBranch } = plan;
+    const open = this.#open
+      .get(repository)
+      ?.find((pr) => pr.head === branch && pr.base === defaultBranch && pr.sameRepository);
+    const pr =
+      open ??
+      (await this.#github.createPullRequest(repository, {
+        head: branch,
+        base: defaultBranch,
+        title: planTitle(text) ?? branch,
+        body:
+          `Runs [${plan.path}](${plan.url}). Switchyard merged each increment into \`${branch}\` ` +
+          `after a clean review. Merging this PR is the operator's decision.`,
+      }));
+    this.#store.finishPlan(plan, pr);
+    log({ event: "plan_ready", repository, plan: plan.path, number: pr.number });
+  }
+
+  async #act(
+    workflow: Workflow,
+    action: Exclude<Action, { kind: "read-checks" | "interrupt" | "merge" }>,
+  ) {
     const { repository, number } = workflow;
     switch (action.kind) {
       case "wait":
@@ -216,67 +398,94 @@ export class Controller {
         this.#store.pause(repository, number, action.pause);
         log({ event: "paused", repository, number, pause: action.pause });
         return;
-      case "dispatch": {
-        const deadline = new Date(
-          Date.now() + this.#config.turnTimeoutMinutes * 60_000,
-        ).toISOString();
-        const id = this.#store.startTurn({
-          repository,
-          number,
-          ...action,
-          headSha: workflow.headSha,
-          deadline,
-        });
+      case "dispatch":
         this.#store.setState(repository, number, `${action.role} running`);
-        const agent = this.#config[action.role];
-        let session: string | null = null;
-        try {
-          const started = await this.#rex.start(
-            id,
-            {
-              "prompt.md": prompt(action.role, {
-                repository,
-                number,
-                url: workflow.url,
-                headSha: workflow.headSha,
-                ...action,
-              }),
-              "schema.json": JSON.stringify(resultSchema(action.role)),
-            },
-            turnCommand(agent),
-            (created) => {
-              session = created;
-              this.#store.setTurnSession(id, created, null);
-            },
-          );
-          this.#store.setTurnSession(id, started.session, started.block);
-          log({
-            event: "turn_started",
-            turn: id,
+        await this.#dispatch(
+          {
             repository,
             number,
-            role: action.role,
-            attempt: action.attempt,
-          });
-        } catch (error) {
-          // If the kill fails too, the turn stays running with its session, and settling
-          // stops it on a later sweep.
-          if (session !== null) await this.#rex.kill(session);
-          this.#store.finishTurn(id, "failed", null, `Couldn't start the turn: ${message(error)}`);
-          throw error;
-        }
-      }
+            plan: null,
+            increment: null,
+            headSha: workflow.headSha,
+            ...action,
+          },
+          prompt(action.role, {
+            repository,
+            number,
+            url: workflow.url,
+            headSha: workflow.headSha,
+            ...action,
+          }),
+        );
+    }
+  }
+
+  /** Records a turn and starts it on the agent VM. */
+  async #dispatch(turn: Omit<Parameters<Store["startTurn"]>[0], "deadline">, text: string) {
+    const deadline = new Date(Date.now() + this.#config.turnTimeoutMinutes * 60_000).toISOString();
+    const id = this.#store.startTurn({ ...turn, deadline });
+    let session: string | null = null;
+    try {
+      const started = await this.#rex.start(
+        id,
+        { "prompt.md": text, "schema.json": JSON.stringify(resultSchema(turn.role)) },
+        turnCommand(this.#config[turn.role]),
+        (created) => {
+          session = created;
+          this.#store.setTurnSession(id, created, null);
+        },
+      );
+      this.#store.setTurnSession(id, started.session, started.block);
+      log({
+        event: "turn_started",
+        turn: id,
+        repository: turn.repository,
+        number: turn.number ?? undefined,
+        plan: turn.plan ?? undefined,
+        increment: turn.increment ?? undefined,
+        role: turn.role,
+        attempt: turn.attempt,
+      });
+    } catch (error) {
+      // If the kill fails too, the turn stays running with its session, and settling
+      // stops it on a later sweep.
+      if (session !== null) await this.#rex.kill(session);
+      this.#store.finishTurn(id, "failed", null, `Couldn't start the turn: ${message(error)}`);
+      throw error;
     }
   }
 
   async #notify() {
+    for (const plan of this.#store.plans()) {
+      if (plan.notice === null || plan.notifiedAt !== null || plan.noticeAt === null) continue;
+      await this.#attempt(`notify ${plan.repository} ${plan.branch}`, async () => {
+        const subject =
+          plan.pr === null
+            ? { repository: plan.repository, name: plan.path, url: plan.url }
+            : { repository: plan.repository, name: `#${plan.pr.number}`, url: plan.pr.url };
+        await send(
+          this.#config.notifyUrl,
+          notification(plan.notice!, plan.noticeAt!, this.#config.timeZone, subject),
+        );
+        this.#store.markPlanNotified(plan);
+        log({
+          event: "notified",
+          repository: plan.repository,
+          plan: plan.path,
+          notice: plan.notice,
+        });
+      });
+    }
     for (const workflow of this.#store.workflows()) {
       if (workflow.pause === null || workflow.notifiedAt !== null || workflow.pausedAt === null)
         continue;
       await this.#attempt(`notify ${workflow.repository}#${workflow.number}`, async () => {
         await send(
           this.#config.notifyUrl,
-          notification(workflow.pause!, workflow.pausedAt!, this.#config.timeZone, workflow),
+          notification(workflow.pause!, workflow.pausedAt!, this.#config.timeZone, {
+            ...workflow,
+            name: `#${workflow.number}`,
+          }),
         );
         this.#store.markNotified(workflow.repository, workflow.number);
         log({

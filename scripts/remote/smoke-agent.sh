@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
 # Runs on the agent VM in a Rex block, as an agent would, with the agent's GitHub access.
 # Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | reviewed REPO PR_NUMBER HEAD LOGIN
-#        | close REPO PR_NUMBER BRANCH CLONE
+#        | close REPO PR_NUMBER BRANCH CLONE | plan-check REPO PLAN BRANCH
+#        | plan-done REPO BRANCH PR_NUMBER | plan-cleanup REPO BRANCH
 set -euo pipefail
 
-# Prints passed, failed or pending for all check runs on a commit; none counts as pending.
+# Prints failed if any check run on a commit failed, otherwise pending or passed. None counts as
+# pending.
 checks() {
   gh api "repos/$1/commits/$2/check-runs" --jq '
-    if .total_count == 0 or any(.check_runs[]; .status != "completed") then "pending"
-    elif all(.check_runs[]; .conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped") then "passed"
-    else "failed" end'
+    if any(.check_runs[]; .status == "completed" and .conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped") then "failed"
+    elif .total_count == 0 or any(.check_runs[]; .status != "completed") then "pending"
+    else "passed" end'
+}
+
+# Deletes remote branches with git: the GitHub proxy rejects API calls on branch names that
+# contain slashes. A branch that's already gone is fine.
+delete_branches() {
+  local repo=$1 work
+  shift
+  work=$(mktemp -d)
+  git -C "$work" init -q
+  for branch in "$@"; do
+    git -C "$work" ls-remote --exit-code --heads "https://github.com/$repo.git" "$branch" >/dev/null ||
+      continue
+    git -C "$work" push -q "https://github.com/$repo.git" --delete "$branch"
+  done
+  rm -rf "$work"
 }
 
 case $1 in
@@ -55,8 +72,9 @@ JS
     repo=$2 number=$3 head=$4 login=$5
     current=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
     [[ $current == "$head" ]] || { echo "#$number moved to $current" >&2; exit 1; }
+    # Pending checks don't hold a PR back, but failed ones send it to the Implementer. (ADR-0009)
     state=$(checks "$repo" "$head")
-    [[ $state == passed ]] || { echo "#$number was ready while its checks on $head were $state" >&2; exit 1; }
+    [[ $state != failed ]] || { echo "#$number was ready while its checks on $head failed" >&2; exit 1; }
     reviews=$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
       --jq "[.[] | select(.user.login == \"$login\" and .commit_id == \"$head\")] | length")
     ((reviews > 0)) || { echo "No review by $login on $head" >&2; exit 1; }
@@ -69,6 +87,45 @@ JS
   close)
     gh pr close "$3" -R "$2"
     git -C "$5" push -q origin --delete "$4"
+    ;;
+  plan-check)
+    # The plan is on the default branch, and no earlier run left its branch behind.
+    repo=$2 plan=$3 branch=$4
+    gh api "repos/$repo/contents/$plan" --jq .path >/dev/null ||
+      { echo "$plan isn't on the default branch of $repo yet" >&2; exit 1; }
+    if git ls-remote --exit-code --heads "https://github.com/$repo.git" "$branch" >/dev/null; then
+      echo "$branch is left over from an earlier run; run: smoke-agent.sh plan-cleanup $repo $branch" >&2
+      exit 1
+    fi
+    ;;
+  plan-done)
+    # The plan PR goes from the plan branch to the default branch, both increments merged into
+    # the plan branch after an agent review, and the plan branch does what the plan asks.
+    repo=$2 branch=$3 number=$4
+    default=$(gh api "repos/$repo" --jq .default_branch)
+    read -r head base < <(gh api "repos/$repo/pulls/$number" --jq '"\(.head.ref) \(.base.ref)"')
+    [[ $head == "$branch" && $base == "$default" ]] ||
+      { echo "#$number goes from $head to $base, not from $branch to $default" >&2; exit 1; }
+    merged=$(gh pr list -R "$repo" --base "$branch" --state merged --json number --jq length)
+    ((merged >= 2)) || { echo "$merged increment PRs merged into $branch, not 2" >&2; exit 1; }
+    work=$(mktemp -d)
+    git clone -q --branch "$branch" "https://github.com/$repo.git" "$work"
+    (cd "$work" && node --test >/dev/null) || { echo "node --test fails on $branch" >&2; exit 1; }
+    node -e '
+      import(process.argv[1]).then(({ count, mean }) =>
+        process.exit(count([]) === 0 && count([4, 5, 6]) === 3 && mean([2, 4]) === 3 ? 0 : 1))' \
+      "$work/stats.mjs" || { echo "stats.mjs on $branch doesn't meet the plan" >&2; exit 1; }
+    rm -rf "$work"
+    ;;
+  plan-cleanup)
+    # Closes the plan's open PRs and deletes the plan branch and its increment branches.
+    repo=$2 branch=$3
+    for number in $(gh pr list -R "$repo" --head "$branch" --state open --json number --jq '.[].number') \
+      $(gh pr list -R "$repo" --base "$branch" --state open --json number --jq '.[].number'); do
+      gh pr close "$number" -R "$repo"
+    done
+    mapfile -t increments < <(gh pr list -R "$repo" --base "$branch" --state all --json headRefName --jq '.[].headRefName')
+    delete_branches "$repo" "${increments[@]}" "$branch"
     ;;
   *) exit 2 ;;
 esac

@@ -3,7 +3,7 @@ import { notification } from "../src/notify.ts";
 
 const pr = {
   repository: "cellgraph/switchyard",
-  number: 56,
+  name: "#56",
   url: "https://github.com/cellgraph/switchyard/pull/56",
 };
 

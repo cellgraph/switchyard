@@ -1,5 +1,4 @@
 import type { AgentResult, Role } from "./agents.ts";
-import type { Checks } from "./github.ts";
 import type { Reason } from "./prompts.ts";
 
 export type TurnState = "running" | "succeeded" | "failed" | "unknown";
@@ -9,8 +8,8 @@ export type Turn = {
   role: Role;
   reason: Reason;
   attempt: number;
-  /** The PR head when the turn started. */
-  headSha: string;
+  /** The PR head when the turn started, or null for a turn that starts an increment. */
+  headSha: string | null;
   state: TurnState;
   deadline: string;
   outcome: AgentResult["outcome"] | null;
@@ -18,23 +17,27 @@ export type Turn = {
 
 export type Pause = "escalated" | "allowance" | "retries" | "blocked";
 
+type Limits = {
+  maxConcurrentTurns: number;
+  maxAttempts: number;
+  maxReviews: number;
+  maxRevisions: number;
+};
+
 export type Situation = {
   now: string;
   pr: { headSha: string; draft: boolean };
+  /** The PR is its plan's current increment PR and targets the plan branch. */
+  increment: boolean;
   paused: boolean;
   /** The workflow's turns since it started or was last resumed, oldest first. */
   turns: Turn[];
   /** The latest verified agent review of the current head. */
   review: { outcome: "clean" | "findings"; turnId: number } | null;
-  /** CI on the current head, or null until it's read. */
-  checks: Checks | null;
+  /** Whether any check on the current head failed, or null until it's read. */
+  checksFailed: boolean | null;
   runningTurns: number;
-  limits: {
-    maxConcurrentTurns: number;
-    maxAttempts: number;
-    maxReviews: number;
-    maxRevisions: number;
-  };
+  limits: Limits;
 };
 
 export type Action =
@@ -43,25 +46,34 @@ export type Action =
   | { kind: "dispatch"; role: Role; reason: Reason; attempt: number }
   | { kind: "read-checks" }
   | { kind: "pause"; pause: Pause }
-  | { kind: "ready" };
+  | { kind: "ready" }
+  | { kind: "merge" };
+
+/** A running turn's next step, which holds even if its workflow is paused or a draft. */
+function running(s: { now: string; turns: Turn[] }): Action | null {
+  const last = s.turns.at(-1);
+  if (last?.state !== "running") return null;
+  return s.now >= last.deadline
+    ? { kind: "interrupt", turnId: last.id }
+    : { kind: "wait", why: `${last.role} running` };
+}
+
+function dispatcher(s: { runningTurns: number; limits: Limits }) {
+  return (role: Role, reason: Reason, attempt: number): Action =>
+    s.runningTurns >= s.limits.maxConcurrentTurns
+      ? { kind: "wait", why: "turn slots full" }
+      : { kind: "dispatch", role, reason, attempt };
+}
 
 /** The next step for one PR. Every workflow decision is made here. */
 export function decide(s: Situation): Action {
-  // A running turn's deadline holds even if the PR becomes a draft.
-  const last = s.turns.at(-1);
-  if (last?.state === "running") {
-    return s.now >= last.deadline
-      ? { kind: "interrupt", turnId: last.id }
-      : { kind: "wait", why: `${last.role} running` };
-  }
+  const turn = running(s);
+  if (turn !== null) return turn;
   if (s.paused) return { kind: "wait", why: "paused" };
   if (s.pr.draft) return { kind: "wait", why: "draft" };
 
-  const dispatch = (role: Role, reason: Reason, attempt: number): Action => {
-    if (s.runningTurns >= s.limits.maxConcurrentTurns)
-      return { kind: "wait", why: "turn slots full" };
-    return { kind: "dispatch", role, reason, attempt };
-  };
+  const last = s.turns.at(-1);
+  const dispatch = dispatcher(s);
   const firstAttempts = (role: Role) =>
     s.turns.filter((turn) => turn.role === role && turn.attempt === 1).length;
 
@@ -91,8 +103,58 @@ export function decide(s: Situation): Action {
       : dispatch("implementer", reason, 1);
   if (s.review.outcome === "findings") return revise("findings");
 
-  if (s.checks === null) return { kind: "read-checks" };
-  if (s.checks === "pending") return { kind: "wait", why: "CI running" };
-  if (s.checks === "failed") return revise("ci");
-  return { kind: "ready" };
+  // Pending or absent checks don't hold a PR back: GitHub enforces the repository's rules when
+  // Switchyard merges, and a refused merge is tried again on a later sweep. (ADR-0009)
+  if (s.checksFailed === null) return { kind: "read-checks" };
+  if (s.checksFailed) return revise("ci");
+  return s.increment ? { kind: "merge" } : { kind: "ready" };
+}
+
+export type PlanSituation = {
+  now: string;
+  paused: boolean;
+  /** The plan-branch PR is open, so the plan is waiting for the operator. */
+  finished: boolean;
+  /** The current increment has an open PR against the plan branch. */
+  incrementPr: boolean;
+  /** The current increment's turns since the plan started or was last resumed, oldest first. */
+  turns: Turn[];
+  /**
+   * Whether the plan file on the default branch has the current increment, or null until it's
+   * read. Read when an increment starts, so the operator's latest edits apply.
+   */
+  hasIncrement: boolean | null;
+  runningTurns: number;
+  limits: Limits;
+};
+
+export type PlanAction =
+  | Extract<Action, { kind: "wait" | "interrupt" | "dispatch" | "pause" }>
+  | { kind: "read-plan" }
+  | { kind: "finish" };
+
+/**
+ * The next step for one plan. An Implementer turn starts each increment by opening its PR
+ * against the plan branch. The PR's own workflow takes it to a merge, which moves the plan to
+ * the next increment. After the last one, the plan finishes with a PR to the default branch.
+ */
+export function decidePlan(s: PlanSituation): PlanAction {
+  if (s.finished) return { kind: "wait", why: "plan PR open" };
+  const turn = running(s);
+  if (turn !== null) return turn as PlanAction;
+  if (s.paused) return { kind: "wait", why: "paused" };
+  if (s.incrementPr) return { kind: "wait", why: "increment PR open" };
+
+  const last = s.turns.at(-1);
+  if (last?.state === "succeeded" && last.outcome === "blocked")
+    return { kind: "pause", pause: "blocked" };
+  if (last?.state === "succeeded" && last.outcome === "escalated")
+    return { kind: "pause", pause: "escalated" };
+  // Any other earlier turn either failed or finished without opening a PR, so try again.
+  if (last !== undefined && last.attempt >= s.limits.maxAttempts)
+    return { kind: "pause", pause: "retries" };
+
+  if (s.hasIncrement === null) return { kind: "read-plan" };
+  if (!s.hasIncrement) return { kind: "finish" };
+  return dispatcher(s)("implementer", "increment", (last?.attempt ?? 0) + 1) as PlanAction;
 }

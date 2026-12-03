@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parseCheckRuns, parsePullRequests, parseReviews } from "../src/github.ts";
+import {
+  parseChecksFailed,
+  parsePullRequest,
+  parsePullRequests,
+  parseRepository,
+  parseReviews,
+} from "../src/github.ts";
 
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8"));
@@ -11,6 +17,10 @@ const openPulls = fixture("pulls-open.json");
 // the exe.dev GitHub integration.
 const reviews = fixture("reviews.json");
 const checkRuns = fixture("check-runs.json") as { check_runs: Record<string, unknown>[] };
+// A real GET /repos/cellgraph/switchyard/pulls/76: an increment PR merged into its plan branch.
+const merged = fixture("pull-merged.json") as Record<string, unknown>;
+// A real GET /repos/cellgraph/switchyard-phase-d-fixture.
+const repository = fixture("repository.json");
 
 describe("parsePullRequests", () => {
   it.each([
@@ -23,6 +33,8 @@ describe("parsePullRequests", () => {
         number: 71,
         url: "https://github.com/cellgraph/switchyard/pull/71",
         headSha: expect.stringMatching(/^[0-9a-f]{40}$/),
+        head: "feat/007-1-foundation",
+        base: "plan/007-unattended-plan-execution",
         draft: false,
         sameRepository,
       },
@@ -42,27 +54,46 @@ describe("parseReviews", () => {
   });
 });
 
-describe("parseCheckRuns", () => {
+describe("parseChecksFailed", () => {
   const run = checkRuns.check_runs[0]!;
   const runs = (...list: Record<string, unknown>[]) => ({ ...checkRuns, check_runs: list });
   const pending = { ...run, status: "in_progress", conclusion: null };
 
   it.each([
-    ["the recorded successful run", checkRuns, "passed"],
-    ["no runs yet", runs(), "pending"],
-    ["a run in progress", runs(run, pending), "pending"],
-    ["a failed run", runs(run, { ...run, conclusion: "failure" }), "failed"],
-    [
-      "a failure beside a pending run",
-      runs(pending, { ...run, conclusion: "timed_out" }),
-      "failed",
-    ],
+    ["the recorded successful run", checkRuns, false],
+    ["no runs", runs(), false],
+    ["a run in progress", runs(run, pending), false],
+    ["a failed run", runs(run, { ...run, conclusion: "failure" }), true],
+    ["a failure beside a pending run", runs(pending, { ...run, conclusion: "timed_out" }), true],
     [
       "skipped and neutral runs",
       runs({ ...run, conclusion: "skipped" }, { ...run, conclusion: "neutral" }),
-      "passed",
+      false,
     ],
-  ])("treats %s as %s", (_name, data, expected) => {
-    expect(parseCheckRuns(data)).toBe(expected);
+  ])("treats %s as failed: %s", (_name, data, expected) => {
+    expect(parseChecksFailed(data)).toBe(expected);
+  });
+});
+
+describe("parsePullRequest", () => {
+  it("reads a merged PR", () => {
+    expect(parsePullRequest(merged)).toEqual({
+      number: 76,
+      url: "https://github.com/cellgraph/switchyard/pull/76",
+      merged: true,
+    });
+  });
+
+  it("reads a PR closed without merging", () => {
+    expect(parsePullRequest({ ...merged, merged: false, merged_at: null }).merged).toBe(false);
+  });
+});
+
+describe("parseRepository", () => {
+  it("reads the default branch and web URL", () => {
+    expect(parseRepository(repository)).toEqual({
+      defaultBranch: "main",
+      url: "https://github.com/cellgraph/switchyard-phase-d-fixture",
+    });
   });
 });

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { type Action, decide, type Situation, type Turn } from "../src/decide.ts";
+import {
+  type Action,
+  decide,
+  decidePlan,
+  type PlanAction,
+  type PlanSituation,
+  type Situation,
+  type Turn,
+} from "../src/decide.ts";
 
 const head = "b".repeat(40);
 const older = "a".repeat(40);
@@ -10,10 +18,11 @@ const earlier = "2026-12-03T11:30:00.000Z";
 const base: Situation = {
   now,
   pr: { headSha: head, draft: false },
+  increment: false,
   paused: false,
   turns: [],
   review: null,
-  checks: null,
+  checksFailed: null,
   runningTurns: 0,
   limits: {
     maxConcurrentTurns: 2,
@@ -152,38 +161,61 @@ const cases: [string, Partial<Situation>, Action][] = [
     { kind: "pause", pause: "allowance" },
   ],
 
-  // CI
+  // CI and the ready head (ADR-0009)
   [
     "a clean review leads to reading checks",
     { turns: [reviewedAgain], review: { outcome: "clean", turnId: reviewedAgain.id } },
     { kind: "read-checks" },
   ],
   [
-    "pending CI waits",
+    "failed checks go to the Implementer",
     {
       turns: [reviewedAgain],
       review: { outcome: "clean", turnId: reviewedAgain.id },
-      checks: "pending",
-    },
-    { kind: "wait", why: "CI running" },
-  ],
-  [
-    "failed CI goes to the Implementer",
-    {
-      turns: [reviewedAgain],
-      review: { outcome: "clean", turnId: reviewedAgain.id },
-      checks: "failed",
+      checksFailed: true,
     },
     dispatch("implementer", "ci"),
   ],
   [
-    "a clean review and passing CI on the head is ready",
+    "a clean review with no failed checks is ready, whether checks are pending, passed or absent",
     {
       turns: [reviewedAgain],
       review: { outcome: "clean", turnId: reviewedAgain.id },
-      checks: "passed",
+      checksFailed: false,
     },
     { kind: "ready" },
+  ],
+
+  // Increment PRs
+  [
+    "an increment PR with a clean review and no failed checks is merged",
+    {
+      increment: true,
+      turns: [reviewedAgain],
+      review: { outcome: "clean", turnId: reviewedAgain.id },
+      checksFailed: false,
+    },
+    { kind: "merge" },
+  ],
+  [
+    "an increment PR with failed checks goes to the Implementer instead of merging",
+    {
+      increment: true,
+      turns: [reviewedAgain],
+      review: { outcome: "clean", turnId: reviewedAgain.id },
+      checksFailed: true,
+    },
+    dispatch("implementer", "ci"),
+  ],
+  [
+    "an increment PR with findings goes to the Implementer instead of merging",
+    { increment: true, turns: [reviewed], review: { outcome: "findings", turnId: reviewed.id } },
+    dispatch("implementer", "findings"),
+  ],
+  [
+    "an increment PR whose newest head has no review gets one before merging",
+    { increment: true, turns: [turn({ headSha: older, outcome: "clean" })], review: null },
+    dispatch("reviewer", "review"),
   ],
 
   // Capacity
@@ -197,5 +229,100 @@ const cases: [string, Partial<Situation>, Action][] = [
 describe("decide", () => {
   it.each(cases)("%s", (_name, situation, expected) => {
     expect(decide({ ...base, ...situation })).toEqual(expected);
+  });
+});
+
+const plan: PlanSituation = {
+  now,
+  paused: false,
+  finished: false,
+  incrementPr: false,
+  turns: [],
+  hasIncrement: null,
+  runningTurns: 0,
+  limits: base.limits,
+};
+
+const start = (fields: Partial<Turn>) =>
+  turn({ role: "implementer", reason: "increment", headSha: null, outcome: "done", ...fields });
+const startIncrement = (attempt = 1): PlanAction => ({
+  kind: "dispatch",
+  role: "implementer",
+  reason: "increment",
+  attempt,
+});
+
+const planCases: [string, Partial<PlanSituation>, PlanAction][] = [
+  // Starting an increment
+  ["a new increment reads the plan from the default branch", {}, { kind: "read-plan" }],
+  [
+    "an increment in the plan starts with an Implementer turn",
+    { hasIncrement: true },
+    startIncrement(),
+  ],
+  [
+    "full turn slots hold back the start",
+    { hasIncrement: true, runningTurns: 2 },
+    { kind: "wait", why: "turn slots full" },
+  ],
+  ["after the last increment, the plan finishes", { hasIncrement: false }, { kind: "finish" }],
+  [
+    "a finished plan waits for the operator",
+    { finished: true, hasIncrement: false },
+    { kind: "wait", why: "plan PR open" },
+  ],
+  ["a paused plan waits", { paused: true }, { kind: "wait", why: "paused" }],
+
+  // The increment's turn
+  [
+    "a running start is left alone before its deadline",
+    { turns: [start({ state: "running", outcome: null })] },
+    { kind: "wait", why: "implementer running" },
+  ],
+  [
+    "a running start past its deadline is interrupted",
+    { turns: [start({ id: 60, state: "running", outcome: null, deadline: earlier })] },
+    { kind: "interrupt", turnId: 60 },
+  ],
+  [
+    "an open increment PR waits for its own workflow to merge it",
+    { incrementPr: true, turns: [start({})] },
+    { kind: "wait", why: "increment PR open" },
+  ],
+  [
+    "a failed start is retried, after reading the plan again",
+    { turns: [start({ state: "failed", outcome: null })] },
+    { kind: "read-plan" },
+  ],
+  [
+    "a failed start is retried as a fresh attempt",
+    { hasIncrement: true, turns: [start({ state: "unknown", outcome: null })] },
+    startIncrement(2),
+  ],
+  [
+    "a start that finished without an open PR is retried",
+    { hasIncrement: true, turns: [start({ outcome: "done" })] },
+    startIncrement(2),
+  ],
+  [
+    "the last allowed attempt failing pauses for retries",
+    { turns: [start({ state: "failed", outcome: null, attempt: 3 })] },
+    { kind: "pause", pause: "retries" },
+  ],
+  [
+    "a blocked Implementer pauses the plan",
+    { turns: [start({ outcome: "blocked" })] },
+    { kind: "pause", pause: "blocked" },
+  ],
+  [
+    "an escalating Implementer pauses the plan",
+    { turns: [start({ outcome: "escalated" })] },
+    { kind: "pause", pause: "escalated" },
+  ],
+];
+
+describe("decidePlan", () => {
+  it.each(planCases)("%s", (_name, situation, expected) => {
+    expect(decidePlan({ ...plan, ...situation })).toEqual(expected);
   });
 });
