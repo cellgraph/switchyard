@@ -1,6 +1,8 @@
 # Switchyard project context
 
-This document records durable product direction and scope. Architecture rationale belongs in numbered records under `docs/adr/`. Implementation work belongs in numbered plans under `docs/plans/`.
+This document records current product direction and scope. Architecture rationale belongs in numbered records under `docs/adr/`. Implementation work belongs in numbered plans under `docs/plans/`.
+
+**Operator:** the person who runs Switchyard, owns plan requirements and decisions, and merges to the default branch.
 
 ## Vision
 

@@ -1,6 +1,6 @@
 # ADR-0008: Run plans unattended
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 - Supersedes: parts of [ADR-0006](0006-orchestrate-through-native-tools.md) listed below, and [ADR-0007](0007-graceful-controller-shutdown.md)
 
