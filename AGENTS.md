@@ -41,7 +41,8 @@ Apply these principles when planning, implementing, and reviewing changes.
 
 - Use the [risk-based review guidance](docs/reviews.md#risk-based-review) when reporting, adjudicating, or following up on findings. It counts added mechanism as a cost.
 - Use semantic commit messages and feature branches. Send changes to `main` through a pull request. For a plan increment, branch from the plan branch (`plan/NNN-…`) and open the pull request against it.
-- Implementation PRs need independent automated agent review and passing required CI on the exact handoff head. Use a configured Reviewer independent of the Implementer. Verify the trusted producer identity, structured review result and corresponding GitHub evidence.
+- Implementation PRs need an independent agent review and passing required CI before merge.
+- Commits don't need to be signed. Agents push through a GitHub integration that can't sign, and GitHub signs the squash merge. Older docs that require verified signed commits are out of date.
 - Do not change GitHub repository security settings as a workaround for automation.
 - Keep PRs to the default branch open for human approval. Switchyard never merges them.
 
