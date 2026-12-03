@@ -142,6 +142,10 @@ start=$SECONDS
 plan_pr=$(expect_plan ready 120)
 echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the operator was notified"
 on_agent plan-done "$repo" "$plan_branch" "$plan_pr"
+
+step "The plan PR goes through review like any other PR"
+plan_head=$(expect_status "$plan_pr" ready "" 60)
+on_agent reviewed-plan "$repo" "$plan_pr" "$plan_head" "$login"
 on_controller switchyard status
 left=$(turn_sessions)
 ((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }

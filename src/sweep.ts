@@ -79,12 +79,10 @@ export class Controller {
     for (const repository of this.#config.repositories) {
       try {
         const pullRequests = await this.#github.openPullRequests(repository);
-        const plans = new Set(this.#store.plans(repository).map((plan) => plan.branch));
-        // PRs from forks aren't eligible for the workflow, and a plan-branch PR is the
-        // operator's to review.
+        // PRs from forks aren't eligible for the workflow.
         this.#record(
           repository,
-          pullRequests.filter((pr) => pr.sameRepository && !plans.has(pr.head)),
+          pullRequests.filter((pr) => pr.sameRepository),
         );
         await this.#readPlans(repository, pullRequests);
         this.#open.set(repository, pullRequests);
@@ -237,6 +235,17 @@ export class Controller {
       );
   }
 
+  /** The plan a workflow's PR belongs to, as an increment PR or as the plan-branch PR. */
+  #planContext(workflow: Workflow) {
+    const increment = this.#incrementPlan(workflow);
+    const plan =
+      increment ??
+      this.#store.plans(workflow.repository).find((p) => p.pr?.number === workflow.number);
+    if (plan === undefined) return null;
+    const { path, url, defaultBranch } = plan;
+    return { path, url, defaultBranch, increment: increment === undefined ? null : plan.increment };
+  }
+
   async #advance(workflow: Workflow) {
     // CI is read fresh whenever it decides the next step, because a rerun job can change its
     // result without a new head.
@@ -283,7 +292,7 @@ export class Controller {
   async #merge(workflow: Workflow, plan: Plan) {
     const { repository, number } = workflow;
     try {
-      await this.#github.mergeIntoPlanBranch(repository, workflow, plan);
+      await this.#github.mergeIntoPlanBranch(repository, workflow, plan, this.#config.mergeMethod);
     } catch (error) {
       this.#store.setState(repository, number, `merge refused: ${message(error)}`);
       throw error;
@@ -415,6 +424,7 @@ export class Controller {
             url: workflow.url,
             headSha: workflow.headSha,
             ...action,
+            plan: this.#planContext(workflow),
           }),
         );
     }

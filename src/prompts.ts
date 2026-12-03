@@ -9,6 +9,11 @@ export type TurnContext = {
   headSha: string;
   reason: Reason;
   attempt: number;
+  /**
+   * The plan this PR belongs to: `increment` for an increment PR, or null for the plan-branch
+   * PR. Null for a PR outside any plan.
+   */
+  plan: { path: string; url: string; defaultBranch: string; increment: number | null } | null;
 };
 
 const untrusted =
@@ -19,10 +24,20 @@ const retry =
   "An earlier attempt at this turn may have partly completed it. Before you start, check the " +
   "PR branch, its reviews and its comments for work that attempt already did, and don't repeat it.";
 
+/** Names the requirements a plan PR is reviewed against. */
+function planScope(turn: TurnContext) {
+  const plan = turn.plan;
+  if (plan === null) return "";
+  const where = `the plan ${plan.path} as it is now on ${plan.defaultBranch}: ${plan.url}`;
+  return plan.increment === null
+    ? `This PR brings all of ${where} to ${plan.defaultBranch}. Review it against the whole plan. Its Goal and Done-when checks are the requirements.\n\n`
+    : `This PR implements increment ${plan.increment} of ${where}. Review it against that increment. Its Goal and Done-when checks are the requirements: report a check the change doesn't meet, and don't report requirements the increment doesn't state.\n\n`;
+}
+
 function reviewer(turn: TurnContext) {
   return `You are the Reviewer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
-Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${untrusted}
+${planScope(turn)}Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${untrusted}
 
 If earlier reviews exist, this is a follow-up round. Read them and the replies to their findings. Verify the corrections and look for regressions. Close findings answered with reasons you accept. Raise a finding again, or a new one, only if it would block.
 

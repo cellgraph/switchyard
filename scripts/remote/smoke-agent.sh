@@ -2,7 +2,8 @@
 # Runs on the agent VM in a Rex block, as an agent would, with the agent's GitHub access.
 # Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | reviewed REPO PR_NUMBER HEAD LOGIN
 #        | close REPO PR_NUMBER BRANCH CLONE | plan-check REPO PLAN BRANCH
-#        | plan-done REPO BRANCH PR_NUMBER | plan-cleanup REPO BRANCH
+#        | plan-done REPO BRANCH PR_NUMBER | reviewed-plan REPO PR_NUMBER HEAD LOGIN
+#        | plan-cleanup REPO BRANCH
 set -euo pipefail
 
 # Prints failed if any check run on a commit failed, otherwise pending or passed. None counts as
@@ -116,6 +117,17 @@ JS
         process.exit(count([]) === 0 && count([4, 5, 6]) === 3 && mean([2, 4]) === 3 ? 0 : 1))' \
       "$work/stats.mjs" || { echo "stats.mjs on $branch doesn't meet the plan" >&2; exit 1; }
     rm -rf "$work"
+    ;;
+  reviewed-plan)
+    # The plan PR is still at HEAD, an agent review on GitHub covers that commit, and it's
+    # still open: Switchyard never merges into the default branch.
+    repo=$2 number=$3 head=$4 login=$5
+    read -r current state < <(gh api "repos/$repo/pulls/$number" --jq '"\(.head.sha) \(.state)"')
+    [[ $current == "$head" && $state == open ]] ||
+      { echo "#$number is $state at $current, not open at $head" >&2; exit 1; }
+    reviews=$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
+      --jq "[.[] | select(.user.login == \"$login\" and .commit_id == \"$head\")] | length")
+    ((reviews > 0)) || { echo "No review by $login on $head" >&2; exit 1; }
     ;;
   plan-cleanup)
     # Closes the plan's open PRs and deletes the plan branch and its increment branches.

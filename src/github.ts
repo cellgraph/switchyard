@@ -1,3 +1,5 @@
+import type { MergeMethod } from "./config.ts";
+
 export type OpenPullRequest = {
   number: number;
   url: string;
@@ -216,20 +218,21 @@ export class GitHub {
   }
 
   /**
-   * Squash-merges an increment PR into its plan branch, only if its head is still `headSha`.
-   * Rejects any other base before asking GitHub.
+   * Merges an increment PR into its plan branch, only if its head is still `headSha`. Rejects
+   * any other base before asking GitHub.
    */
   async mergeIntoPlanBranch(
     repository: string,
     pr: { number: number; headSha: string; base: string },
     plan: { branch: string; defaultBranch: string },
+    method: MergeMethod,
   ) {
     if (pr.base !== plan.branch || plan.branch === plan.defaultBranch) {
       throw new Error(`#${pr.number} targets ${pr.base}, not the plan branch ${plan.branch}`);
     }
     await this.#request(`repos/${repository}/pulls/${pr.number}/merge`, {
       method: "PUT",
-      body: { sha: pr.headSha, merge_method: "squash" },
+      body: { sha: pr.headSha, merge_method: method },
     });
   }
 

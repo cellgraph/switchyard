@@ -8,7 +8,7 @@ One Node.js process on the controller VM, run by systemd as `switchyard serve`. 
 
 Every `sweepIntervalSeconds`, a sweep:
 
-1. Lists open PRs in each enabled repository with one GitHub REST request. Each open, same-repository PR has a workflow, except a plan-branch PR, which is the operator's to review. The workflow ends when its PR closes or its repository is no longer enabled. The sweep also matches each plan to its increment PR.
+1. Lists open PRs in each enabled repository with one GitHub REST request. Each open, same-repository PR has a workflow, including a plan-branch PR. The workflow ends when its PR closes or its repository is no longer enabled. The sweep also matches each plan to its increment PR.
 2. Stops the running turns of ended workflows and plans, and settles turns whose Rex block has closed. It copies the turn's output back, parses it, and for a Reviewer checks that GitHub shows the named review by `agentLogin` on the commit it names.
 3. Takes each workflow's next step, then each plan's. Two pure functions in `src/decide.ts` choose them: `decide` for a PR and `decidePlan` for a plan.
 4. Sends notifications for newly paused workflows and plans, and for plans ready for review.
@@ -26,10 +26,10 @@ A failed, unknown or timed-out turn on an unchanged head is retried as a fresh a
 `switchyard plan start OWNER/REPO docs/plans/NAME.md` reads the plan from the default branch and creates `plan/NAME` from the default branch's head. Then each sweep runs the plan's increments in order:
 
 1. When an increment starts, the controller reads the plan file from the default branch again and finds the increment's `### N. Title` section. An Implementer turn gets that text and opens a PR against the plan branch.
-2. The first open same-repository PR against the plan branch is the increment's PR. It goes through the PR workflow above.
-3. When it's ready, the controller squash-merges it into the plan branch, pinned to the reviewed head. If GitHub refuses, for example because the repository requires checks that haven't passed, the next sweep tries again.
+2. The first open same-repository PR against the plan branch is the increment's PR. It goes through the PR workflow above. The Reviewer's prompt names the plan file and increment, whose Goal and Done-when checks are the requirements.
+3. When it's ready, the controller merges it into the plan branch with `mergeMethod`, pinned to the reviewed head. If GitHub refuses, for example because the repository requires checks that haven't passed, the next sweep tries again.
 4. Once the increment PR has merged, the next increment starts. An increment PR closed without merging starts its increment again.
-5. When the plan file has no next increment, the controller opens a PR from the plan branch to the default branch and notifies the operator. The plan ends when that PR closes.
+5. When the plan file has no next increment, the controller opens a PR from the plan branch to the default branch and notifies the operator. That PR goes through the PR workflow too, reviewed against the whole plan, and becomes ready but never merges. The plan ends when it closes.
 
 An increment's start turn is retried like any other turn. The plan pauses, and the operator is notified, when the turn's attempts are used up or the Implementer reports it is blocked. A start turn that succeeds without an open increment PR counts as a failed attempt. `switchyard plan resume` continues a paused plan. `switchyard plan stop` forgets a plan and stops its running turn, and leaves its branch and PRs on GitHub.
 
@@ -65,6 +65,7 @@ The file at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.json`) sets:
 - `timeZone`: for notification times
 - `reviewer` and `implementer`: each `{"provider": "claude" | "codex", "model": "..."}`
 - optional limits, with defaults: `maxConcurrentTurns` (2), `turnTimeoutMinutes` (45), `maxAttempts` (3), `maxReviews` (6), `maxRevisions` (5)
+- `mergeMethod`: how increment PRs merge into plan branches, `squash` (default), `merge` or `rebase`
 
 The controller holds no GitHub credential. It reaches GitHub through `githubApiUrl`, with write access for creating plan branches, merging increment PRs and opening plan-branch PRs.
 
@@ -79,6 +80,7 @@ These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH w
   2. The controller reports the PR at its head.
   3. Review and revision bring it to a new, ready head, where the defect is fixed and no check failed. GitHub shows an agent review of that head, and no turn sessions are left in Rex.
   4. After the PR closes, the controller stops reporting it.
-  5. `plan start` runs the plan to a plan-branch PR, and the operator is notified. Both increment PRs merged into the plan branch, whose code does what the plan asks and passes `node --test`. No turn sessions are left in Rex.
-  6. The test closes the plan's PRs and deletes its branches, and the controller stops reporting the plan. If the test fails, it stops the plan and cleans up the same way.
+  5. `plan start` runs the plan to a plan-branch PR, and the operator is notified. Both increment PRs merged into the plan branch, whose code does what the plan asks and passes `node --test`.
+  6. The plan-branch PR reaches a ready head with an agent review, and stays open. No turn sessions are left in Rex.
+  7. The test closes the plan's PRs and deletes its branches, and the controller stops reporting the plan. If the test fails, it stops the plan and cleans up the same way.
 - `node scripts/rex-soak.ts REX_SERVER [COUNT]` runs 100 no-op turns through the controller's Rex runner and checks that the agent's Rex server ends with the sessions it started with.
