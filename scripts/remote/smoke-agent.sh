@@ -50,11 +50,13 @@ JS
     echo "$number $head $work" >"$result"
     ;;
   reviewed)
-    # The PR is still at HEAD, an agent review on GitHub covers that commit, and the planted
-    # defect is fixed there.
+    # The PR is still at HEAD, its checks passed there, an agent review on GitHub covers that
+    # commit, and the planted defect is fixed there.
     repo=$2 number=$3 head=$4 login=$5
     current=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
     [[ $current == "$head" ]] || { echo "#$number moved to $current" >&2; exit 1; }
+    state=$(checks "$repo" "$head")
+    [[ $state == passed ]] || { echo "#$number was ready while its checks on $head were $state" >&2; exit 1; }
     reviews=$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
       --jq "[.[] | select(.user.login == \"$login\" and .commit_id == \"$head\")] | length")
     ((reviews > 0)) || { echo "No review by $login on $head" >&2; exit 1; }

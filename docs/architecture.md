@@ -55,11 +55,11 @@ The controller holds no GitHub credential. It reaches GitHub read-only through `
 
 These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH with passwordless sudo. Values for a particular environment, and the script that creates its VMs, live in `switchyard-infra`.
 
-- `scripts/deploy HOST COMMIT CONFIG_JSON` installs the pinned Node.js and pnpm, and Rex. It copies the commit with `git archive`, installs its dependencies from a store shared by all releases, and restarts the service. It prints the SSH key the controller uses to reach the agent VM, which the environment must authorize. It fails unless a read of the repositories succeeds afterwards.
+- `scripts/deploy HOST COMMIT CONFIG_JSON` installs the pinned Node.js and pnpm, and the Rex command without starting a Rex server. It copies the commit with `git archive`, installs its dependencies from a store shared by all releases, and restarts the service. It prints the SSH key the controller uses to reach the agent VM, which the environment must authorize. It fails unless a read of the repositories succeeds afterwards.
 - `scripts/provision-agent HOST ENV_FILE` installs Node.js, pnpm, pinned Claude Code and Codex CLIs, and Rex. It points `git` and `gh` at the configured GitHub host and installs the environment's global agent instructions as `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`. Provider logins are a one-time interactive step.
 - `scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO`:
   1. An agent opens a PR with a planted defect, sees the fixture's CI pass on its commit, and is refused on the default branch.
   2. The controller reports the PR at its head.
-  3. Review and revision bring it to a new, ready head, where the defect is fixed. GitHub shows an agent review of that head, and no turn sessions are left in Rex.
+  3. Review and revision bring it to a new, ready head, where the defect is fixed and its checks passed. GitHub shows an agent review of that head, and no turn sessions are left in Rex.
   4. After the PR closes, the controller stops reporting it.
 - `node scripts/rex-soak.ts REX_SERVER [COUNT]` runs 100 no-op turns through the controller's Rex runner and checks that the agent's Rex server ends with the sessions it started with.

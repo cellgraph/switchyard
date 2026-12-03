@@ -16,9 +16,9 @@ remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"
 
 echo "Deploying ${sha:0:12} to $host"
 remote "sudo bash -s -- $node_version $pnpm" <"$repo/scripts/remote/install-toolchain.sh"
-# The controller runs agent turns through Rex. This installs the Rex package and adds the host
-# to this workstation's Rex hosts. Safe to repeat.
-rex server install --package --yes --label "${host%%.*}" "ssh://$host" >/dev/null
+# The controller runs agent turns through the agent VM's Rex server, so it needs only the rex
+# command. The package's own services stay off, and apt keeps it updated.
+remote 'command -v rex >/dev/null || curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sudo sh'
 staged=/opt/switchyard/releases/$sha.staged
 git -C "$repo" archive --format=tar "$sha" |
   remote "sudo sh -c 'rm -rf $staged && mkdir -p $staged && tar -x -C $staged'"
