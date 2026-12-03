@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Provision an agent VM over SSH with Rex, Node.js, pnpm and pinned provider CLIs.
+# Usage: scripts/provision-agent HOST ENV_FILE
+#   HOST      SSH destination with passwordless sudo, running Linux with systemd
+#   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME and GIT_USER_EMAIL
+#             (see scripts/remote/configure-agent.sh)
+# Provider logins are interactive and stay with the operator: run `claude` and `codex login`
+# on the VM once after the first provisioning.
+set -euo pipefail
+[[ $# == 2 ]] || { sed -n 2,8p "$0" >&2; exit 2; }
+host=$1
+# shellcheck source=/dev/null
+source "$2"
+repo=$(cd "$(dirname "$0")/.." && pwd)
+# Turn parsers depend on these CLIs' output, so their versions change with the code.
+packages=(
+  "$(node -p 'require(process.argv[1]).packageManager' "$repo/package.json")"
+  @anthropic-ai/claude-code@2.1.335
+  @openai/codex@0.173.0
+)
+remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"; }
+
+remote "sudo bash -s -- $(cat "$repo/.node-version") ${packages[*]}" <"$repo/scripts/remote/install-toolchain.sh"
+remote "bash -s -- $(printf '%q ' "$GIT_URL" "$GH_HOST" "$GIT_USER_NAME" "$GIT_USER_EMAIL")" \
+  <"$repo/scripts/remote/configure-agent.sh"
+# Installs Rex system-wide, starts the agent account's server at boot, and adds the host to
+# this workstation's Rex hosts. Safe to repeat.
+rex server install --package --yes --label "${host%%.*}" "ssh://$host"
+remote 'rex version && claude --version && codex --version && pnpm --version'

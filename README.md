@@ -23,10 +23,10 @@ See the [CLI operating guide](docs/cli.md) for local inspection, JSON output, op
 ## Development environment
 
 - Node.js 26 LTS (see `.node-version`).
-- npm, pinned by `packageManager` in `package.json`.
-- TypeScript with strict checking.
+- pnpm, pinned by `packageManager` in `package.json`.
+- TypeScript 7 with strict checking.
 
-Install dependencies with `npm ci`. Run `npm run format:check`, `npm run lint`, `npm run typecheck`, and `npm test`. `npm run format` applies formatting. CI runs the same checks. The webhook and REST fixtures run offline.
+Install dependencies with `pnpm install`. Run `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, and `pnpm test`. `pnpm format` applies formatting. CI runs the same checks.
 
 ## Contributing
 

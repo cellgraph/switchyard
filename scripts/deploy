@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Deploy a commit of this repository to a controller VM over SSH.
+# Usage: scripts/deploy HOST COMMIT CONFIG_JSON
+#   HOST         SSH destination with passwordless sudo, running Linux with systemd
+#   COMMIT       any commit in this checkout; it needn't be pushed
+#   CONFIG_JSON  controller configuration, installed as /etc/switchyard/config.json
+set -euo pipefail
+[[ $# == 3 ]] || { sed -n 2,6p "$0" >&2; exit 2; }
+host=$1 config=$3
+repo=$(cd "$(dirname "$0")/.." && pwd)
+sha=$(git -C "$repo" rev-parse --verify "$2^{commit}")
+node_version=$(git -C "$repo" show "$sha:.node-version")
+pnpm=$(git -C "$repo" show "$sha:package.json" |
+  node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).packageManager)')
+remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"; }
+
+echo "Deploying ${sha:0:12} to $host"
+remote "sudo bash -s -- $node_version $pnpm" <"$repo/scripts/remote/install-toolchain.sh"
+staged=/opt/switchyard/releases/$sha.staged
+git -C "$repo" archive --format=tar "$sha" |
+  remote "sudo sh -c 'rm -rf $staged && mkdir -p $staged && tar -x -C $staged'"
+remote "sudo install -D -m 0644 /dev/stdin /etc/switchyard/config.json" <"$config"
+remote "sudo bash -s -- $sha" <"$repo/scripts/remote/activate-controller.sh"
