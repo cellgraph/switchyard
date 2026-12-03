@@ -18,6 +18,7 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - Running the scripts against new VMs produces a working controller and agent VM.
 - With ten open PRs, a day of operation stays well under the GitHub API rate limit.
 - Agents on the agent VM can clone, push, open PRs, post reviews and read checks through the exe.dev GitHub integration. The controller reads GitHub through a read-only integration.
+- Code in this repository doesn't depend on exe.dev. The GitHub API base URL and the notification endpoint are configuration, and hostnames appear only in `switchyard-infra`.
 - A ruleset prevents apps from updating `main`.
 - A fixture repository exists, and a smoke test checks reconciliation and `status` against it. Tests follow the [testing guide](../testing.md).
 
