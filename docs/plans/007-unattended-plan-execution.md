@@ -52,6 +52,8 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 
 **Out of scope:** Merging the default branch into a plan branch during the plan. Rebasing plan branches.
 
+**Open question:** What "required CI" means for an increment PR. Increment 2 treats a head as passing CI when it has at least one check run and all of them passed, because plan branches have no ruleset. The operator intends to add a ruleset that matches all plan branches and to leave rule enforcement to GitHub. Should Switchyard then read the required checks from the branch's rules, or stop judging CI and let GitHub refuse a merge that breaks the rules?
+
 ### 4. Cutover
 
 **Goal:** The new controller runs Switchyard's own development, and nothing from the old system remains.
