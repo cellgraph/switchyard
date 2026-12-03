@@ -39,20 +39,20 @@ ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script 
 step "Agent clones, pushes, opens a PR, reviews it, reads checks, and is refused on main"
 number=
 cleanup() {
-  [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" || true
+  [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" "$clone" || true
   rex -S "$label" kill "$session" >/dev/null || true
 }
 trap cleanup EXIT
 session=$(rex -S "$label" new "$branch" --json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).session_id')
 on_agent open "$repo" "$branch" "$result"
-read -r number head < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result")
+read -r number head clone < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result")
 echo "Opened #$number at $head"
 
 step "Controller reconciles and reports the PR at its head"
 expect_status "$number" "$head"
 
 step "PR closes and the controller stops reporting it"
-on_agent close "$repo" "$number" "$branch"
+on_agent close "$repo" "$number" "$branch" "$clone"
 closed=$number number=
 expect_status "$closed"
 

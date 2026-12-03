@@ -22,5 +22,5 @@ The configuration file, at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.
 These scripts work on any Linux VM with systemd that's reachable over SSH with passwordless sudo. Values for a particular environment, and the script that creates its VMs, live in `switchyard-infra`.
 
 - `scripts/deploy HOST COMMIT CONFIG_JSON` installs the pinned Node.js and pnpm, copies the commit with `git archive`, installs its dependencies from a store shared by all releases, and restarts the service. It fails unless a sweep succeeds afterwards.
-- `scripts/provision-agent HOST ENV_FILE` installs Node.js, pnpm, pinned Claude Code and Codex CLIs, and Rex. It points `git` and `gh` at the configured GitHub host. Provider logins are a one-time interactive step.
+- `scripts/provision-agent HOST ENV_FILE` installs Node.js, pnpm, pinned Claude Code and Codex CLIs, and Rex. It points `git` and `gh` at the configured GitHub host and installs the environment's global agent instructions as `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`. Provider logins are a one-time interactive step.
 - `scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO` runs an agent through Rex to clone, push, open a PR, review it and read checks, then checks that the agent can't update the default branch and that the controller reports the PR open and then closed.

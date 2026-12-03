@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs on the agent VM in a Rex block, as an agent would, with the agent's GitHub access.
-# Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | close REPO PR_NUMBER BRANCH
+# Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | close REPO PR_NUMBER BRANCH CLONE
 set -euo pipefail
 case $1 in
   open)
@@ -22,13 +22,11 @@ case $1 in
       echo "An agent could update main in $repo" >&2
       exit 1
     fi
-    echo "$number $(git rev-parse HEAD)" >"$result"
+    echo "$number $(git rev-parse HEAD) $work" >"$result"
     ;;
   close)
     gh pr close "$3" -R "$2"
-    # Not `gh pr close --delete-branch`: it encodes the branch's slashes, which the
-    # credential-adding proxy rejects.
-    gh api -X DELETE "repos/$2/git/refs/heads/$4"
+    git -C "$5" push -q origin --delete "$4"
     ;;
   *) exit 2 ;;
 esac

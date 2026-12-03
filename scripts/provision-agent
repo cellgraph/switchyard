@@ -3,14 +3,17 @@
 # Usage: scripts/provision-agent HOST ENV_FILE
 #   HOST      SSH destination with passwordless sudo, running Linux with systemd
 #   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME and GIT_USER_EMAIL
-#             (see scripts/remote/configure-agent.sh)
+#             (see scripts/remote/configure-agent.sh), and AGENT_INSTRUCTIONS: a Markdown
+#             file, relative to ENV_FILE, installed as both providers' global instructions
 # Provider logins are interactive and stay with the operator: run `claude` and `codex login`
 # on the VM once after the first provisioning.
 set -euo pipefail
-[[ $# == 2 ]] || { sed -n 2,8p "$0" >&2; exit 2; }
+[[ $# == 2 ]] || { sed -n 2,10p "$0" >&2; exit 2; }
 host=$1
 # shellcheck source=/dev/null
 source "$2"
+instructions=$(dirname "$2")/$AGENT_INSTRUCTIONS
+[[ -f $instructions ]] || { echo "AGENT_INSTRUCTIONS not found: $instructions" >&2; exit 1; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # Turn parsers depend on these CLIs' output, so their versions change with the code.
 packages=(
@@ -23,6 +26,7 @@ remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"
 remote "sudo bash -s -- $(cat "$repo/.node-version") ${packages[*]}" <"$repo/scripts/remote/install-toolchain.sh"
 remote "bash -s -- $(printf '%q ' "$GIT_URL" "$GH_HOST" "$GIT_USER_NAME" "$GIT_USER_EMAIL")" \
   <"$repo/scripts/remote/configure-agent.sh"
+remote 'mkdir -p ~/.codex ~/.claude && tee ~/.codex/AGENTS.md >~/.claude/CLAUDE.md' <"$instructions"
 # Installs Rex system-wide, starts the agent account's server at boot, and adds the host to
 # this workstation's Rex hosts. Safe to repeat.
 rex server install --package --yes --label "${host%%.*}" "ssh://$host"
