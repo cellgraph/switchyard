@@ -56,7 +56,7 @@ A single authenticated REST read is authoritative for a PR's lifecycle, head, re
 Agents are not adversaries. The risk is an agent making an expensive mistake, so the boundary is about what a mistake can reach:
 
 - Agents run on a separate, disposable VM, with their native permission prompts bypassed. Anything they break there is rebuilt by provisioning.
-- The VM holds no controller database and no GitHub credential. Its only secrets are the provider CLI logins.
+- The VM holds no controller database and no GitHub credential. Its only secrets are the provider CLI logins, which stay because Switchyard uses subscription billing rather than API keys.
 - On GitHub, an agent's mistakes land on a branch or PR. A ruleset keeps apps off the default branch.
 
 This replaces in-VM isolation between agents, Rex and Switchyard on the agent VM.
