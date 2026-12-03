@@ -56,10 +56,16 @@ A single authenticated REST read is authoritative for a PR's lifecycle, head, re
 Agents are not adversaries. The risk is an agent making an expensive mistake, so the boundary is about what a mistake can reach:
 
 - Agents run on a separate, disposable VM, with their native permission prompts bypassed. Anything they break there is rebuilt by provisioning.
-- The VM holds no controller secrets: no App private key, notification credentials or controller database. Its GitHub access is a short-lived App token that the controller refreshes while turns run, so turn length isn't limited by token expiry.
-- On GitHub, an agent's mistakes land on a branch or PR. A ruleset keeps the App off the default branch.
+- The VM holds no controller database and no GitHub credential. Its only secrets are the provider CLI logins.
+- On GitHub, an agent's mistakes land on a branch or PR. A ruleset keeps apps off the default branch.
 
 This replaces in-VM isolation between agents, Rex and Switchyard on the agent VM.
+
+### Secrets stay off the VMs
+
+- Agents and the controller reach GitHub through [exe.dev integrations](https://exe.dev/docs/integrations-github), which add credentials outside the VM. Agents get read-write access to their repositories. The controller gets read-only access. No VM holds a GitHub token or App private key, so no token needs creating, copying or refreshing, and turn length isn't limited by token expiry.
+- The Switchyard GitHub App remains only as the webhook source. The controller holds its webhook secret.
+- Notifications go to the operator's exe.dev app through the `notify` integration. Telegram is retired.
 
 ### Complexity is a cost in review
 
@@ -81,6 +87,7 @@ From ADR-0006:
 - "Switchyard never merges a PR automatically", which now applies only to the default branch
 - the single-assignment Rex executor
 - the Codex SDK as the Codex interface
+- App installation tokens created by the controller for agent turns, and Telegram delivery
 
 All of ADR-0007, including REST and GraphQL merge corroboration.
 

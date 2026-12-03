@@ -17,7 +17,8 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - A script in this repository deploys a given commit to the controller VM. Another provisions an agent VM with Rex and pinned provider CLIs. Both take their values from `switchyard-infra`, which holds only configuration.
 - Running the scripts against new VMs produces a working controller and agent VM.
 - With ten open PRs, a day of operation stays well under the GitHub API rate limit.
-- A ruleset prevents the App from updating `main`.
+- Agents on the agent VM can clone, push, open PRs, post reviews and read checks through the exe.dev GitHub integration. The controller reads GitHub through a read-only integration.
+- A ruleset prevents apps from updating `main`.
 - A fixture repository exists, and a smoke test checks reconciliation and `status` against it. Tests follow the [testing guide](../testing.md).
 
 **Out of scope:** Porting old code that a Done-when check doesn't need.
@@ -32,8 +33,7 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 - The Reviewer reports findings with trigger, observed effect and recovery, per the [review guidance](../reviews.md). The Implementer fixes findings or replies with reasons. There is no Adjudicator.
 - A failed, unknown or timed-out turn is retried as a fresh attempt, with a prompt to check for earlier partial work. Turns have a configurable time limit.
 - Completed Rex blocks are closed. A hundred consecutive turns don't exhaust Rex.
-- The controller keeps a repository-scoped App token fresh on the agent VM while turns run.
-- Notifications cover exactly: escalated finding, exhausted allowance, exhausted retries, agent reports blocked, plan ready. Only the affected workflow pauses. Messages show the local time, what happened and a PR link, and omit IDs and SHAs, as in [#57](https://github.com/cellgraph/switchyard/issues/57).
+- Notifications go to the operator's exe.dev app through the `notify` integration and cover exactly: escalated finding, exhausted allowance, exhausted retries, agent reports blocked, plan ready. Only the affected workflow pauses. Messages show the local time, what happened and a PR link, and omit IDs and SHAs, as in [#57](https://github.com/cellgraph/switchyard/issues/57).
 
 ### 3. Plan branches
 
@@ -56,7 +56,7 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 
 **Done when:**
 
-- The App private key, webhook secret and provider logins have been rotated. The agent VM holds no operator credentials.
+- The App's private keys are deleted, and the webhook secret and provider logins are rotated. The Telegram bot is revoked. Neither VM holds a GitHub credential.
 - The old controller and agent VMs are deleted.
 - Operating docs describe only the new commands.
 - The smoke test passes against the production VMs.
