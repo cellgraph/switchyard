@@ -12,8 +12,9 @@ repo_dir=$(cd "$(dirname "$0")/.." && pwd)
 branch=smoke/$(date -u +%Y%m%d-%H%M%S)
 script=/tmp/switchyard-smoke.sh result=/tmp/switchyard-smoke-result
 log=/tmp/switchyard-smoke.log
+session=
 on_agent() {
-  rex -S "$label" run --wait --focus=false --label smoke -- \
+  rex -S "$label" run -s "$session" --wait --focus=false --label smoke -- \
     bash -c 'bash "$0" "$@" >>'"$log"' 2>&1' "$script" "$@" ||
     { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$log" >&2; return 1; }
 }
@@ -37,8 +38,12 @@ ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script 
 
 step "Agent clones, pushes, opens a PR, reviews it, reads checks, and is refused on main"
 number=
-cleanup() { [[ -z $number ]] || on_agent close "$repo" "$number" || true; }
+cleanup() {
+  [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" || true
+  rex -S "$label" kill "$session" >/dev/null || true
+}
 trap cleanup EXIT
+session=$(rex -S "$label" new "$branch" --json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).session_id')
 on_agent open "$repo" "$branch" "$result"
 read -r number head < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result")
 echo "Opened #$number at $head"
@@ -47,7 +52,7 @@ step "Controller reconciles and reports the PR at its head"
 expect_status "$number" "$head"
 
 step "PR closes and the controller stops reporting it"
-on_agent close "$repo" "$number"
+on_agent close "$repo" "$number" "$branch"
 closed=$number number=
 expect_status "$closed"
 
