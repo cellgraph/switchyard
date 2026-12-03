@@ -1,6 +1,6 @@
 # ADR-0009: The controller writes to GitHub, and repositories own their merge rules
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 - Supersedes: parts of [ADR-0008](0008-run-plans-unattended.md) listed below
 
