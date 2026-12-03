@@ -19,16 +19,17 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
-          cache: npm
-      - name: Install pinned npm
-        run: npm install --global npm@12.2.2
+      - name: Install pinned pnpm
+        run: npm install --global "$(node -p 'require("./package.json").packageManager')"
       - name: Install dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
       - name: Check formatting
-        run: npm run format:check
+        run: pnpm format:check
       - name: Lint
-        run: npm run lint
+        run: pnpm lint
       - name: Type check
-        run: npm run typecheck
+        run: pnpm typecheck
       - name: Test
-        run: npm test
+        run: pnpm test
+      - name: Check scripts
+        run: for script in scripts/deploy scripts/provision-agent scripts/smoke scripts/remote/*.sh; do bash -n "$script"; done

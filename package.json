@@ -8,32 +8,24 @@
   "engines": {
     "node": ">=26 <27"
   },
-  "packageManager": "npm@12.2.2",
+  "packageManager": "pnpm@12.25.1",
+  "bin": {
+    "switchyard": "src/main.ts"
+  },
   "scripts": {
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "lint": "eslint .",
+    "lint": "oxlint --deny-warnings",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests",
-    "start": "node src/main.ts"
+    "test": "vitest run",
+    "start": "node src/main.ts",
+    "smoke": "scripts/smoke"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.6",
-    "eslint": "^10.15.0",
-    "globals": "^17.14.0",
-    "prettier": "^3.6.2",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.73.0",
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1"
-  },
-  "overrides": {
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.1"
-    }
-  },
-  "dependencies": {
-    "@openai/codex-sdk": "0.171.0"
+    "@types/node": "26.6.11",
+    "oxlint": "1.96.0",
+    "prettier": "3.10.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
   }
 }
