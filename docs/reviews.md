@@ -13,13 +13,42 @@ Assess findings in light of the actual operating environment, expected usage and
 
 Prefer simple, coherent invariants that cover related cases. Add special-case protection when the operational risk justifies the complexity.
 
+### Operating model
+
+Judge findings against how Switchyard actually runs:
+
+- one controller process
+- one operator
+- trusted hosts
+- duplicate agent work is acceptable
+- reconciliation after restart, and retrying a turn, are the recovery mechanisms
+
+A state that the next sweep or retry corrects is not a defect. A crash or signal arriving at one exact moment is not normal operation. [ADR-0008](adr/0008-run-plans-unattended.md)
+
 ### Reviewer responsibilities
 
-Report concrete, actionable defects with consequential effects. Explain the plausible trigger, the consequence and the behavior that needs correction. Distinguish correctness defects from optional improvements. Avoid speculative hardening and obscure scenarios with negligible practical impact.
+Report concrete, actionable defects with consequential effects. Each finding states three things:
+
+- **Trigger:** how it happens in normal operation
+- **Observed effect:** what the operator would see
+- **Recovery:** whether the next reconciliation or retry corrects it
+
+Distinguish correctness defects from optional improvements. Avoid speculative hardening and obscure scenarios with negligible practical impact.
+
+For tests, ask whether each one would fail if the behavior broke. A test that can't fail, or that tests mechanism rather than behavior, is a finding. [Testing guide](testing.md)
+
+Report unneeded mechanism as a finding. This includes new states, flags, tables, guards, options or procedures that the increment's Done-when checks don't require, and places where a simpler approach would satisfy them.
 
 ### Adjudicator responsibilities
 
-Independently evaluate the evidence and explain how the risk and correction cost support the disposition.
+Independently evaluate the evidence and explain how the risk and correction cost support the disposition. Correction cost includes the permanent cost of the mechanism a fix adds. Prefer fixes that remove code.
+
+A finding blocks only when both of these hold:
+
+- its trigger occurs in normal operation
+- reconciliation or retry does not recover from it
+
+Otherwise reject or defer it.
 
 - **Accept** findings that warrant correction before acceptance.
 - **Reject** unsupported or immaterial findings.
@@ -28,7 +57,7 @@ Independently evaluate the evidence and explain how the risk and correction cost
 
 ### Review progression
 
-Start with a comprehensive review. After a revision, generally focus on verifying corrections, checking affected invariants and looking for regressions. A substantial revision or a material architectural change may warrant a broader review. Report newly discovered consequential defects even late in the review cycle. Each revised head still needs its own review evidence.
+Start with a comprehensive review. After a revision, verify the corrections and look for regressions. A substantial revision or a material architectural change may warrant a broader review. In follow-up rounds, report new findings only if they would block. Each revised head still needs its own review evidence.
 
 ## Review evidence and inspection
 

@@ -1,6 +1,7 @@
 # ADR-0006: Orchestrate through native tools
 
 - Status: Accepted architectural direction, including the execution counting rule approved in Plan 003.
+- Current status: [ADR-0008](0008-run-plans-unattended.md#superseded) supersedes pausing on uncertainty, operator abandonment and outcome recovery, the no-merge rule outside the default branch, the Rex executor and the Codex SDK interface.
 - Date: 2026-11-25
 - Original baseline: `e0b10d6`, the merge of PR #21
 
