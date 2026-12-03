@@ -32,4 +32,4 @@ jobs:
       - name: Test
         run: pnpm test
       - name: Check scripts
-        run: bash -n scripts/deploy scripts/provision-agent scripts/smoke scripts/remote/*.sh
+        run: for script in scripts/deploy scripts/provision-agent scripts/smoke scripts/remote/*.sh; do bash -n "$script"; done

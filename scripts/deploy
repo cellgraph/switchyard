@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy a commit of this repository to a controller VM over SSH.
 # Usage: scripts/deploy HOST COMMIT CONFIG_JSON
-#   HOST         SSH destination with passwordless sudo, running Linux with systemd
+#   HOST         SSH destination with passwordless sudo, running Ubuntu with systemd
 #   COMMIT       any commit in this checkout; it needn't be pushed
 #   CONFIG_JSON  controller configuration, installed as /etc/switchyard/config.json
 set -euo pipefail

@@ -7,17 +7,8 @@ export type OpenPullRequest = {
 
 export type RateLimit = { limit: number; remaining: number; resetAt: string };
 
-export type PullRequestListing =
-  | {
-      changed: true;
-      etag: string | null;
-      pullRequests: OpenPullRequest[];
-      rateLimit: RateLimit | null;
-    }
-  | { changed: false; rateLimit: RateLimit | null };
-
-// GitHub caps a page at 100. Following pagination would complicate the ETag check, and a
-// repository with more open PRs than that is beyond this controller's scale.
+// GitHub caps a page at 100. A repository with more open PRs than that is beyond this
+// controller's scale.
 const pageSize = 100;
 
 export function parsePullRequests(data: unknown, repository: string): OpenPullRequest[] {
@@ -63,22 +54,14 @@ function readRateLimit(headers: Headers): RateLimit | null {
 export async function listOpenPullRequests(
   apiUrl: string,
   repository: string,
-  etag: string | null,
-): Promise<PullRequestListing> {
+): Promise<{ pullRequests: OpenPullRequest[]; rateLimit: RateLimit | null }> {
   const response = await fetch(
     `${apiUrl}/repos/${repository}/pulls?state=open&per_page=${pageSize}`,
     {
-      headers: {
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        ...(etag === null ? {} : { "if-none-match": etag }),
-      },
+      headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
       signal: AbortSignal.timeout(30_000),
     },
   );
-  const rateLimit = readRateLimit(response.headers);
-  // A 304 doesn't count against the rate limit.
-  if (response.status === 304) return { changed: false, rateLimit };
   if (!response.ok) {
     throw new Error(`GitHub returned ${response.status}: ${(await response.text()).slice(0, 200)}`);
   }
@@ -86,9 +69,7 @@ export async function listOpenPullRequests(
     throw new Error(`More than ${pageSize} open pull requests`);
   }
   return {
-    changed: true,
-    etag: response.headers.get("etag"),
     pullRequests: parsePullRequests(await response.json(), repository),
-    rateLimit,
+    rateLimit: readRateLimit(response.headers),
   };
 }

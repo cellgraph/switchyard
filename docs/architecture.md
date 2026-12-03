@@ -6,7 +6,7 @@
 
 One Node.js process on the controller VM, run by systemd as `switchyard serve`. It needs no build step: Node.js runs the TypeScript sources directly.
 
-Every `sweepIntervalSeconds`, it lists open PRs in each enabled repository with one GitHub REST request. The request carries the ETag of the last listing, so an unchanged repository costs a `304` response. `reconcile` compares the listing with the PRs recorded in SQLite and tracks new or changed same-repository PRs. A tracked PR missing from the listing is no longer open. A failing repository is recorded and retried on the next sweep.
+Every `sweepIntervalSeconds`, it lists open PRs in each enabled repository with one GitHub REST request, and replaces that repository's open same-repository PRs in SQLite with the result. A failing repository is recorded, keeps its last listing, and is retried on the next sweep.
 
 | Command                    | Effect                                                     |
 | -------------------------- | ---------------------------------------------------------- |
@@ -19,7 +19,7 @@ The configuration file, at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.
 
 ## Scripts
 
-These scripts work on any Linux VM with systemd that's reachable over SSH with passwordless sudo. Values for a particular environment, and the script that creates its VMs, live in `switchyard-infra`.
+These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH with passwordless sudo. Values for a particular environment, and the script that creates its VMs, live in `switchyard-infra`.
 
 - `scripts/deploy HOST COMMIT CONFIG_JSON` installs the pinned Node.js and pnpm, copies the commit with `git archive`, installs its dependencies from a store shared by all releases, and restarts the service. It fails unless a sweep succeeds afterwards.
 - `scripts/provision-agent HOST ENV_FILE` installs Node.js, pnpm, pinned Claude Code and Codex CLIs, and Rex. It points `git` and `gh` at the configured GitHub host and installs the environment's global agent instructions as `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`. Provider logins are a one-time interactive step.

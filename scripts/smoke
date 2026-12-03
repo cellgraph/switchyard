@@ -20,18 +20,30 @@ on_agent() {
 }
 step() { printf '\n== %s\n' "$*"; }
 
-# Check that the controller reports PR NUMBER as open at HEAD, or as not open when HEAD is empty.
+# Wait until the running controller's own sweep reports PR NUMBER as open at HEAD, or as not
+# open when HEAD is empty. Fails after two sweep intervals.
 expect_status() {
-  ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$controller" switchyard reconcile
+  local interval start=$SECONDS deadline
+  interval=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$controller" cat /etc/switchyard/config.json |
+    node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).sweepIntervalSeconds')
+  deadline=$((start + 2 * interval + 30))
+  until reported "$@"; do
+    ((SECONDS < deadline)) || { reported "$1" "${2:-}" verbose; return 1; }
+    sleep 10
+  done
+  echo "Reported after $((SECONDS - start)) seconds"
+}
+reported() {
   ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$controller" switchyard status --json | node -e '
-    const [repo, number, head] = process.argv.slice(1);
+    const [repo, number, head, verbose] = process.argv.slice(1);
     const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const entry = status.repositories.find((r) => r.repository === repo);
     if (!entry) throw new Error(`${repo} is not enabled on the controller`);
     const pr = entry.openPullRequests.find((p) => p.number === Number(number));
     if (head ? pr?.headSha !== head : pr) {
-      throw new Error(`Expected #${number} ${head ? `open at ${head}` : "not open"}: ${JSON.stringify(entry)}`);
-    }' "$repo" "$1" "${2:-}"
+      if (verbose) console.error(`Expected #${number} ${head ? `open at ${head}` : "not open"}: ${JSON.stringify(entry)}`);
+      process.exit(1);
+    }' "$repo" "$1" "${2:-}" "${3:-}"
 }
 
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
@@ -48,7 +60,7 @@ on_agent open "$repo" "$branch" "$result"
 read -r number head clone < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result")
 echo "Opened #$number at $head"
 
-step "Controller reconciles and reports the PR at its head"
+step "The controller's periodic sweep reports the PR at its head"
 expect_status "$number" "$head"
 
 step "PR closes and the controller stops reporting it"

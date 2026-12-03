@@ -18,10 +18,14 @@ case $1 in
     number=${url##*/}
     gh pr review "$number" -R "$repo" --comment --body "Smoke test review."
     gh api "repos/$repo/commits/$(git rev-parse HEAD)/check-runs" --jq .total_count >/dev/null
-    if git push -q origin HEAD:main 2>/dev/null; then
+    if output=$(git push origin HEAD:main 2>&1); then
       echo "An agent could update main in $repo" >&2
       exit 1
     fi
+    # Only a ruleset rejection shows that the ruleset works. A network error or a
+    # non-fast-forward rejection would also fail the push.
+    grep -q GH013 <<<"$output" ||
+      { echo "The push to main failed without a ruleset rejection: $output" >&2; exit 1; }
     echo "$number $(git rev-parse HEAD) $work" >"$result"
     ;;
   close)

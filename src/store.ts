@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { RateLimit } from "./github.ts";
-import type { Change, TrackedPullRequest } from "./reconcile.ts";
+
+export type PullRequest = { number: number; headSha: string; draft: boolean };
 
 export type RepositoryRecord = {
   repository: string;
@@ -19,36 +20,26 @@ export class Store {
       PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS repositories (
         repository TEXT PRIMARY KEY,
-        etag TEXT,
-        swept_at TEXT,
+        swept_at TEXT NOT NULL,
         error TEXT,
         rate_limit INTEGER,
         rate_remaining INTEGER,
         rate_reset_at TEXT
       );
-      CREATE TABLE IF NOT EXISTS pull_requests (
+      CREATE TABLE IF NOT EXISTS open_pull_requests (
         repository TEXT NOT NULL,
         number INTEGER NOT NULL,
         head_sha TEXT NOT NULL,
         draft INTEGER NOT NULL,
-        open INTEGER NOT NULL,
-        updated_at TEXT NOT NULL,
         PRIMARY KEY (repository, number)
       );
     `);
   }
 
-  etag(repository: string): string | null {
-    const row = this.#db
-      .prepare("SELECT etag FROM repositories WHERE repository = ?")
-      .get(repository) as { etag: string | null } | undefined;
-    return row?.etag ?? null;
-  }
-
-  openPullRequests(repository: string): TrackedPullRequest[] {
+  openPullRequests(repository: string): PullRequest[] {
     const rows = this.#db
       .prepare(
-        "SELECT number, head_sha, draft FROM pull_requests WHERE repository = ? AND open = 1 ORDER BY number",
+        "SELECT number, head_sha, draft FROM open_pull_requests WHERE repository = ? ORDER BY number",
       )
       .all(repository) as { number: number; head_sha: string; draft: number }[];
     return rows.map((row) => ({
@@ -58,52 +49,29 @@ export class Store {
     }));
   }
 
-  /** Records a successful sweep. With an etag, the changes and etag are applied together. */
-  recordSweep(
-    repository: string,
-    rateLimit: RateLimit | null,
-    listing?: { etag: string | null; changes: Change[] },
-  ) {
-    const now = new Date().toISOString();
+  /** Replaces a repository's open PRs with the latest listing and records the sweep. */
+  recordSweep(repository: string, pullRequests: PullRequest[], rateLimit: RateLimit | null) {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
-      for (const change of listing?.changes ?? []) {
-        if (change.kind === "close") {
-          this.#db
-            .prepare(
-              "UPDATE pull_requests SET open = 0, updated_at = ? WHERE repository = ? AND number = ?",
-            )
-            .run(now, repository, change.number);
-        } else {
-          const pr = change.pullRequest;
-          this.#db
-            .prepare(
-              `INSERT INTO pull_requests (repository, number, head_sha, draft, open, updated_at)
-               VALUES (?, ?, ?, ?, 1, ?)
-               ON CONFLICT (repository, number) DO UPDATE SET
-                 head_sha = excluded.head_sha, draft = excluded.draft, open = 1, updated_at = excluded.updated_at`,
-            )
-            .run(repository, pr.number, pr.headSha, pr.draft ? 1 : 0, now);
-        }
+      this.#db.prepare("DELETE FROM open_pull_requests WHERE repository = ?").run(repository);
+      const insert = this.#db.prepare(
+        "INSERT INTO open_pull_requests (repository, number, head_sha, draft) VALUES (?, ?, ?, ?)",
+      );
+      for (const pr of pullRequests) {
+        insert.run(repository, pr.number, pr.headSha, pr.draft ? 1 : 0);
       }
       this.#db
         .prepare(
-          `INSERT INTO repositories (repository, etag, swept_at, error, rate_limit, rate_remaining, rate_reset_at)
-           VALUES (?, ?, ?, NULL, ?, ?, ?)
-           ON CONFLICT (repository) DO UPDATE SET
-             etag = CASE WHEN ? THEN excluded.etag ELSE etag END,
-             swept_at = excluded.swept_at, error = NULL,
-             rate_limit = excluded.rate_limit, rate_remaining = excluded.rate_remaining,
-             rate_reset_at = excluded.rate_reset_at`,
+          `INSERT OR REPLACE INTO repositories
+             (repository, swept_at, error, rate_limit, rate_remaining, rate_reset_at)
+           VALUES (?, ?, NULL, ?, ?, ?)`,
         )
         .run(
           repository,
-          listing?.etag ?? null,
-          now,
+          new Date().toISOString(),
           rateLimit?.limit ?? null,
           rateLimit?.remaining ?? null,
           rateLimit?.resetAt ?? null,
-          listing === undefined ? 0 : 1,
         );
       this.#db.exec("COMMIT");
     } catch (error) {
@@ -112,6 +80,7 @@ export class Store {
     }
   }
 
+  /** Records a failed sweep. The last successful listing stays in place. */
   recordError(repository: string, message: string) {
     this.#db
       .prepare(
@@ -128,7 +97,7 @@ export class Store {
       )
       .get(repository) as
       | {
-          swept_at: string | null;
+          swept_at: string;
           error: string | null;
           rate_limit: number | null;
           rate_remaining: number | null;

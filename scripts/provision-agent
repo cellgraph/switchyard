@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Provision an agent VM over SSH with Rex, Node.js, pnpm and pinned provider CLIs.
 # Usage: scripts/provision-agent HOST ENV_FILE
-#   HOST      SSH destination with passwordless sudo, running Linux with systemd
+#   HOST      SSH destination with passwordless sudo, running Ubuntu with systemd
 #   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME and GIT_USER_EMAIL
 #             (see scripts/remote/configure-agent.sh), and AGENT_INSTRUCTIONS: a Markdown
 #             file, relative to ENV_FILE, installed as both providers' global instructions
