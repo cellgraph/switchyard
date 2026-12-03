@@ -49,6 +49,13 @@ export type Action =
 
 /** The next step for one PR. Every workflow decision is made here. */
 export function decide(s: Situation): Action {
+  // A running turn's deadline holds even if the PR becomes a draft.
+  const last = s.turns.at(-1);
+  if (last?.state === "running") {
+    return s.now >= last.deadline
+      ? { kind: "interrupt", turnId: last.id }
+      : { kind: "wait", why: `${last.role} running` };
+  }
   if (s.paused) return { kind: "wait", why: "paused" };
   if (s.pr.draft) return { kind: "wait", why: "draft" };
 
@@ -65,12 +72,6 @@ export function decide(s: Situation): Action {
   const firstAttempts = (role: Role) =>
     s.turns.filter((turn) => turn.role === role && turn.attempt === 1).length;
 
-  const last = s.turns.at(-1);
-  if (last?.state === "running") {
-    return s.now >= last.deadline
-      ? { kind: "interrupt", turnId: last.id }
-      : { kind: "wait", why: `${last.role} running` };
-  }
   if (last?.state === "succeeded" && last.outcome === "blocked")
     return { kind: "pause", pause: "blocked" };
   if (last?.state === "succeeded" && last.outcome === "escalated") {

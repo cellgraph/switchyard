@@ -42,30 +42,32 @@ export class Rex {
       const session = (
         JSON.parse(await this.#rex("new", directory, "--json")) as { session_id: string }
       ).session_id;
-      // rex cp needs an existing parent, so turn directories live in the agent's home.
-      await this.#rex("cp", "-s", session, "-r", join(local, directory), ":");
-      // Turn directories older than a day are removed by later turns.
-      const script =
-        `find ~ -maxdepth 1 -name 'switchyard-turn-*' -mmin +1440 -exec rm -rf {} +; ` +
-        `cd ~/${directory} && { ${command}; }`;
-      const created = JSON.parse(
-        await this.#rex(
-          "run",
-          "-s",
-          session,
-          "--focus=false",
-          "--label",
-          "turn",
-          "--json",
-          "--",
-          "bash",
-          "-c",
-          script,
-        ),
-      ) as { block_ids: string[] };
-      const block = created.block_ids[0];
-      if (block === undefined) throw new Error("Rex created no block for the turn");
-      return { session, block };
+      try {
+        // rex cp needs an existing parent, so turn directories live in the agent's home.
+        await this.#rex("cp", "-s", session, "-r", join(local, directory), ":");
+        const created = JSON.parse(
+          await this.#rex(
+            "run",
+            "-s",
+            session,
+            "--focus=false",
+            "--label",
+            "turn",
+            "--json",
+            "--",
+            "bash",
+            "-c",
+            `cd ~/${directory} && { ${command}; }`,
+          ),
+        ) as { block_ids: string[] };
+        const block = created.block_ids[0];
+        if (block === undefined) throw new Error("Rex created no block for the turn");
+        return { session, block };
+      } catch (error) {
+        // The controller hasn't recorded the session yet, so nothing else would close it.
+        await this.kill(session).catch(() => {});
+        throw error;
+      }
     } finally {
       await rm(local, { recursive: true, force: true });
     }

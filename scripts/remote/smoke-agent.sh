@@ -50,13 +50,19 @@ JS
     echo "$number $head $work" >"$result"
     ;;
   reviewed)
-    # The PR is still at HEAD, and an agent review on GitHub covers that commit.
+    # The PR is still at HEAD, an agent review on GitHub covers that commit, and the planted
+    # defect is fixed there.
     repo=$2 number=$3 head=$4 login=$5
     current=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
     [[ $current == "$head" ]] || { echo "#$number moved to $current" >&2; exit 1; }
     reviews=$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
       --jq "[.[] | select(.user.login == \"$login\" and .commit_id == \"$head\")] | length")
     ((reviews > 0)) || { echo "No review by $login on $head" >&2; exit 1; }
+    fixed=$(mktemp -d)
+    gh api "repos/$repo/contents/max.mjs?ref=$head" --jq .content | base64 -d >"$fixed/max.mjs"
+    node -e 'import(process.argv[1]).then((m) => process.exit(m.max([2, 3]) === 3 ? 0 : 1))' \
+      "$fixed/max.mjs" || { echo "max is still wrong at $head" >&2; exit 1; }
+    rm -rf "$fixed"
     ;;
   close)
     gh pr close "$3" -R "$2"

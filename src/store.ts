@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { AgentResult, Role } from "./agents.ts";
 import type { Pause, Turn, TurnState } from "./decide.ts";
-import type { Checks, OpenPullRequest, RateLimit } from "./github.ts";
+import type { OpenPullRequest, RateLimit } from "./github.ts";
 import type { Reason } from "./prompts.ts";
 
 export type RepositoryRecord = { repository: string; sweptAt: string | null; error: string | null };
@@ -31,7 +31,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 2;
+const schemaVersion = 3;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -99,12 +99,6 @@ export class Store {
         outcome TEXT NOT NULL,
         turn_id INTEGER NOT NULL,
         PRIMARY KEY (repository, number, review_id)
-      );
-      CREATE TABLE IF NOT EXISTS checks (
-        repository TEXT NOT NULL,
-        head_sha TEXT NOT NULL,
-        result TEXT NOT NULL,
-        PRIMARY KEY (repository, head_sha)
       );
     `);
   }
@@ -356,19 +350,5 @@ export class Store {
       .get(repository, number, headSha) as
       { outcome: "clean" | "findings"; turn_id: number } | undefined;
     return row ? { outcome: row.outcome, turnId: row.turn_id } : null;
-  }
-
-  /** Only finished CI is kept, so a pending head is read again on the next sweep. */
-  recordChecks(repository: string, headSha: string, result: Exclude<Checks, "pending">) {
-    this.#db
-      .prepare("INSERT OR REPLACE INTO checks (repository, head_sha, result) VALUES (?, ?, ?)")
-      .run(repository, headSha, result);
-  }
-
-  checks(repository: string, headSha: string): Exclude<Checks, "pending"> | null {
-    const row = this.#db
-      .prepare("SELECT result FROM checks WHERE repository = ? AND head_sha = ?")
-      .get(repository, headSha) as { result: "passed" | "failed" } | undefined;
-    return row?.result ?? null;
   }
 }

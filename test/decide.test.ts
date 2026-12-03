@@ -67,6 +67,14 @@ const cases: [string, Partial<Situation>, Action][] = [
     { turns: [turn({ id: 50, state: "running", outcome: null, deadline: earlier })] },
     { kind: "interrupt", turnId: 50 },
   ],
+  [
+    "a running turn past its deadline is interrupted after the PR becomes a draft",
+    {
+      pr: { headSha: head, draft: true },
+      turns: [turn({ id: 51, state: "running", outcome: null, deadline: earlier })],
+    },
+    { kind: "interrupt", turnId: 51 },
+  ],
 
   // Retries
   [
@@ -119,7 +127,7 @@ const cases: [string, Partial<Situation>, Action][] = [
     dispatch("reviewer", "review"),
   ],
   [
-    "a review of an older head doesn't count",
+    "a new head with no review of its own gets one, even after a review of an older head",
     { turns: [turn({ headSha: older })], review: null },
     dispatch("reviewer", "review"),
   ],

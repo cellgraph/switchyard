@@ -8,7 +8,7 @@ import {
 } from "./agents.ts";
 import type { Config } from "./config.ts";
 import { type Action, decide } from "./decide.ts";
-import type { Checks, GitHub } from "./github.ts";
+import type { Checks, GitHub, OpenPullRequest } from "./github.ts";
 import { notification, send } from "./notify.ts";
 import { prompt } from "./prompts.ts";
 import type { Rex } from "./rex.ts";
@@ -55,24 +55,23 @@ export class Controller {
     }
   }
 
-  /** Reads each enabled repository's open PRs and ends the workflows of closed ones. */
+  /**
+   * Reads each enabled repository's open PRs and ends the workflows of closed ones. A repository
+   * removed from the configuration ends all its workflows.
+   */
   async readRepositories() {
+    const enabled = new Set(this.#config.repositories);
+    for (const repository of new Set(this.#store.workflows().map((w) => w.repository))) {
+      if (!enabled.has(repository)) this.#record(repository, []);
+    }
     for (const repository of this.#config.repositories) {
       try {
-        const pullRequests = await this.#github.openPullRequests(repository);
         // PRs from forks aren't eligible for the workflow.
-        const ended = this.#store.recordSweep(
+        const pullRequests = await this.#github.openPullRequests(repository);
+        this.#record(
           repository,
           pullRequests.filter((pr) => pr.sameRepository),
         );
-        for (const workflow of ended) {
-          for (const turn of this.#store.runningTurns()) {
-            if (turn.repository === repository && turn.number === workflow.number) {
-              await this.#stop(turn, "The PR closed");
-            }
-          }
-          log({ event: "workflow_ended", repository, number: workflow.number });
-        }
       } catch (error) {
         this.#store.recordError(repository, message(error));
         log({ event: "sweep_failed", repository, error: message(error) });
@@ -82,15 +81,29 @@ export class Controller {
     }
   }
 
-  /** Kills a turn and records it as unknown, so its workflow retries it if it still applies. */
-  async #stop(turn: TurnRecord, reason: string) {
-    this.#store.finishTurn(turn.id, "unknown", null, reason);
-    log({ event: "turn_stopped", turn: turn.id, reason });
-    if (turn.session !== null) await this.#rex.kill(turn.session);
+  /** Records a repository's open PRs. Settling stops the running turns of ended workflows. */
+  #record(repository: string, pullRequests: OpenPullRequest[]) {
+    for (const workflow of this.#store.recordSweep(repository, pullRequests)) {
+      log({ event: "workflow_ended", repository, number: workflow.number });
+    }
   }
 
-  /** Records the outcome of a turn whose block has closed. */
+  /**
+   * Kills a turn and records it as unknown, so its workflow retries it if it still applies. If
+   * the kill fails, the turn stays running and a later sweep stops it again.
+   */
+  async #stop(turn: TurnRecord, reason: string) {
+    if (turn.session !== null) await this.#rex.kill(turn.session);
+    this.#store.finishTurn(turn.id, "unknown", null, reason);
+    log({ event: "turn_stopped", turn: turn.id, reason });
+  }
+
+  /** Records the outcome of a turn whose block has closed, and stops turns of ended workflows. */
   async #settle(turn: TurnRecord) {
+    if (!this.#store.workflows(turn.repository).some((w) => w.number === turn.number)) {
+      await this.#stop(turn, "The workflow ended");
+      return;
+    }
     // A turn without a session was interrupted while it started.
     if (turn.session === null || turn.block === null) {
       this.#store.finishTurn(turn.id, "unknown", null, "The turn didn't start");
@@ -157,7 +170,9 @@ export class Controller {
   }
 
   async #advance(workflow: Workflow) {
-    let checks: Checks | null = this.#store.checks(workflow.repository, workflow.headSha);
+    // CI is read fresh whenever it decides the next step, because a rerun job can change its
+    // result without a new head.
+    let checks: Checks | null = null;
     // Reading checks or interrupting a turn changes the situation, so decide again.
     for (let step = 0; step < 3; step++) {
       const turns = this.#store.turns(workflow);
@@ -175,8 +190,6 @@ export class Controller {
       if (action.kind === "read-checks") {
         checks = await this.#github.checks(workflow.repository, workflow.headSha);
         if (this.#github.rateLimit !== null) this.#store.recordRateLimit(this.#github.rateLimit);
-        if (checks !== "pending")
-          this.#store.recordChecks(workflow.repository, workflow.headSha, checks);
         continue;
       }
       if (action.kind === "interrupt") {

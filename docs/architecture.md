@@ -8,8 +8,8 @@ One Node.js process on the controller VM, run by systemd as `switchyard serve`. 
 
 Every `sweepIntervalSeconds`, a sweep:
 
-1. Lists open PRs in each enabled repository with one GitHub REST request. Each open, same-repository PR has a workflow. A closed PR's workflow ends and its running turn is stopped.
-2. Settles turns whose Rex block has closed. It copies the turn's output back, parses it, and for a Reviewer checks that GitHub shows the named review by `agentLogin` on the commit it names.
+1. Lists open PRs in each enabled repository with one GitHub REST request. Each open, same-repository PR has a workflow. The workflow ends when its PR closes or its repository is no longer enabled.
+2. Stops the running turns of ended workflows, and settles turns whose Rex block has closed. It copies the turn's output back, parses it, and for a Reviewer checks that GitHub shows the named review by `agentLogin` on the commit it names.
 3. Takes each workflow's next step, chosen by one pure function, `decide` in `src/decide.ts`.
 4. Sends notifications for newly paused workflows.
 
@@ -23,11 +23,11 @@ A failed, unknown or timed-out turn on an unchanged head is retried as a fresh a
 
 ### Turns
 
-A turn runs `claude -p` or `codex exec` with JSON output on the agent VM through Rex, as configured for each role. The controller creates a Rex session, copies the prompt and result schema into `~/switchyard-turn-ID`, runs the CLI in a block, and copies the directory back once the block has closed. Then it kills the session. A turn past `turnTimeoutMinutes` is killed and counts as unknown. At most `maxConcurrentTurns` run at once.
+A turn runs `claude -p` or `codex exec` with JSON output on the agent VM through Rex, as configured for each role. The controller creates a Rex session, copies the prompt and result schema into `~/switchyard-turn-ID`, runs the CLI in a block, and copies the directory back once the block has closed. Then it kills the session. Turn directories stay on the agent VM until [Plan 008](plans/008-agent-vm-housekeeping.md) adds retention. A turn past `turnTimeoutMinutes` is killed and counts as unknown. At most `maxConcurrentTurns` run at once.
 
 ### GitHub rate limit
 
-The controller's read-only integration and the agents' integrations act as one GitHub App installation, so they share its hourly limit. The controller records the remaining count from every response. Below `rateFloor`, it starts no turns and reads no checks until the limit resets. A sweep reads checks only for PRs that are waiting on CI, and keeps finished results for each head.
+The controller's read-only integration and the agents' integrations act as one GitHub App installation, so they share its hourly limit. The controller records the remaining count from every response. Below `rateFloor`, it starts no turns and reads no checks until the limit resets. A sweep reads checks only for PRs whose head has a clean review, once each sweep, because a rerun job can change a head's result.
 
 ## Commands
 
@@ -60,6 +60,6 @@ These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH w
 - `scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO`:
   1. An agent opens a PR with a planted defect, sees the fixture's CI pass on its commit, and is refused on the default branch.
   2. The controller reports the PR at its head.
-  3. Review and revision bring it to a ready head. GitHub shows an agent review of that head, and no turn sessions are left in Rex.
+  3. Review and revision bring it to a new, ready head, where the defect is fixed. GitHub shows an agent review of that head, and no turn sessions are left in Rex.
   4. After the PR closes, the controller stops reporting it.
 - `node scripts/rex-soak.ts REX_SERVER [COUNT]` runs 100 no-op turns through the controller's Rex runner and checks that the agent's Rex server ends with the sessions it started with.

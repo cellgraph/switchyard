@@ -86,6 +86,8 @@ step "Review and revision bring the PR to a ready head without the operator"
 start=$SECONDS
 ready=$(expect_status "$number" ready "" 60)
 echo "Ready at $ready after $(((SECONDS - start) / 60)) minutes"
+# The planted defect means a ready PR must have been revised.
+[[ $ready != "$head" ]] || { echo "#$number became ready without a revision" >&2; exit 1; }
 on_agent reviewed "$repo" "$number" "$ready" "$login"
 on_controller switchyard status
 left=$(turn_sessions)
