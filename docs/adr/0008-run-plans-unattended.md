@@ -1,6 +1,7 @@
 # ADR-0008: Run plans unattended
 
 - Status: Accepted
+- Current status: [ADR-0009](0009-controller-writes-and-repository-rules.md#superseded) supersedes the controller's read-only GitHub access and the required-CI merge gate.
 - Date: 2026-12-02
 - Supersedes: parts of [ADR-0006](0006-orchestrate-through-native-tools.md) listed below, and [ADR-0007](0007-graceful-controller-shutdown.md)
 
