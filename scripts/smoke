@@ -3,9 +3,10 @@
 # Usage: scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO
 #   The agent VM's Rex server must be in this workstation's Rex hosts under the first label of
 #   AGENT_HOST, as scripts/provision-agent adds it. FIXTURE_REPO must be enabled in the
-#   controller's configuration and have a ruleset that keeps apps off its default branch.
+#   controller's configuration, run CI on pull requests, and have a ruleset that keeps apps off
+#   its default branch. The controller runs real agent turns on the PR, so it takes a while.
 set -euo pipefail
-[[ $# == 3 ]] || { sed -n 2,6p "$0" >&2; exit 2; }
+[[ $# == 3 ]] || { sed -n 2,7p "$0" >&2; exit 2; }
 controller=$1 agent=$2 repo=$3
 label=${agent%%.*}
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,42 +14,60 @@ branch=smoke/$(date -u +%Y%m%d-%H%M%S)
 script=/tmp/switchyard-smoke.sh result=/tmp/switchyard-smoke-result
 log=/tmp/switchyard-smoke.log
 session=
+on_controller() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$controller" "$@"; }
 on_agent() {
   rex -S "$label" run -s "$session" --wait --focus=false --label smoke -- \
     bash -c 'bash "$0" "$@" >>'"$log"' 2>&1' "$script" "$@" ||
     { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$log" >&2; return 1; }
 }
 step() { printf '\n== %s\n' "$*"; }
+config() {
+  on_controller cat /etc/switchyard/config.json |
+    node -p "JSON.parse(require('fs').readFileSync(0, 'utf8'))[process.argv[1]]" "$1"
+}
 
-# Wait until the running controller's own sweep reports PR NUMBER as open at HEAD, or as not
-# open when HEAD is empty. Fails after two sweep intervals.
+# Wait until the running controller's own sweeps report PR NUMBER in STATE: "open" at HEAD,
+# "ready" at the PR's head, or "closed". Prints the head. Fails after MINUTES.
 expect_status() {
-  local interval start=$SECONDS deadline
-  interval=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$controller" cat /etc/switchyard/config.json |
-    node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).sweepIntervalSeconds')
-  deadline=$((start + 2 * interval + 30))
-  until reported "$@"; do
-    ((SECONDS < deadline)) || { reported "$1" "${2:-}" verbose; return 1; }
-    sleep 10
+  local number=$1 state=$2 head=${3:-} minutes=$4 deadline
+  deadline=$((SECONDS + minutes * 60))
+  until reported "$number" "$state" "$head"; do
+    ((SECONDS < deadline)) || { reported "$number" "$state" "$head" verbose >&2; return 1; }
+    sleep 15
   done
-  echo "Reported after $((SECONDS - start)) seconds"
 }
 reported() {
-  ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$controller" switchyard status --json | node -e '
-    const [repo, number, head, verbose] = process.argv.slice(1);
+  on_controller switchyard status --json | node -e '
+    const [repo, number, state, head, verbose] = process.argv.slice(1);
     const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const entry = status.repositories.find((r) => r.repository === repo);
     if (!entry) throw new Error(`${repo} is not enabled on the controller`);
-    const pr = entry.openPullRequests.find((p) => p.number === Number(number));
-    if (head ? pr?.headSha !== head : pr) {
-      if (verbose) console.error(`Expected #${number} ${head ? `open at ${head}` : "not open"}: ${JSON.stringify(entry)}`);
+    const pr = entry.workflows.find((w) => w.number === Number(number));
+    const lastReview = pr?.turns.filter((t) => t.role === "reviewer" && t.state === "succeeded").at(-1);
+    const ok =
+      state === "closed" ? !pr
+      : state === "open" ? pr?.headSha === head
+      : pr?.state === "ready" && lastReview?.outcome === "clean" && lastReview.headSha === pr.headSha;
+    if (ok && state === "ready") console.log(pr.headSha);
+    if (!ok) {
+      if (pr?.state.startsWith("paused")) {
+        console.error(`#${number} paused: ${JSON.stringify(pr)}`);
+        process.exit(2);
+      }
+      if (verbose) console.error(`Expected #${number} ${state}: ${JSON.stringify(pr ?? entry)}`);
       process.exit(1);
-    }' "$repo" "$1" "${2:-}" "${3:-}"
+    }' "$repo" "$@" || { (($? == 2)) && exit 1; return 1; }
+}
+turn_sessions() {
+  rex -S "$label" ls --json | node -p '
+    JSON.parse(require("fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label.startsWith("switchyard-turn-")).length'
 }
 
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
+interval=$(config sweepIntervalSeconds)
+login=$(config agentLogin)
 
-step "Agent clones, pushes, opens a PR, reviews it, reads checks, and is refused on main"
+step "Agent clones, pushes, opens a PR, reviews it, sees CI pass on its commit, and is refused on main"
 number=
 cleanup() {
   [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" "$clone" || true
@@ -61,11 +80,20 @@ read -r number head clone < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=acce
 echo "Opened #$number at $head"
 
 step "The controller's periodic sweep reports the PR at its head"
-expect_status "$number" "$head"
+expect_status "$number" open "$head" $(((2 * interval + 59) / 60))
+
+step "Review and revision bring the PR to a ready head without the operator"
+start=$SECONDS
+ready=$(expect_status "$number" ready "" 60)
+echo "Ready at $ready after $(((SECONDS - start) / 60)) minutes"
+on_agent reviewed "$repo" "$number" "$ready" "$login"
+on_controller switchyard status
+left=$(turn_sessions)
+((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
 
 step "PR closes and the controller stops reporting it"
 on_agent close "$repo" "$number" "$branch" "$clone"
 closed=$number number=
-expect_status "$closed"
+expect_status "$closed" closed "" $(((2 * interval + 59) / 60))
 
 printf '\nSmoke test passed.\n'

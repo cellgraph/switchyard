@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
 # Runs on the agent VM in a Rex block, as an agent would, with the agent's GitHub access.
-# Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | close REPO PR_NUMBER BRANCH CLONE
+# Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | reviewed REPO PR_NUMBER HEAD LOGIN
+#        | close REPO PR_NUMBER BRANCH CLONE
 set -euo pipefail
+
+# Prints passed, failed or pending for all check runs on a commit; none counts as pending.
+checks() {
+  gh api "repos/$1/commits/$2/check-runs" --jq '
+    if .total_count == 0 or any(.check_runs[]; .status != "completed") then "pending"
+    elif all(.check_runs[]; .conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped") then "passed"
+    else "failed" end'
+}
+
 case $1 in
   open)
     repo=$2 branch=$3 result=$4
@@ -9,15 +19,26 @@ case $1 in
     git clone -q "https://github.com/$repo.git" "$work"
     cd "$work"
     git switch -q -c "$branch"
-    date -u >smoke.txt
-    git add smoke.txt
-    git commit -q -m "test: Switchyard smoke $branch"
+    # A deliberate defect for the Reviewer to find and the Implementer to fix.
+    cat >max.mjs <<'JS'
+export function max(values) {
+  return Math.min(...values);
+}
+JS
+    git add max.mjs
+    git commit -q -m "feat: add max ($branch)"
     git push -q -u origin "$branch"
-    url=$(gh pr create -R "$repo" --base main --head "$branch" --title "Smoke $branch" \
-      --body "Opened by the Switchyard smoke test. It closes this PR when it finishes.")
+    url=$(gh pr create -R "$repo" --base main --head "$branch" --title "Add max ($branch)" \
+      --body "Adds max(values), returning the largest value. Opened by the Switchyard smoke test, which closes it when it finishes.")
     number=${url##*/}
-    gh pr review "$number" -R "$repo" --comment --body "Smoke test review."
-    gh api "repos/$repo/commits/$(git rev-parse HEAD)/check-runs" --jq .total_count >/dev/null
+    head=$(git rev-parse HEAD)
+    gh pr review "$number" -R "$repo" --comment --body "Smoke test: agents can post reviews."
+    for _ in $(seq 60); do
+      state=$(checks "$repo" "$head")
+      [[ $state == pending ]] || break
+      sleep 10
+    done
+    [[ $state == passed ]] || { echo "The fixture's checks on $head are $state" >&2; exit 1; }
     if output=$(git push origin HEAD:main 2>&1); then
       echo "An agent could update main in $repo" >&2
       exit 1
@@ -26,7 +47,16 @@ case $1 in
     # non-fast-forward rejection would also fail the push.
     grep -q GH013 <<<"$output" ||
       { echo "The push to main failed without a ruleset rejection: $output" >&2; exit 1; }
-    echo "$number $(git rev-parse HEAD) $work" >"$result"
+    echo "$number $head $work" >"$result"
+    ;;
+  reviewed)
+    # The PR is still at HEAD, and an agent review on GitHub covers that commit.
+    repo=$2 number=$3 head=$4 login=$5
+    current=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
+    [[ $current == "$head" ]] || { echo "#$number moved to $current" >&2; exit 1; }
+    reviews=$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
+      --jq "[.[] | select(.user.login == \"$login\" and .commit_id == \"$head\")] | length")
+    ((reviews > 0)) || { echo "No review by $login on $head" >&2; exit 1; }
     ;;
   close)
     gh pr close "$3" -R "$2"
