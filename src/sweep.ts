@@ -46,8 +46,7 @@ export class Controller {
     }
     // After the workflows, so an increment merged in this sweep starts the next one at once.
     for (const plan of this.#store.plans()) {
-      // A starting plan has no branch yet, or `plan start` hasn't confirmed it.
-      if (plan.state === "starting" || !this.#open.has(plan.repository)) continue;
+      if (!this.#open.has(plan.repository)) continue;
       await this.#attempt(`advance ${plan.repository} ${plan.branch}`, () =>
         this.#advancePlan(plan),
       );
@@ -109,7 +108,6 @@ export class Controller {
    */
   async #readPlans(repository: string, pullRequests: OpenPullRequest[]) {
     for (const plan of this.#store.plans(repository)) {
-      if (plan.state === "starting") continue;
       if (plan.pr !== null) {
         if (!pullRequests.some((pr) => pr.number === plan.pr!.number)) {
           this.#store.endPlan(repository, plan.branch);

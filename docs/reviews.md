@@ -2,7 +2,7 @@
 
 ## Risk-based review
 
-Aim for software that is reliable and maintainable enough for its expected use. Reviewers establish whether a defect exists. Adjudicators decide whether the defect warrants correction before acceptance. A technically valid finding can be nonblocking.
+Aim for software that is reliable and maintainable enough for its expected use. The Reviewer decides whether a defect blocks. The Implementer fixes blocking findings or replies with reasons. There is no Adjudicator. [ADR-0008](adr/0008-run-plans-unattended.md)
 
 Assess findings in light of the actual operating environment, expected usage and trust boundaries. Weigh four factors together.
 
@@ -23,37 +23,41 @@ Judge findings against how Switchyard actually runs:
 - duplicate agent work is acceptable
 - reconciliation after restart, and retrying a turn, are the recovery mechanisms
 
-A state that the next sweep or retry corrects is not a defect. A crash or signal arriving at one exact moment is not normal operation. [ADR-0008](adr/0008-run-plans-unattended.md)
+Normal operation is the expected path plus ordinary retries and restarts. These are not normal operation unless they have been observed in practice:
 
-### Reviewer responsibilities
+- a crash or signal arriving at one exact moment
+- a lost or duplicated API response
+- an operator or another tool acting between two reads
+- a fault injected or simulated to reproduce a finding
 
-Report concrete, actionable defects with consequential effects. Each finding states three things:
+A state that the next sweep or retry corrects is not a defect. Neither is an error the operator sees and resolves by running the command again.
 
-- **Trigger:** how it happens in normal operation
-- **Observed effect:** what the operator would see
-- **Recovery:** whether the next reconciliation or retry corrects it
-
-Distinguish correctness defects from optional improvements. Avoid speculative hardening and obscure scenarios with negligible practical impact.
-
-For tests, ask whether each one would fail if the behavior broke. A test that can't fail, or that tests mechanism rather than behavior, is a finding. [Testing guide](testing.md)
-
-Report unneeded mechanism as a finding. This includes new states, flags, tables, guards, options or procedures that the increment's Done-when checks don't require, and places where a simpler approach would satisfy them.
-
-### Adjudicator responsibilities
-
-Independently evaluate the evidence and explain how the risk and correction cost support the disposition. Correction cost includes the permanent cost of the mechanism a fix adds. Prefer fixes that remove code.
+### Blocking findings
 
 A finding blocks only when both of these hold:
 
 - its trigger occurs in normal operation
-- reconciliation or retry does not recover from it
+- reconciliation, retry or rerunning the command does not recover from it
 
-Otherwise reject or defer it.
+Correction cost includes the permanent cost of the mechanism a fix adds. Prefer fixes that remove code. A new state, column, option or protocol to cover a rare case usually costs more than the case.
 
-- **Accept** findings that warrant correction before acceptance.
-- **Reject** unsupported or immaterial findings.
-- **Defer** worthwhile, nonblocking improvements.
-- **Escalate** consequential tradeoffs that require operator judgment.
+### Reviewer responsibilities
+
+Post only blocking findings, each as an inline comment that states three things:
+
+- **Trigger:** how it happens in normal operation
+- **Observed effect:** what the operator would see
+- **Recovery:** why the next reconciliation, retry or rerun doesn't correct it
+
+Put optional improvements in the review body: at most three, one line each. Don't report speculative hardening or obscure scenarios. Reason from the code as it runs. Don't build fault injections or simulated API failures to produce a finding.
+
+For tests, ask whether each one would fail if the behavior broke. A test that can't fail, or that tests mechanism rather than behavior, is a finding. [Testing guide](testing.md)
+
+Unneeded mechanism is a blocking finding. This includes new states, flags, tables, guards, options or procedures that the increment's Done-when checks don't require, mechanism added to fix an earlier finding, and places where a simpler approach would satisfy them.
+
+### Implementer responsibilities
+
+Fix each blocking finding with the smallest change that removes its trigger, or reply on its thread with reasons when it doesn't meet the blocking rule. If the suggested fix adds mechanism, look for a simpler one and say which you chose. Act on an optional improvement only when it makes the code smaller or simpler. Otherwise leave it without a reply. Escalate tradeoffs that need the operator's judgment.
 
 ### Review progression
 

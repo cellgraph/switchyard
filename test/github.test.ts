@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  parseBranchNames,
   parseChecksFailed,
   parsePullRequest,
   parsePullRequests,
@@ -22,8 +21,6 @@ const checkRuns = fixture("check-runs.json") as { check_runs: Record<string, unk
 const merged = fixture("pull-merged.json") as Record<string, unknown>;
 // A real GET /repos/cellgraph/switchyard-phase-d-fixture.
 const repository = fixture("repository.json");
-// A real GET commits/{sha}/branches-where-head.
-const branchesAtHead = fixture("branches-where-head.json");
 
 describe("parsePullRequests", () => {
   it.each([
@@ -98,16 +95,5 @@ describe("parseRepository", () => {
       defaultBranch: "main",
       url: "https://github.com/cellgraph/switchyard-phase-d-fixture",
     });
-  });
-});
-
-describe("parseBranchNames", () => {
-  it("reads the branches at a commit", () => {
-    expect(parseBranchNames(branchesAtHead)).toEqual(["main"]);
-    expect(parseBranchNames([])).toEqual([]);
-  });
-
-  it("rejects an unexpected shape", () => {
-    expect(() => parseBranchNames({ message: "Not Found" })).toThrow();
   });
 });

@@ -25,34 +25,51 @@ const retry =
   "An earlier attempt at this turn may have partly completed it. Before you start, check the " +
   "PR branch, its reviews and its comments for work that attempt already did, and don't repeat it.";
 
-/** Names the requirements a plan PR is reviewed against. */
-function planScope(turn: TurnContext) {
+/** The blocking rule from the review guide, which a target repository may not have. */
+const blocking =
+  "Normal operation is the expected path plus ordinary retries and restarts. These don't count " +
+  "unless they've been seen in practice: a crash at one exact moment, a lost or duplicated API " +
+  "response, an operator or another tool acting between two reads, and a simulated fault. A " +
+  "finding blocks only when its trigger occurs in normal operation and the next reconciliation, " +
+  "retry or rerun of a command doesn't recover from it. An error the operator sees and fixes by " +
+  "running the command again counts as recovered.";
+
+/** Names the requirements a plan's PR is held to, for the role that works on it. */
+function planScope(role: Role, turn: TurnContext) {
   const plan = turn.plan;
   if (plan === null) return "";
   const where = `the plan ${plan.path} as it is now on ${plan.defaultBranch}: ${plan.url}`;
-  return plan.increment === null
-    ? `This PR brings all of ${where} to ${plan.defaultBranch}. Review it against the whole plan. Its Goal and Done-when checks are the requirements.\n\n`
-    : `This PR implements increment ${plan.increment} of ${where}. Review it against that increment. Its Goal and Done-when checks are the requirements: report a check the change doesn't meet, and don't report requirements the increment doesn't state.\n\n`;
+  if (plan.increment === null) {
+    const action = role === "reviewer" ? " Review it against the whole plan." : "";
+    return `This PR brings all of ${where} to ${plan.defaultBranch}.${action} The plan's Goal and Done-when checks are the requirements.\n\n`;
+  }
+  const action =
+    role === "reviewer"
+      ? "Review it against that increment. Its Goal and Done-when checks are the requirements: report a check the change doesn't meet, and don't report requirements the increment doesn't state."
+      : "Its Goal and Done-when checks are the requirements. A finding that asks for more than the increment states doesn't block: reply that it's out of scope.";
+  return `This PR implements increment ${plan.increment} of ${where}. ${action}\n\n`;
 }
 
 function reviewer(turn: TurnContext) {
   return `You are the Reviewer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
-${planScope(turn)}Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${untrusted}
+${planScope("reviewer", turn)}Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${untrusted}
 
 If earlier reviews exist, this is a follow-up round. Read them and the replies to their findings. Verify the corrections and look for regressions. Close findings answered with reasons you accept. Raise a finding again, or a new one, only if it would block.
 
-Report concrete, actionable defects with consequential effects. Each finding states:
+Report only blocking findings. ${blocking} Reason from the code as it runs: don't build fault injections or simulated API failures to produce a finding.
+
+Unneeded mechanism is a blocking finding, including mechanism added to fix an earlier finding. For tests, ask whether each one would fail if the behavior broke.
+
+Each blocking finding states:
 - Trigger: how it happens in normal operation
 - Observed effect: what the operator would see
-- Recovery: whether the next reconciliation or retry corrects it
+- Recovery: why the next reconciliation, retry or rerun doesn't correct it
 
-Report unneeded mechanism as a finding. Don't report speculative hardening or obscure scenarios with negligible impact. For tests, ask whether each one would fail if the behavior broke.
-
-Publish exactly one GitHub review with commit_id ${turn.headSha} and event COMMENT, using \`gh api repos/${turn.repository}/pulls/${turn.number}/reviews\`. Put each finding in an inline comment on the line it concerns. With no findings, still publish the review, and say in its body that the review is clean.
+Publish exactly one GitHub review with commit_id ${turn.headSha} and event COMMENT, using \`gh api repos/${turn.repository}/pulls/${turn.number}/reviews\`. Put each blocking finding in an inline comment on the line it concerns, and nothing else in inline comments. Put optional improvements in the review body: at most three, one line each. With no blocking findings, still publish the review, and say in its body that the review is clean.
 
 Finish with:
-- outcome: "clean" if your review has no findings, "findings" if it has any, or "blocked" if you couldn't review the change
+- outcome: "clean" if your review has no blocking findings, "findings" if it has any, or "blocked" if you couldn't review the change
 - headSha: the commit you reviewed
 - reviewId: the ID of the review you published, or null if blocked
 - summary: one or two sentences, saying why if you're blocked
@@ -63,10 +80,10 @@ function implementer(turn: TurnContext) {
   const task =
     turn.reason === "ci"
       ? `The PR's checks failed on head ${turn.headSha}. Read the failing check runs and their logs, then fix the cause.`
-      : `Read the latest review of head ${turn.headSha} and its findings. Fix each finding, or reply on its comment thread with your reasons for not fixing it.`;
+      : `Read the latest review of head ${turn.headSha} and its findings. Fix each blocking finding with the smallest change that removes its trigger, or reply on its comment thread with your reasons when it doesn't meet the blocking rule. ${blocking} If a finding's suggested fix adds mechanism, look for a simpler one and say in your reply which you chose. Act on an optional improvement in the review body only when it makes the code smaller or simpler. Otherwise leave it without a reply.`;
   return `You are the Implementer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
-${task} ${untrusted}
+${planScope("implementer", turn)}${task} ${untrusted}
 
 Work in a fresh clone on the PR's branch. Run the repository's checks before you push, and push your commits to the PR branch. Don't force-push, don't push to any other branch, and don't merge.
 
@@ -103,7 +120,7 @@ The plan runs on the branch ${turn.branch}, where earlier increments are already
 ${turn.text}
 </increment>
 
-The Goal and Done-when checks are the requirements. Don't add others: if you think one is missing, propose it as an open question in the PR description. Read the whole plan and the repository's own agent instructions (such as AGENTS.md) for context.
+The Goal and Done-when checks are the requirements. Don't add others: if you think one is missing, propose it as an open question in the PR description. Read the whole plan at the URL above, as it is now on ${turn.defaultBranch}, and the repository's own agent instructions (such as AGENTS.md) for context. The copy on ${turn.branch} may be older.
 
 Work in a fresh clone, on the branch ${head}: Switchyard finds this increment's pull request by that branch name, so use it even if the repository names branches differently. Create it from ${turn.branch} if it doesn't exist. If it exists, an earlier attempt made it: build on its work if it's sound, or reset it to ${turn.branch} if it isn't. Run the repository's checks before you push. Then open a pull request from ${head}, not a draft, with base ${turn.branch}, unless one is already open. Its description gives the design, how each Done-when check is met, and any open questions. Don't push to ${turn.branch} or ${turn.defaultBranch}, don't merge or rebase either of them, and don't merge the pull request: Switchyard merges it after review.
 

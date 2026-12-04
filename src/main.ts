@@ -123,48 +123,36 @@ switch (command) {
       }
       break;
     }
-    const recorded = store.plans(repository).find((plan) => plan.branch === branch);
-    if (recorded !== undefined && recorded.state !== "starting") {
+    if (store.plans(repository).some((plan) => plan.branch === branch)) {
       console.error(`${path} is already running in ${repository}`);
       process.exitCode = 1;
       break;
     }
     const github = new GitHub(config.githubApiUrl);
     try {
-      // A start that failed or lost GitHub's answer is completed from its recorded commit.
-      let plan = recorded;
-      if (plan === undefined) {
-        const { defaultBranch, url } = await github.repository(repository);
-        const baseSha = await github.branchHead(repository, defaultBranch);
-        // Increment 1 reads the plan again when it starts. Reading it now catches a wrong path.
-        const text = await github.file(repository, path!, baseSha);
-        if (planIncrement(text, 1) === null) {
-          throw new Error(`${path} on ${defaultBranch} has no "### 1. Title" increment`);
-        }
-        store.startPlan({
-          repository,
-          branch,
-          path: path!,
-          url: `${url}/blob/${defaultBranch}/${path}`,
-          defaultBranch,
-          baseSha,
-        });
-        plan = store.plans(repository).find((entry) => entry.branch === branch)!;
+      const { defaultBranch, url } = await github.repository(repository);
+      // Increment 1 reads the plan again when it starts. Reading it now catches a wrong path.
+      const text = await github.file(repository, path!, defaultBranch);
+      if (planIncrement(text, 1) === null) {
+        throw new Error(`${path} on ${defaultBranch} has no "### 1. Title" increment`);
       }
-      if (!(await github.branchesAt(repository, plan.baseSha)).includes(branch)) {
-        try {
-          await github.createBranch(repository, branch, plan.baseSha);
-        } catch (error) {
-          throw new Error(
-            `${error instanceof Error ? error.message : error}. Run plan start again to retry, ` +
-              `or plan stop to forget the plan`,
-          );
-        }
-      }
-      store.planCreated(plan);
-      console.log(
-        `Created ${branch} from ${plan.defaultBranch}. The next sweep starts increment 1.`,
-      );
+      // A branch left by an earlier run, or by a start that failed after creating it, is never
+      // adopted: it may hold that run's merged increments.
+      await github.createBranch(repository, branch, defaultBranch).catch((error: unknown) => {
+        if (!/Reference already exists/.test(String(error))) throw error;
+        throw new Error(
+          `${branch} already exists on GitHub. Delete it with ` +
+            `\`git push origin --delete ${branch}\` and run plan start again`,
+        );
+      });
+      store.startPlan({
+        repository,
+        branch,
+        path: path!,
+        url: `${url}/blob/${defaultBranch}/${path}`,
+        defaultBranch,
+      });
+      console.log(`Created ${branch} from ${defaultBranch}. The next sweep starts increment 1.`);
     } catch (error) {
       console.error(`Couldn't start ${path}: ${error instanceof Error ? error.message : error}`);
       process.exitCode = 1;
