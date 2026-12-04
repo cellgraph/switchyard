@@ -10,7 +10,7 @@ When this plan is done, the agent VM stays within its disk without operator clea
 
 **Done when:**
 
-- Each turn's directory on the agent VM has a name no earlier turn used, even after the controller's database is rebuilt.
+- Each turn's directory on the agent VM has a name that includes the repository's name and that no earlier turn used, even after the controller's database is rebuilt.
 - The turn prompts tell agents to clone inside the turn's directory.
 - When a turn ends, the clones in its directory are removed. The prompt, output and error files stay.
 - `status` shows free disk space on the agent VM.
