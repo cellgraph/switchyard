@@ -254,7 +254,11 @@ const startIncrement = (attempt = 1): PlanAction => ({
 
 const planCases: [string, Partial<PlanSituation>, PlanAction][] = [
   // Starting an increment
-  ["a new increment reads the plan from the default branch", {}, { kind: "read-plan" }],
+  [
+    "an increment without a PR or turns reads the plan before it dispatches",
+    {},
+    { kind: "read-plan" },
+  ],
   [
     "an increment in the plan starts with an Implementer turn",
     { hasIncrement: true },

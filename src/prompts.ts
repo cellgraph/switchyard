@@ -1,4 +1,5 @@
 import type { Role } from "./agents.ts";
+import { incrementBranch } from "./plan.ts";
 
 export type Reason = "review" | "findings" | "ci" | "increment";
 
@@ -93,6 +94,7 @@ export type IncrementContext = {
 
 /** The Implementer turn that starts an increment by opening its PR against the plan branch. */
 export function incrementPrompt(turn: IncrementContext): string {
+  const head = incrementBranch(turn.branch, turn.increment);
   return `You are the Implementer for increment ${turn.increment} of the plan ${turn.path} in ${turn.repository}: ${turn.url}
 
 The plan runs on the branch ${turn.branch}, where earlier increments are already merged. Implement this increment, as the plan on ${turn.defaultBranch} states it now:
@@ -103,13 +105,13 @@ ${turn.text}
 
 The Goal and Done-when checks are the requirements. Don't add others: if you think one is missing, propose it as an open question in the PR description. Read the whole plan and the repository's own agent instructions (such as AGENTS.md) for context.
 
-Work in a fresh clone. Create a new branch from ${turn.branch}, following the repository's branch naming conventions, and commit your work there. Run the repository's checks before you push. Then open a pull request, not a draft, with base ${turn.branch}. Its description gives the design, how each Done-when check is met, and any open questions. Don't push to ${turn.branch} or ${turn.defaultBranch}, don't merge or rebase either of them, and don't merge the pull request: Switchyard merges it after review.
+Work in a fresh clone, on the branch ${head}: Switchyard finds this increment's pull request by that branch name, so use it even if the repository names branches differently. Create it from ${turn.branch} if it doesn't exist. If it exists, an earlier attempt made it: build on its work if it's sound, or reset it to ${turn.branch} if it isn't. Run the repository's checks before you push. Then open a pull request from ${head}, not a draft, with base ${turn.branch}, unless one is already open. Its description gives the design, how each Done-when check is met, and any open questions. Don't push to ${turn.branch} or ${turn.defaultBranch}, don't merge or rebase either of them, and don't merge the pull request: Switchyard merges it after review.
 
 Finish with:
 - outcome: "done" once the pull request is open, or "blocked" if you can't proceed, including when the increment needs a decision that only the operator can make
 - headSha: the pull request's head commit, or an empty string if you didn't open one
 - summary: one or two sentences, saying why if you're blocked
-${turn.attempt > 1 ? `\n${retry} Look for an open pull request against ${turn.branch} and a branch with this increment's work.\n` : ""}`;
+${turn.attempt > 1 ? `\n${retry} Look for an open pull request from ${head} and for work already on that branch.\n` : ""}`;
 }
 
 export function prompt(role: Role, turn: TurnContext): string {

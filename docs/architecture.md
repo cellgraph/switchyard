@@ -23,17 +23,17 @@ A failed, unknown or timed-out turn on an unchanged head is retried as a fresh a
 
 ### Plans
 
-`switchyard plan start OWNER/REPO docs/plans/NAME.md` reads the plan from the default branch and creates `plan/NAME` from the default branch's head. Then each sweep runs the plan's increments in order:
+`switchyard plan start OWNER/REPO docs/plans/NAME.md` reads the plan from the default branch and creates `plan/NAME` from the default branch's head. It records the plan and that commit before it creates the branch. If the command fails or loses GitHub's answer, running it again finds a branch at that commit or creates it, and a sweep runs the plan only once its branch is confirmed. Then each sweep runs the plan's increments in order:
 
-1. When an increment starts, the controller reads the plan file from the default branch again and finds the increment's `### N. Title` section. An Implementer turn gets that text and opens a PR against the plan branch.
-2. The first open same-repository PR against the plan branch is the increment's PR. It goes through the PR workflow above. The Reviewer's prompt names the plan file and increment, whose Goal and Done-when checks are the requirements.
+1. When an increment starts, the controller reads the plan file from the default branch again and finds the increment's `### N. Title` section. An Implementer turn gets that text and opens a PR from `increment/NAME/N` against the plan branch. A retry reuses that branch and its open PR.
+2. The open same-repository PR from `increment/NAME/N` against the plan branch is the increment's PR. A PR from any other branch, such as a leftover duplicate from an earlier increment, is an ordinary PR and never merges. It goes through the PR workflow above. The Reviewer's prompt names the plan file and increment, whose Goal and Done-when checks are the requirements.
 3. When it's ready, the controller merges it into the plan branch with `mergeMethod`, pinned to the reviewed head. If GitHub refuses, for example because the repository requires checks that haven't passed, the next sweep tries again.
 4. Once the increment PR has merged, the next increment starts. An increment PR closed without merging starts its increment again.
 5. When the plan file has no next increment, the controller opens a PR from the plan branch to the default branch and notifies the operator. That PR goes through the PR workflow too, reviewed against the whole plan, and becomes ready but never merges. The plan ends when it closes.
 
-An increment's start turn is retried like any other turn. The plan pauses, and the operator is notified, when the turn's attempts are used up or the Implementer reports it is blocked. A start turn that succeeds without an open increment PR counts as a failed attempt. `switchyard plan resume` continues a paused plan. `switchyard plan stop` forgets a plan and stops its running turn, and leaves its branch and PRs on GitHub.
+An increment's start turn is retried like any other turn. The plan pauses, and the operator is notified, when the turn's attempts are used up or the Implementer reports it is blocked. A start turn that succeeds without an open increment PR counts as a failed attempt. `switchyard plan resume` continues a paused plan. `switchyard plan stop` forgets a plan and stops its running turn, and leaves its branches and PRs on GitHub. An open increment PR then continues as an ordinary PR: it's reviewed and revised, but never merged. Close it to stop that.
 
-The controller only merges into plan branches, and never merges the default branch into a plan branch. A ruleset keeps apps off the default branch.
+The controller only merges into plan branches, and never merges the default branch into a plan branch. A ruleset keeps apps off the default branch. The controller checks an increment PR's base before it asks GitHub to merge, but GitHub merges into the PR's base at the time of the request. If someone retargets the PR to the default branch in between, only the ruleset refuses the merge, so the ruleset is part of this guarantee. The next sweep sees the new base and stops treating the PR as an increment PR.
 
 ### Turns
 
@@ -53,7 +53,7 @@ The controller's integration and the agents' integrations act as one GitHub App 
 | `switchyard resume OWNER/REPO#N`         | Continue a paused workflow with fresh review, revision and retry counts              |
 | `switchyard plan start OWNER/REPO PATH`  | Create the plan branch from the default branch and run the plan at PATH              |
 | `switchyard plan resume OWNER/REPO PATH` | Continue a paused plan with fresh retry counts                                       |
-| `switchyard plan stop OWNER/REPO PATH`   | Stop running a plan, leaving its branch and PRs on GitHub                            |
+| `switchyard plan stop OWNER/REPO PATH`   | Stop running a plan, leaving its branches and PRs on GitHub                          |
 
 ## Configuration
 
@@ -80,7 +80,7 @@ These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH w
   2. The controller reports the PR at its head.
   3. Review and revision bring it to a new, ready head, where the defect is fixed and no check failed. GitHub shows an agent review of that head, and no turn sessions are left in Rex.
   4. After the PR closes, the controller stops reporting it.
-  5. `plan start` runs the plan to a plan-branch PR, and the operator is notified. Both increment PRs merged into the plan branch, whose code does what the plan asks and passes `node --test`.
+  5. `plan start` runs the plan to a plan-branch PR, and the controller records the plan-ready notification as sent. Each increment's PR from this run merged into the plan branch after an agent review of its merged head. The plan branch's code does what the plan asks and passes `node --test`.
   6. The plan-branch PR reaches a ready head with an agent review, and stays open. No turn sessions are left in Rex.
   7. The test closes the plan's PRs and deletes its branches, and the controller stops reporting the plan. If the test fails, it stops the plan and cleans up the same way.
 - `node scripts/rex-soak.ts REX_SERVER [COUNT]` runs 100 no-op turns through the controller's Rex runner and checks that the agent's Rex server ends with the sessions it started with.

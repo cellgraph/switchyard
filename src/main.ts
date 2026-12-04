@@ -111,7 +111,9 @@ switch (command) {
         console.log(
           action === "resume"
             ? `Resumed ${path}. The next sweep continues it.`
-            : `Stopped ${path}. ${branch} and its PRs stay on GitHub.`,
+            : `Stopped ${path}. ${branch} and its PRs stay on GitHub. An open increment PR ` +
+                `continues as an ordinary PR: it's reviewed and revised, but never merged. Close it ` +
+                `to stop that.`,
         );
       } else {
         console.error(
@@ -121,28 +123,48 @@ switch (command) {
       }
       break;
     }
-    if (store.plans(repository).some((plan) => plan.branch === branch)) {
+    const recorded = store.plans(repository).find((plan) => plan.branch === branch);
+    if (recorded !== undefined && recorded.state !== "starting") {
       console.error(`${path} is already running in ${repository}`);
       process.exitCode = 1;
       break;
     }
     const github = new GitHub(config.githubApiUrl);
     try {
-      const { defaultBranch, url } = await github.repository(repository);
-      // Increment 1 reads the plan again when it starts. Reading it now catches a wrong path.
-      const text = await github.file(repository, path!, defaultBranch);
-      if (planIncrement(text, 1) === null) {
-        throw new Error(`${path} on ${defaultBranch} has no "### 1. Title" increment`);
+      // A start that failed or lost GitHub's answer is completed from its recorded commit.
+      let plan = recorded;
+      if (plan === undefined) {
+        const { defaultBranch, url } = await github.repository(repository);
+        const baseSha = await github.branchHead(repository, defaultBranch);
+        // Increment 1 reads the plan again when it starts. Reading it now catches a wrong path.
+        const text = await github.file(repository, path!, baseSha);
+        if (planIncrement(text, 1) === null) {
+          throw new Error(`${path} on ${defaultBranch} has no "### 1. Title" increment`);
+        }
+        store.startPlan({
+          repository,
+          branch,
+          path: path!,
+          url: `${url}/blob/${defaultBranch}/${path}`,
+          defaultBranch,
+          baseSha,
+        });
+        plan = store.plans(repository).find((entry) => entry.branch === branch)!;
       }
-      await github.createBranch(repository, branch, defaultBranch);
-      store.startPlan({
-        repository,
-        branch,
-        path: path!,
-        url: `${url}/blob/${defaultBranch}/${path}`,
-        defaultBranch,
-      });
-      console.log(`Created ${branch} from ${defaultBranch}. The next sweep starts increment 1.`);
+      if (!(await github.branchesAt(repository, plan.baseSha)).includes(branch)) {
+        try {
+          await github.createBranch(repository, branch, plan.baseSha);
+        } catch (error) {
+          throw new Error(
+            `${error instanceof Error ? error.message : error}. Run plan start again to retry, ` +
+              `or plan stop to forget the plan`,
+          );
+        }
+      }
+      store.planCreated(plan);
+      console.log(
+        `Created ${branch} from ${plan.defaultBranch}. The next sweep starts increment 1.`,
+      );
     } catch (error) {
       console.error(`Couldn't start ${path}: ${error instanceof Error ? error.message : error}`);
       process.exitCode = 1;

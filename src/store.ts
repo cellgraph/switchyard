@@ -31,13 +31,15 @@ export type Plan = {
   /** The plan file on the default branch, for notifications. */
   url: string;
   defaultBranch: string;
+  /** The default branch's head that the plan branch starts from. */
+  baseSha: string;
   /** The increment in progress, counting from 1. */
   increment: number;
   /** The open PR against the plan branch for the current increment. */
   incrementPr: number | null;
   /** The plan-branch PR to the default branch, once the last increment has merged. */
   pr: { number: number; url: string } | null;
-  /** The last decision, for status. */
+  /** The last decision, for status. "starting" until the plan branch exists. */
   state: string;
   /** A pause, or plan-ready once the plan PR is open, with its time and delivery. */
   notice: Event | null;
@@ -60,7 +62,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 4;
+const schemaVersion = 5;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -110,11 +112,12 @@ export class Store {
         path TEXT NOT NULL,
         url TEXT NOT NULL,
         default_branch TEXT NOT NULL,
+        base_sha TEXT NOT NULL,
         increment INTEGER NOT NULL DEFAULT 1,
         increment_pr INTEGER,
         pr INTEGER,
         pr_url TEXT,
-        state TEXT NOT NULL DEFAULT 'started',
+        state TEXT NOT NULL DEFAULT 'starting',
         notice TEXT,
         notice_at TEXT,
         notified_at TEXT,
@@ -283,22 +286,36 @@ export class Store {
     return changes > 0;
   }
 
-  /** Records a plan as started on its new branch. False if the plan is already running. */
+  /**
+   * Records the intent to start a plan from a commit, before its branch is created, so a start
+   * whose outcome is uncertain can be completed later. False if the plan is already recorded.
+   */
   startPlan(plan: {
     repository: string;
     branch: string;
     path: string;
     url: string;
     defaultBranch: string;
+    baseSha: string;
   }): boolean {
     const { changes } = this.#db
       .prepare(
-        `INSERT INTO plans (repository, branch, path, url, default_branch, resumed_after)
-         VALUES (?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
+        `INSERT INTO plans (repository, branch, path, url, default_branch, base_sha, resumed_after)
+         VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
          ON CONFLICT (repository, branch) DO NOTHING`,
       )
-      .run(plan.repository, plan.branch, plan.path, plan.url, plan.defaultBranch);
+      .run(plan.repository, plan.branch, plan.path, plan.url, plan.defaultBranch, plan.baseSha);
     return changes > 0;
+  }
+
+  /** Records that a starting plan's branch exists, so sweeps run the plan. */
+  planCreated(plan: { repository: string; branch: string }) {
+    this.#db
+      .prepare(
+        `UPDATE plans SET state = 'started'
+         WHERE repository = ? AND branch = ? AND state = 'starting'`,
+      )
+      .run(plan.repository, plan.branch);
   }
 
   plans(repository?: string): Plan[] {
@@ -315,6 +332,7 @@ export class Store {
       path: row.path as string,
       url: row.url as string,
       defaultBranch: row.default_branch as string,
+      baseSha: row.base_sha as string,
       increment: row.increment as number,
       incrementPr: row.increment_pr as number | null,
       pr: row.pr === null ? null : { number: row.pr as number, url: row.pr_url as string },

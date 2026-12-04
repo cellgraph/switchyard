@@ -6,6 +6,14 @@ export function planBranch(path: string): string | null {
   return path.endsWith(".md") && /^[\w][\w.-]*$/.test(name) ? `plan/${name}` : null;
 }
 
+/**
+ * The branch increment `n` of a plan is implemented on: `increment/<plan-file-name>/<n>`. Outside
+ * `plan/` so it can't name another plan's branch.
+ */
+export function incrementBranch(planBranch: string, n: number): string {
+  return `increment/${planBranch.replace(/^plan\//, "")}/${n}`;
+}
+
 /** The plan's `# Title` line, without the marker. */
 export function planTitle(text: string): string | null {
   return /^# +(.+?)\s*$/m.exec(text)?.[1] ?? null;

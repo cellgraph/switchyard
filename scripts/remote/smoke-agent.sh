@@ -2,7 +2,7 @@
 # Runs on the agent VM in a Rex block, as an agent would, with the agent's GitHub access.
 # Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | reviewed REPO PR_NUMBER HEAD LOGIN
 #        | close REPO PR_NUMBER BRANCH CLONE | plan-check REPO PLAN BRANCH
-#        | plan-done REPO BRANCH PR_NUMBER | reviewed-plan REPO PR_NUMBER HEAD LOGIN
+#        | plan-done REPO BRANCH PR_NUMBER LOGIN SINCE | reviewed-plan REPO PR_NUMBER HEAD LOGIN
 #        | plan-cleanup REPO BRANCH
 set -euo pipefail
 
@@ -29,6 +29,9 @@ delete_branches() {
   done
   rm -rf "$work"
 }
+
+# The pattern for a plan branch's increment branches: plan/NAME has increment/NAME/N.
+increments() { echo "refs/heads/increment/${1#plan/}/*"; }
 
 case $1 in
   open)
@@ -90,25 +93,39 @@ JS
     git -C "$5" push -q origin --delete "$4"
     ;;
   plan-check)
-    # The plan is on the default branch, and no earlier run left its branch behind.
+    # The plan is on the default branch, and no earlier run left its branches behind.
     repo=$2 plan=$3 branch=$4
     gh api "repos/$repo/contents/$plan" --jq .path >/dev/null ||
       { echo "$plan isn't on the default branch of $repo yet" >&2; exit 1; }
-    if git ls-remote --exit-code --heads "https://github.com/$repo.git" "$branch" >/dev/null; then
-      echo "$branch is left over from an earlier run; run: smoke-agent.sh plan-cleanup $repo $branch" >&2
+    if git ls-remote --exit-code --heads "https://github.com/$repo.git" "$branch" \
+      "$(increments "$branch")" >/dev/null; then
+      echo "$branch or its increment branches are left over from an earlier run; run: smoke-agent.sh plan-cleanup $repo $branch" >&2
       exit 1
     fi
     ;;
   plan-done)
-    # The plan PR goes from the plan branch to the default branch, both increments merged into
-    # the plan branch after an agent review, and the plan branch does what the plan asks.
-    repo=$2 branch=$3 number=$4
+    # The plan PR goes from the plan branch to the default branch. Each increment's PR from this
+    # run merged into the plan branch after an agent review of its head, and the plan branch
+    # does what the plan asks.
+    repo=$2 branch=$3 number=$4 login=$5 since=$6
     default=$(gh api "repos/$repo" --jq .default_branch)
     read -r head base < <(gh api "repos/$repo/pulls/$number" --jq '"\(.head.ref) \(.base.ref)"')
     [[ $head == "$branch" && $base == "$default" ]] ||
       { echo "#$number goes from $head to $base, not from $branch to $default" >&2; exit 1; }
-    merged=$(gh pr list -R "$repo" --base "$branch" --state merged --json number --jq length)
-    ((merged >= 2)) || { echo "$merged increment PRs merged into $branch, not 2" >&2; exit 1; }
+    for n in 1 2; do
+      increment=${branch/#plan\//increment/}/$n pr=
+      # Earlier runs merged PRs from the same branch names, so only this run's count.
+      read -r pr sha at < <(gh pr list -R "$repo" --base "$branch" --head "$increment" \
+        --state merged --json number,headRefOid,mergedAt --jq "
+          [.[] | select(.mergedAt >= \"$since\")] | sort_by(.mergedAt) | last
+          | if . == null then empty else \"\\(.number) \\(.headRefOid) \\(.mergedAt)\" end") || true
+      [[ -n ${pr:-} ]] || { echo "No PR from $increment merged into $branch since $since" >&2; exit 1; }
+      reviews=$(gh api "repos/$repo/pulls/$pr/reviews?per_page=100" --jq "[.[] | select(
+        .user.login == \"$login\" and .commit_id == \"$sha\" and .submitted_at <= \"$at\")] | length")
+      ((reviews > 0)) ||
+        { echo "#$pr merged at $at without an earlier review by $login of $sha" >&2; exit 1; }
+      echo "Increment $n: #$pr merged at $at after an agent review of $sha"
+    done
     work=$(mktemp -d)
     git clone -q --branch "$branch" "https://github.com/$repo.git" "$work"
     (cd "$work" && node --test >/dev/null) || { echo "node --test fails on $branch" >&2; exit 1; }
@@ -136,8 +153,11 @@ JS
       $(gh pr list -R "$repo" --base "$branch" --state open --json number --jq '.[].number'); do
       gh pr close "$number" -R "$repo"
     done
-    mapfile -t increments < <(gh pr list -R "$repo" --base "$branch" --state all --json headRefName --jq '.[].headRefName')
-    delete_branches "$repo" "${increments[@]}" "$branch"
+    mapfile -t heads < <(
+      gh pr list -R "$repo" --base "$branch" --state open --json headRefName --jq '.[].headRefName'
+      git ls-remote --heads "https://github.com/$repo.git" "$(increments "$branch")" |
+        sed 's|.*refs/heads/||')
+    delete_branches "$repo" "${heads[@]}" "$branch"
     ;;
   *) exit 2 ;;
 esac

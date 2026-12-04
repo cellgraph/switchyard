@@ -10,7 +10,7 @@ import type { Config } from "./config.ts";
 import { type Action, decide, decidePlan, type PlanAction } from "./decide.ts";
 import type { GitHub, OpenPullRequest } from "./github.ts";
 import { notification, send } from "./notify.ts";
-import { type Increment, planIncrement, planTitle } from "./plan.ts";
+import { type Increment, incrementBranch, planIncrement, planTitle } from "./plan.ts";
 import { incrementPrompt, prompt } from "./prompts.ts";
 import type { Rex } from "./rex.ts";
 import type { Plan, Store, TurnRecord, Workflow } from "./store.ts";
@@ -46,7 +46,8 @@ export class Controller {
     }
     // After the workflows, so an increment merged in this sweep starts the next one at once.
     for (const plan of this.#store.plans()) {
-      if (!this.#open.has(plan.repository)) continue;
+      // A starting plan has no branch yet, or `plan start` hasn't confirmed it.
+      if (plan.state === "starting" || !this.#open.has(plan.repository)) continue;
       await this.#attempt(`advance ${plan.repository} ${plan.branch}`, () =>
         this.#advancePlan(plan),
       );
@@ -108,6 +109,7 @@ export class Controller {
    */
   async #readPlans(repository: string, pullRequests: OpenPullRequest[]) {
     for (const plan of this.#store.plans(repository)) {
+      if (plan.state === "starting") continue;
       if (plan.pr !== null) {
         if (!pullRequests.some((pr) => pr.number === plan.pr!.number)) {
           this.#store.endPlan(repository, plan.branch);
@@ -131,11 +133,13 @@ export class Controller {
         // increment starts again.
         if (open?.base !== plan.branch) incrementPr = null;
       }
-      // Duplicate agent work can open more than one; the first is the increment's.
+      // The increment's PR comes from its own branch, so a leftover PR from an earlier
+      // increment, or one a person opened, isn't taken for it. GitHub allows one open PR per head
+      // and base.
+      const head = incrementBranch(plan.branch, plan.increment);
       incrementPr ??=
-        pullRequests
-          .filter((pr) => pr.sameRepository && pr.base === plan.branch)
-          .sort((a, b) => a.number - b.number)[0]?.number ?? null;
+        pullRequests.find((pr) => pr.sameRepository && pr.base === plan.branch && pr.head === head)
+          ?.number ?? null;
       if (incrementPr !== plan.incrementPr) this.#store.setIncrementPr(plan, incrementPr);
     }
   }

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { planBranch, planIncrement, planTitle } from "../src/plan.ts";
+import { incrementBranch, planBranch, planIncrement, planTitle } from "../src/plan.ts";
 
 // The smoke test's plan, as it is on the fixture repository's default branch.
 const plan = readFileSync(new URL("fixtures/plan.md", import.meta.url), "utf8");
@@ -14,6 +14,12 @@ describe("planBranch", () => {
     ["docs/plans/001 statistics.md", null],
   ])("names the branch for %s", (path, branch) => {
     expect(planBranch(path)).toBe(branch);
+  });
+});
+
+describe("incrementBranch", () => {
+  it("names each increment's branch outside plan/", () => {
+    expect(incrementBranch("plan/001-statistics", 2)).toBe("increment/001-statistics/2");
   });
 });
 

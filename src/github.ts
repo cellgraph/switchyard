@@ -108,6 +108,15 @@ export function parseRepository(data: unknown): Repository {
   return { defaultBranch: repo.default_branch, url: repo.html_url };
 }
 
+/** The names of the branches whose head is a commit. */
+export function parseBranchNames(data: unknown): string[] {
+  if (!Array.isArray(data)) throw new Error(`Unexpected branches shape`);
+  return data.map((branch: { name?: unknown }) => {
+    if (typeof branch?.name !== "string") throw new Error(`Unexpected branch shape`);
+    return branch.name;
+  });
+}
+
 function readRateLimit(headers: Headers): RateLimit | null {
   const limit = headers.get("x-ratelimit-limit");
   const remaining = headers.get("x-ratelimit-remaining");
@@ -203,17 +212,31 @@ export class GitHub {
     return response.text();
   }
 
-  /** Creates a branch at the head of another. Fails if the branch already exists. */
-  async createBranch(repository: string, branch: string, from: string) {
-    const ref = (await this.#get(`repos/${repository}/git/ref/heads/${from}`)) as {
+  /** The commit at the head of a branch whose name has no slash, such as a default branch. */
+  async branchHead(repository: string, branch: string): Promise<string> {
+    const ref = (await this.#get(`repos/${repository}/git/ref/heads/${branch}`)) as {
       object?: { sha?: unknown };
     };
     if (typeof ref.object?.sha !== "string") throw new Error(`Unexpected ref shape`);
-    // The branch name travels in the body: the GitHub proxy rejects slashes in branch names in
-    // request paths.
+    return ref.object.sha;
+  }
+
+  /**
+   * The branches whose head is a commit. It finds a branch without its name in the request path,
+   * which the GitHub proxy rejects when the name contains a slash.
+   */
+  async branchesAt(repository: string, sha: string): Promise<string[]> {
+    return parseBranchNames(
+      await this.#get(`repos/${repository}/commits/${sha}/branches-where-head`),
+    );
+  }
+
+  /** Creates a branch at a commit. Fails if the branch already exists. */
+  async createBranch(repository: string, branch: string, sha: string) {
+    // The branch name travels in the body.
     await this.#request(`repos/${repository}/git/refs`, {
       method: "POST",
-      body: { ref: `refs/heads/${branch}`, sha: ref.object.sha },
+      body: { ref: `refs/heads/${branch}`, sha },
     });
   }
 

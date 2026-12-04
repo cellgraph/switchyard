@@ -61,7 +61,7 @@ reported() {
     }' "$repo" "$@" || { (($? == 2)) && exit 1; return 1; }
 }
 # Wait until the controller reports the plan "ready", with its plan-branch PR open and the
-# operator notified, or "ended". Prints the plan PR's number. Fails after MINUTES, or at once if
+# plan-ready notification recorded as sent, or "ended". Prints the plan PR's number. Fails after MINUTES, or at once if
 # the plan or any PR workflow pauses.
 expect_plan() {
   local state=$1 minutes=$2 deadline
@@ -136,12 +136,13 @@ expect_status "$closed" closed "" $(((2 * interval + 59) / 60))
 
 step "A two-increment plan runs to a plan-branch PR without the operator"
 on_agent plan-check "$repo" "$plan" "$plan_branch"
-plan_started=1
+plan_started=1 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 on_controller switchyard plan start "$repo" "$plan"
 start=$SECONDS
 plan_pr=$(expect_plan ready 120)
-echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the operator was notified"
-on_agent plan-done "$repo" "$plan_branch" "$plan_pr"
+# notifiedAt is the controller's record that the notification service accepted the message.
+echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the controller recorded the plan-ready notification as sent"
+on_agent plan-done "$repo" "$plan_branch" "$plan_pr" "$login" "$since"
 
 step "The plan PR goes through review like any other PR"
 plan_head=$(expect_status "$plan_pr" ready "" 60)
