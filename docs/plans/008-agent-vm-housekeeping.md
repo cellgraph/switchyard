@@ -4,14 +4,15 @@ When this plan is done, the agent VM stays within its disk without operator clea
 
 ## Increments
 
-### 1. Worktree cleanup
+### 1. Clone cleanup
 
-**Goal:** Finished work doesn't leave worktrees behind.
+**Goal:** Finished turns don't leave clones behind, and no turn starts in another turn's directory.
 
 **Done when:**
 
-- When a workflow's PR is merged or closed, its worktrees on the agent VM are removed.
-- Worktrees of open PRs and running turns are never removed.
+- Each turn's directory on the agent VM has a name no earlier turn used, even after the controller's database is rebuilt.
+- The turn prompts tell agents to clone inside the turn's directory.
+- When a turn ends, the clones in its directory are removed. The prompt, output and error files stay.
 - `status` shows free disk space on the agent VM.
 
 ### 2. Session and output retention
@@ -20,7 +21,7 @@ When this plan is done, the agent VM stays within its disk without operator clea
 
 **Done when:**
 
-- Provider session records and saved turn output older than a configurable retention period are removed, except those of open workflows.
+- Turn directories and provider session records older than a configurable retention period are removed, except those of running turns.
 - Removal runs without the operator and is reported in `status`.
 - A notification is sent when free disk on the agent VM falls below a configurable threshold.
 
