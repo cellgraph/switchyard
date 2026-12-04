@@ -7,6 +7,27 @@ export function status(config: Config, store: Store) {
     rateLimit: store.rateLimit(),
     repositories: config.repositories.map((name) => ({
       ...store.repository(name),
+      plans: store.plans(name).map((plan) => ({
+        path: plan.path,
+        branch: plan.branch,
+        increment: plan.increment,
+        incrementPr: plan.incrementPr,
+        pr: plan.pr,
+        state: plan.state,
+        notice: plan.notice,
+        notifiedAt: plan.notifiedAt,
+        turns: store
+          .planTurns(plan)
+          .map(({ id, role, reason, attempt, state, outcome, error }) => ({
+            id,
+            role,
+            reason,
+            attempt,
+            state,
+            outcome,
+            error,
+          })),
+      })),
       workflows: store.workflows(name).map((workflow) => ({
         number: workflow.number,
         url: workflow.url,
@@ -45,6 +66,17 @@ export function statusText(report: ReturnType<typeof status>): string {
     lines.push(
       `${repo.repository}: ${swept}${repo.error === null ? "" : ` — failed: ${repo.error}`}`,
     );
+    for (const plan of repo.plans) {
+      const pr =
+        plan.pr !== null
+          ? `, #${plan.pr.number}`
+          : plan.incrementPr !== null
+            ? `, #${plan.incrementPr}`
+            : "";
+      lines.push(`  plan ${plan.path} on ${plan.branch}: ${plan.state}${pr}`);
+      const last = plan.turns.at(-1);
+      if (last?.error) lines.push(`    last turn: ${last.error}`);
+    }
     if (repo.workflows.length === 0) lines.push("  no open PRs");
     for (const workflow of repo.workflows) {
       const turns = workflow.turns.length === 0 ? "" : `, ${workflow.turns.length} turns`;

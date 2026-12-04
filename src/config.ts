@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 export type Provider = "claude" | "codex";
 export type Agent = { provider: Provider; model: string };
+export type MergeMethod = "squash" | "merge" | "rebase";
 
 export type Config = {
   githubApiUrl: string;
@@ -23,6 +24,8 @@ export type Config = {
   maxAttempts: number;
   maxReviews: number;
   maxRevisions: number;
+  /** How increment PRs merge into their plan branch. */
+  mergeMethod: MergeMethod;
 };
 
 export function loadConfig(path: string): Config {
@@ -52,6 +55,10 @@ export function loadConfig(path: string): Config {
       ? { provider, model }
       : fail(`${key} must be {"provider": "claude" | "codex", "model": "..."}`);
   };
+  const mergeMethod = value.mergeMethod ?? "squash";
+  if (mergeMethod !== "squash" && mergeMethod !== "merge" && mergeMethod !== "rebase") {
+    fail(`mergeMethod must be "squash", "merge" or "rebase"`);
+  }
   const repositories = value.repositories;
   if (
     !Array.isArray(repositories) ||
@@ -81,5 +88,6 @@ export function loadConfig(path: string): Config {
     maxAttempts: integer("maxAttempts", 1, 3),
     maxReviews: integer("maxReviews", 1, 6),
     maxRevisions: integer("maxRevisions", 1, 5),
+    mergeMethod: mergeMethod as MergeMethod,
   };
 }

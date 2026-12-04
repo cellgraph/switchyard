@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentResult, Role } from "./agents.ts";
 import type { Pause, Turn, TurnState } from "./decide.ts";
 import type { OpenPullRequest, RateLimit } from "./github.ts";
+import type { Event } from "./notify.ts";
 import type { Reason } from "./prompts.ts";
 
 export type RepositoryRecord = { repository: string; sweptAt: string | null; error: string | null };
@@ -11,6 +12,8 @@ export type Workflow = {
   number: number;
   url: string;
   headSha: string;
+  /** The branch the PR targets. */
+  base: string;
   draft: boolean;
   /** The last decision, for status. */
   state: string;
@@ -21,9 +24,35 @@ export type Workflow = {
   resumedAfter: number;
 };
 
+export type Plan = {
+  repository: string;
+  branch: string;
+  path: string;
+  /** The plan file on the default branch, for notifications. */
+  url: string;
+  defaultBranch: string;
+  /** The increment in progress, counting from 1. */
+  increment: number;
+  /** The open PR against the plan branch for the current increment. */
+  incrementPr: number | null;
+  /** The plan-branch PR to the default branch, once the last increment has merged. */
+  pr: { number: number; url: string } | null;
+  /** The last decision, for status. */
+  state: string;
+  /** A pause, or plan-ready once the plan PR is open, with its time and delivery. */
+  notice: Event | null;
+  noticeAt: string | null;
+  notifiedAt: string | null;
+  /** Turns up to this ID belong to before the plan was last resumed. */
+  resumedAfter: number;
+};
+
 export type TurnRecord = Turn & {
   repository: string;
-  number: number;
+  /** The PR the turn works on, or null for a turn that starts a plan's increment. */
+  number: number | null;
+  plan: string | null;
+  increment: number | null;
   session: string | null;
   block: string | null;
   error: string | null;
@@ -31,7 +60,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 3;
+const schemaVersion = 4;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -66,6 +95,7 @@ export class Store {
         number INTEGER NOT NULL,
         url TEXT NOT NULL,
         head_sha TEXT NOT NULL,
+        base TEXT NOT NULL,
         draft INTEGER NOT NULL,
         state TEXT NOT NULL DEFAULT 'new',
         pause TEXT,
@@ -74,14 +104,33 @@ export class Store {
         resumed_after INTEGER NOT NULL,
         PRIMARY KEY (repository, number)
       );
+      CREATE TABLE IF NOT EXISTS plans (
+        repository TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        path TEXT NOT NULL,
+        url TEXT NOT NULL,
+        default_branch TEXT NOT NULL,
+        increment INTEGER NOT NULL DEFAULT 1,
+        increment_pr INTEGER,
+        pr INTEGER,
+        pr_url TEXT,
+        state TEXT NOT NULL DEFAULT 'started',
+        notice TEXT,
+        notice_at TEXT,
+        notified_at TEXT,
+        resumed_after INTEGER NOT NULL,
+        PRIMARY KEY (repository, branch)
+      );
       CREATE TABLE IF NOT EXISTS turns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         repository TEXT NOT NULL,
-        number INTEGER NOT NULL,
+        number INTEGER,
+        plan TEXT,
+        increment INTEGER,
         role TEXT NOT NULL,
         reason TEXT NOT NULL,
         attempt INTEGER NOT NULL,
-        head_sha TEXT NOT NULL,
+        head_sha TEXT,
         state TEXT NOT NULL,
         started_at TEXT NOT NULL,
         deadline TEXT NOT NULL,
@@ -130,13 +179,14 @@ export class Store {
       }
       // A reopened PR starts again, so its earlier turns don't count against it.
       const upsert = this.#db.prepare(
-        `INSERT INTO workflows (repository, number, url, head_sha, draft, resumed_after)
-         VALUES (?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
+        `INSERT INTO workflows (repository, number, url, head_sha, base, draft, resumed_after)
+         VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
          ON CONFLICT (repository, number) DO UPDATE SET
-           url = excluded.url, head_sha = excluded.head_sha, draft = excluded.draft`,
+           url = excluded.url, head_sha = excluded.head_sha, base = excluded.base,
+           draft = excluded.draft`,
       );
       for (const pr of pullRequests)
-        upsert.run(repository, pr.number, pr.url, pr.headSha, pr.draft ? 1 : 0);
+        upsert.run(repository, pr.number, pr.url, pr.headSha, pr.base, pr.draft ? 1 : 0);
       this.#db
         .prepare(
           `INSERT OR REPLACE INTO repositories (repository, swept_at, error) VALUES (?, ?, NULL)`,
@@ -190,6 +240,7 @@ export class Store {
       number: row.number as number,
       url: row.url as string,
       headSha: row.head_sha as string,
+      base: row.base as string,
       draft: row.draft === 1,
       state: row.state as string,
       pause: row.pause as Pause | null,
@@ -232,23 +283,139 @@ export class Store {
     return changes > 0;
   }
 
+  /** Records a plan as started on its new branch. False if the plan is already running. */
+  startPlan(plan: {
+    repository: string;
+    branch: string;
+    path: string;
+    url: string;
+    defaultBranch: string;
+  }): boolean {
+    const { changes } = this.#db
+      .prepare(
+        `INSERT INTO plans (repository, branch, path, url, default_branch, resumed_after)
+         VALUES (?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
+         ON CONFLICT (repository, branch) DO NOTHING`,
+      )
+      .run(plan.repository, plan.branch, plan.path, plan.url, plan.defaultBranch);
+    return changes > 0;
+  }
+
+  plans(repository?: string): Plan[] {
+    const rows = (
+      repository === undefined
+        ? this.#db.prepare("SELECT * FROM plans ORDER BY repository, branch").all()
+        : this.#db
+            .prepare("SELECT * FROM plans WHERE repository = ? ORDER BY branch")
+            .all(repository)
+    ) as Record<string, string | number | null>[];
+    return rows.map((row) => ({
+      repository: row.repository as string,
+      branch: row.branch as string,
+      path: row.path as string,
+      url: row.url as string,
+      defaultBranch: row.default_branch as string,
+      increment: row.increment as number,
+      incrementPr: row.increment_pr as number | null,
+      pr: row.pr === null ? null : { number: row.pr as number, url: row.pr_url as string },
+      state: row.state as string,
+      notice: row.notice as Event | null,
+      noticeAt: row.notice_at as string | null,
+      notifiedAt: row.notified_at as string | null,
+      resumedAfter: row.resumed_after as number,
+    }));
+  }
+
+  setPlanState(plan: Plan, state: string) {
+    this.#db
+      .prepare("UPDATE plans SET state = ? WHERE repository = ? AND branch = ?")
+      .run(state, plan.repository, plan.branch);
+  }
+
+  setIncrementPr(plan: Plan, number: number | null) {
+    this.#db
+      .prepare("UPDATE plans SET increment_pr = ? WHERE repository = ? AND branch = ?")
+      .run(number, plan.repository, plan.branch);
+  }
+
+  /** Moves a plan past an increment that merged. Repeating it for the same increment is harmless. */
+  advancePlan(plan: { repository: string; branch: string }, merged: number) {
+    this.#db
+      .prepare(
+        `UPDATE plans SET increment = increment + 1, increment_pr = NULL
+         WHERE repository = ? AND branch = ? AND increment = ?`,
+      )
+      .run(plan.repository, plan.branch, merged);
+  }
+
+  /** Records the plan-branch PR and queues the plan-ready notification. */
+  finishPlan(plan: Plan, pr: { number: number; url: string }) {
+    this.#db
+      .prepare(
+        `UPDATE plans SET pr = ?, pr_url = ?, notice = 'plan-ready', notice_at = ?,
+           notified_at = NULL, state = 'ready for review'
+         WHERE repository = ? AND branch = ?`,
+      )
+      .run(pr.number, pr.url, new Date().toISOString(), plan.repository, plan.branch);
+  }
+
+  pausePlan(plan: Plan, pause: Pause) {
+    this.#db
+      .prepare(
+        `UPDATE plans SET notice = ?, notice_at = ?, notified_at = NULL, state = ?
+         WHERE repository = ? AND branch = ?`,
+      )
+      .run(pause, new Date().toISOString(), `paused: ${pause}`, plan.repository, plan.branch);
+  }
+
+  markPlanNotified(plan: Plan) {
+    this.#db
+      .prepare("UPDATE plans SET notified_at = ? WHERE repository = ? AND branch = ?")
+      .run(new Date().toISOString(), plan.repository, plan.branch);
+  }
+
+  /** Clears a plan's pause and starts its retry count again. False if no such plan is paused. */
+  resumePlan(repository: string, path: string): boolean {
+    const { changes } = this.#db
+      .prepare(
+        `UPDATE plans SET notice = NULL, notice_at = NULL, notified_at = NULL, state = 'resumed',
+           resumed_after = (SELECT coalesce(max(id), 0) FROM turns)
+         WHERE lower(repository) = lower(?) AND path = ? AND pr IS NULL`,
+      )
+      .run(repository, path);
+    return changes > 0;
+  }
+
+  /** Forgets a plan. Settling stops its running turn. False if there was no such plan. */
+  endPlan(repository: string, branch: string): boolean {
+    const { changes } = this.#db
+      .prepare("DELETE FROM plans WHERE lower(repository) = lower(?) AND branch = ?")
+      .run(repository, branch);
+    return changes > 0;
+  }
+
   startTurn(turn: {
     repository: string;
-    number: number;
+    number: number | null;
+    plan: string | null;
+    increment: number | null;
     role: Role;
     reason: Reason;
     attempt: number;
-    headSha: string;
+    headSha: string | null;
     deadline: string;
   }): number {
     const { lastInsertRowid } = this.#db
       .prepare(
-        `INSERT INTO turns (repository, number, role, reason, attempt, head_sha, state, started_at, deadline)
-         VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+        `INSERT INTO turns (repository, number, plan, increment, role, reason, attempt, head_sha,
+           state, started_at, deadline)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
       )
       .run(
         turn.repository,
         turn.number,
+        turn.plan,
+        turn.increment,
         turn.role,
         turn.reason,
         turn.attempt,
@@ -289,11 +456,13 @@ export class Store {
     return rows.map((row) => ({
       id: row.id as number,
       repository: row.repository as string,
-      number: row.number as number,
+      number: row.number as number | null,
+      plan: row.plan as string | null,
+      increment: row.increment as number | null,
       role: row.role as Role,
       reason: row.reason as Reason,
       attempt: row.attempt as number,
-      headSha: row.head_sha as string,
+      headSha: row.head_sha as string | null,
       state: row.state as TurnState,
       deadline: row.deadline as string,
       session: row.session as string | null,
@@ -311,6 +480,17 @@ export class Store {
       workflow.repository,
       workflow.number,
       workflow.resumedAfter,
+    );
+  }
+
+  /** The current increment's turns since the plan started or was last resumed. */
+  planTurns(plan: Plan): TurnRecord[] {
+    return this.#turns(
+      "repository = ? AND plan = ? AND increment = ? AND id > ?",
+      plan.repository,
+      plan.branch,
+      plan.increment,
+      plan.resumedAfter,
     );
   }
 

@@ -12,12 +12,15 @@ const headlines: Record<Event, string> = {
 
 export type Notification = { title: string; body: string; url: string };
 
-/** What the operator sees: when, what happened, and which PR. No IDs or SHAs. (#57) */
+/**
+ * What the operator sees: when, what happened, and which PR or plan. No IDs or SHAs. (#57)
+ * `name` is `#N` for a PR, or the plan's path when it has no PR.
+ */
 export function notification(
   event: Event,
   at: string,
   timeZone: string,
-  pr: { repository: string; number: number; url: string },
+  subject: { repository: string; name: string; url: string },
 ): Notification {
   const time = new Intl.DateTimeFormat("en-US", {
     timeZone,
@@ -32,8 +35,8 @@ export function notification(
     .replace(/ /g, " ");
   return {
     title: headlines[event],
-    body: `${time}\n${pr.repository} #${pr.number}\n${pr.url}`,
-    url: pr.url,
+    body: `${time}\n${subject.repository} ${subject.name}\n${subject.url}`,
+    url: subject.url,
   };
 }
 

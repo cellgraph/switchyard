@@ -3,11 +3,13 @@
 # Usage: scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO
 #   The agent VM's Rex server must be in this workstation's Rex hosts under the first label of
 #   AGENT_HOST, as scripts/provision-agent adds it. FIXTURE_REPO must be enabled in the
-#   controller's configuration, run CI on pull requests, and have a ruleset that keeps apps off
-#   its default branch. The controller runs real agent turns on the PR, so it takes a while.
+#   controller's configuration, run CI on pull requests, have a ruleset that keeps apps off its
+#   default branch, and have the two-increment plan docs/plans/001-statistics.md on its default
+#   branch. The controller runs real agent turns on a PR and on the plan, so it takes a while.
 set -euo pipefail
-[[ $# == 3 ]] || { sed -n 2,7p "$0" >&2; exit 2; }
+[[ $# == 3 ]] || { sed -n 2,8p "$0" >&2; exit 2; }
 controller=$1 agent=$2 repo=$3
+plan=docs/plans/001-statistics.md plan_branch=plan/001-statistics
 label=${agent%%.*}
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
 branch=smoke/$(date -u +%Y%m%d-%H%M%S)
@@ -58,6 +60,36 @@ reported() {
       process.exit(1);
     }' "$repo" "$@" || { (($? == 2)) && exit 1; return 1; }
 }
+# Wait until the controller reports the plan "ready", with its plan-branch PR open and the
+# plan-ready notification recorded as sent, or "ended". Prints the plan PR's number. Fails after MINUTES, or at once if
+# the plan or any PR workflow pauses.
+expect_plan() {
+  local state=$1 minutes=$2 deadline
+  deadline=$((SECONDS + minutes * 60))
+  until plan_reported "$state"; do
+    ((SECONDS < deadline)) || { plan_reported "$state" verbose >&2; return 1; }
+    sleep 30
+  done
+}
+plan_reported() {
+  on_controller switchyard status --json | node -e '
+    const [repo, path, state, verbose] = process.argv.slice(1);
+    const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const entry = status.repositories.find((r) => r.repository === repo);
+    if (!entry) throw new Error(`${repo} is not enabled on the controller`);
+    const plan = entry.plans.find((p) => p.path === path);
+    const paused = [plan, ...entry.workflows].find((w) => w?.state.startsWith("paused"));
+    if (paused) {
+      console.error(`Paused: ${JSON.stringify(paused)}`);
+      process.exit(2);
+    }
+    const ok = state === "ended" ? !plan : Boolean(plan?.pr && plan.notifiedAt);
+    if (ok && state === "ready") console.log(plan.pr.number);
+    if (!ok) {
+      if (verbose) console.error(`Expected ${path} ${state}: ${JSON.stringify(plan ?? entry)}`);
+      process.exit(1);
+    }' "$repo" "$plan" "$@" || { (($? == 2)) && exit 1; return 1; }
+}
 turn_sessions() {
   rex -S "$label" ls --json | node -p '
     JSON.parse(require("fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label.startsWith("switchyard-turn-")).length'
@@ -68,9 +100,13 @@ interval=$(config sweepIntervalSeconds)
 login=$(config agentLogin)
 
 step "Agent clones, pushes, opens a PR, reviews it, sees CI pass on its commit, and is refused on main"
-number=
+number= plan_started=
 cleanup() {
   [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" "$clone" || true
+  if [[ -n $plan_started ]]; then
+    on_controller switchyard plan stop "$repo" "$plan" || true
+    on_agent plan-cleanup "$repo" "$plan_branch" || true
+  fi
   rex -S "$label" kill "$session" >/dev/null || true
 }
 trap cleanup EXIT
@@ -97,5 +133,27 @@ step "PR closes and the controller stops reporting it"
 on_agent close "$repo" "$number" "$branch" "$clone"
 closed=$number number=
 expect_status "$closed" closed "" $(((2 * interval + 59) / 60))
+
+step "A two-increment plan runs to a plan-branch PR without the operator"
+on_agent plan-check "$repo" "$plan" "$plan_branch"
+plan_started=1 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+on_controller switchyard plan start "$repo" "$plan"
+start=$SECONDS
+plan_pr=$(expect_plan ready 120)
+# notifiedAt is the controller's record that the notification service accepted the message.
+echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the controller recorded the plan-ready notification as sent"
+on_agent plan-done "$repo" "$plan_branch" "$plan_pr" "$login" "$since"
+
+step "The plan PR goes through review like any other PR"
+plan_head=$(expect_status "$plan_pr" ready "" 60)
+on_agent reviewed-plan "$repo" "$plan_pr" "$plan_head" "$login"
+on_controller switchyard status
+left=$(turn_sessions)
+((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
+
+step "Plan PR closes, the controller stops reporting the plan, and its branches are deleted"
+on_agent plan-cleanup "$repo" "$plan_branch"
+plan_started=
+expect_plan ended $(((2 * interval + 59) / 60))
 
 printf '\nSmoke test passed.\n'

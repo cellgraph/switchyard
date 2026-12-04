@@ -1,15 +1,21 @@
+import type { MergeMethod } from "./config.ts";
+
 export type OpenPullRequest = {
   number: number;
   url: string;
   headSha: string;
+  /** The branch the PR comes from and the branch it targets. */
+  head: string;
+  base: string;
   draft: boolean;
   sameRepository: boolean;
 };
 
-export type Review = { id: number; author: string; commitId: string };
+export type PullRequest = { number: number; url: string; merged: boolean };
 
-/** The combined result of every check run on a commit. */
-export type Checks = "passed" | "failed" | "pending";
+export type Repository = { defaultBranch: string; url: string };
+
+export type Review = { id: number; author: string; commitId: string };
 
 export type RateLimit = { limit: number; remaining: number; resetAt: string };
 
@@ -24,13 +30,16 @@ export function parsePullRequests(data: unknown, repository: string): OpenPullRe
       number?: unknown;
       html_url?: unknown;
       draft?: unknown;
-      head?: { sha?: unknown; repo?: { full_name?: unknown } | null };
+      head?: { sha?: unknown; ref?: unknown; repo?: { full_name?: unknown } | null };
+      base?: { ref?: unknown };
     };
     if (
       typeof pr.number !== "number" ||
       typeof pr.html_url !== "string" ||
       typeof pr.draft !== "boolean" ||
-      typeof pr.head?.sha !== "string"
+      typeof pr.head?.sha !== "string" ||
+      typeof pr.head.ref !== "string" ||
+      typeof pr.base?.ref !== "string"
     ) {
       throw new Error(`Unexpected pull request shape`);
     }
@@ -38,6 +47,8 @@ export function parsePullRequests(data: unknown, repository: string): OpenPullRe
       number: pr.number,
       url: pr.html_url,
       headSha: pr.head.sha,
+      head: pr.head.ref,
+      base: pr.base.ref,
       draft: pr.draft,
       // A deleted fork leaves head.repo null; treat it as external. GitHub accepts any case in
       // a configured name but returns the canonical case, so compare without case.
@@ -65,19 +76,36 @@ export function parseReviews(data: unknown): Review[] {
 }
 
 /**
- * Every check run must have completed as success, neutral or skipped, and there must be at
- * least one: a head that CI hasn't reached yet isn't passing.
+ * Whether any check run on a commit has completed without success, neutral or skipped. Pending
+ * or absent checks aren't failures: the repository's rules decide whether a merge waits for
+ * them. (ADR-0009)
  */
-export function parseCheckRuns(data: unknown): Checks {
+export function parseChecksFailed(data: unknown): boolean {
   const runs = (data as { check_runs?: unknown })?.check_runs;
   if (!Array.isArray(runs)) throw new Error(`Expected a list of check runs`);
-  let pending = runs.length === 0;
-  for (const item of runs) {
+  return runs.some((item) => {
     const run = item as { status?: unknown; conclusion?: unknown };
-    if (run.status !== "completed") pending = true;
-    else if (!["success", "neutral", "skipped"].includes(run.conclusion as string)) return "failed";
+    return (
+      run.status === "completed" &&
+      !["success", "neutral", "skipped"].includes(run.conclusion as string)
+    );
+  });
+}
+
+export function parsePullRequest(data: unknown): PullRequest {
+  const pr = data as { number?: unknown; html_url?: unknown; merged_at?: unknown } | null;
+  if (typeof pr?.number !== "number" || typeof pr.html_url !== "string") {
+    throw new Error(`Unexpected pull request shape`);
   }
-  return pending ? "pending" : "passed";
+  return { number: pr.number, url: pr.html_url, merged: typeof pr.merged_at === "string" };
+}
+
+export function parseRepository(data: unknown): Repository {
+  const repo = data as { default_branch?: unknown; html_url?: unknown } | null;
+  if (typeof repo?.default_branch !== "string" || typeof repo.html_url !== "string") {
+    throw new Error(`Unexpected repository shape`);
+  }
+  return { defaultBranch: repo.default_branch, url: repo.html_url };
 }
 
 function readRateLimit(headers: Headers): RateLimit | null {
@@ -93,8 +121,11 @@ function readRateLimit(headers: Headers): RateLimit | null {
 }
 
 /**
- * Reads GitHub through the configured URL. Agents and the controller share one rate limit, so
- * the caller records `rateLimit` from every response.
+ * Reads and writes GitHub through the configured URL. Agents and the controller share one rate
+ * limit, so the caller records `rateLimit` from every response.
+ *
+ * The only merge this client makes is of an increment PR into its plan branch: Switchyard has
+ * no code path that merges into a default branch. (ADR-0009)
  */
 export class GitHub {
   rateLimit: RateLimit | null = null;
@@ -104,9 +135,18 @@ export class GitHub {
     this.#apiUrl = apiUrl;
   }
 
-  async #get(path: string): Promise<unknown> {
+  async #request(
+    path: string,
+    options: { method?: string; body?: unknown; accept?: string } = {},
+  ): Promise<Response> {
     const response = await fetch(`${this.#apiUrl}/${path}`, {
-      headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+      method: options.method ?? "GET",
+      headers: {
+        accept: options.accept ?? "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        ...(options.body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      body: options.body === undefined ? null : JSON.stringify(options.body),
       signal: AbortSignal.timeout(30_000),
     });
     this.rateLimit = readRateLimit(response.headers) ?? this.rateLimit;
@@ -115,6 +155,11 @@ export class GitHub {
         `GitHub returned ${response.status}: ${(await response.text()).slice(0, 200)}`,
       );
     }
+    return response;
+  }
+
+  async #get(path: string): Promise<unknown> {
+    const response = await this.#request(path);
     if (/rel="next"/.test(response.headers.get("link") ?? "")) {
       throw new Error(`More than ${pageSize} results from ${path.split("?")[0]}`);
     }
@@ -128,15 +173,77 @@ export class GitHub {
     );
   }
 
+  async pullRequest(repository: string, number: number) {
+    return parsePullRequest(await this.#get(`repos/${repository}/pulls/${number}`));
+  }
+
   async reviews(repository: string, number: number) {
     return parseReviews(
       await this.#get(`repos/${repository}/pulls/${number}/reviews?per_page=${pageSize}`),
     );
   }
 
-  async checks(repository: string, sha: string) {
-    return parseCheckRuns(
+  async checksFailed(repository: string, sha: string) {
+    return parseChecksFailed(
       await this.#get(`repos/${repository}/commits/${sha}/check-runs?per_page=${pageSize}`),
     );
+  }
+
+  async repository(repository: string) {
+    return parseRepository(await this.#get(`repos/${repository}`));
+  }
+
+  /** A file's text on a branch. */
+  async file(repository: string, path: string, ref: string): Promise<string> {
+    const encoded = path.split("/").map(encodeURIComponent).join("/");
+    const response = await this.#request(
+      `repos/${repository}/contents/${encoded}?ref=${encodeURIComponent(ref)}`,
+      { accept: "application/vnd.github.raw+json" },
+    );
+    return response.text();
+  }
+
+  /** Creates a branch at the head of another. Fails if the branch already exists. */
+  async createBranch(repository: string, branch: string, from: string) {
+    const ref = (await this.#get(`repos/${repository}/git/ref/heads/${from}`)) as {
+      object?: { sha?: unknown };
+    };
+    if (typeof ref.object?.sha !== "string") throw new Error(`Unexpected ref shape`);
+    // The branch name travels in the body: the GitHub proxy rejects slashes in branch names in
+    // request paths.
+    await this.#request(`repos/${repository}/git/refs`, {
+      method: "POST",
+      body: { ref: `refs/heads/${branch}`, sha: ref.object.sha },
+    });
+  }
+
+  /**
+   * Merges an increment PR into its plan branch, only if its head is still `headSha`. Rejects
+   * any other base before asking GitHub.
+   */
+  async mergeIntoPlanBranch(
+    repository: string,
+    pr: { number: number; headSha: string; base: string },
+    plan: { branch: string; defaultBranch: string },
+    method: MergeMethod,
+  ) {
+    if (pr.base !== plan.branch || plan.branch === plan.defaultBranch) {
+      throw new Error(`#${pr.number} targets ${pr.base}, not the plan branch ${plan.branch}`);
+    }
+    await this.#request(`repos/${repository}/pulls/${pr.number}/merge`, {
+      method: "PUT",
+      body: { sha: pr.headSha, merge_method: method },
+    });
+  }
+
+  async createPullRequest(
+    repository: string,
+    fields: { head: string; base: string; title: string; body: string },
+  ) {
+    const response = await this.#request(`repos/${repository}/pulls`, {
+      method: "POST",
+      body: fields,
+    });
+    return parsePullRequest(await response.json());
   }
 }
