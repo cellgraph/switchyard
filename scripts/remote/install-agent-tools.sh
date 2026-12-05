@@ -5,9 +5,12 @@
 #   TOOL@VERSION  a mise tool and its exact version, such as uv@0.9.5
 set -euo pipefail
 config=~/.config/mise/config.toml
-# mise use replaces a tool's earlier versions when another tool separates them, so move each
-# tool's later entries up to its first, keeping the given order otherwise.
-mapfile -t tools < <(printf '%s\n' "$@" | awk 'NF { t = $0; sub(/@[^@]*$/, "", t)
+# mise use keeps only the last version when one tool is spelled two ways, as in jq and
+# aqua:jqlang/jq, so name each by its backend. It also replaces a tool's earlier versions when
+# another tool separates them, so move each tool's later entries up to its first.
+backends=()
+for tool in "$@"; do backends+=("$(mise tool --backend "${tool%@*}")@${tool##*@}"); done
+mapfile -t tools < <(printf '%s\n' "${backends[@]}" | awk 'NF { t = $0; sub(/@[^@]*$/, "", t)
   if (!(t in group)) order[++n] = t
   group[t] = group[t] $0 "\n" } END { for (i = 1; i <= n; i++) printf "%s", group[order[i]] }')
 # mise use only adds to a config, so start a fresh one to drop tools the list no longer names.
