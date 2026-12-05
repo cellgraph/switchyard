@@ -5,23 +5,10 @@
 #   TOOL@VERSION  a mise tool and its exact version, such as uv@0.9.5
 set -euo pipefail
 config=~/.config/mise/config.toml
-mkdir -p "$(dirname "$config")"
-# Group versions by tool, since enabled repositories may need different versions of one tool.
-declare -A versions
-names=()
-for tool in "$@"; do
-  [[ $tool == ?*@?* ]] || { echo "Not TOOL@VERSION: $tool" >&2; exit 1; }
-  [[ -v versions[${tool%@*}] ]] || names+=("${tool%@*}")
-  versions[${tool%@*}]+="\"${tool##*@}\", "
-done
-{
-  echo '[tools]'
-  for name in "${names[@]}"; do
-    printf '"%s" = [%s]\n' "$name" "${versions[$name]%, }"
-  done
-} >"$config.new"
-mv "$config.new" "$config"
-mise install --yes
+# mise use only adds to a config, so start a fresh one to drop tools the list no longer names.
+# --fuzzy keeps each requested version as written for the exact-version check below.
+rm -f "$config"
+if (($#)); then mise use --fuzzy --yes --path "$config" "$@"; fi
 mise prune --yes
 # A version like 3.13 or latest resolves to whatever is newest, so a later provisioning could
 # install something else.
