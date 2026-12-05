@@ -23,7 +23,7 @@ When this plan is done, the operator can enable Cellgraph alongside Switchyard. 
 
 - The configuration names one operator login.
 - Each notification about a PR is also posted as a comment on that PR. The comment mentions the operator and says what the PR needs from them.
-- An opt-in PR with a clean review gets both a notification and a comment, saying it's ready to merge.
+- When an opt-in PR becomes ready to merge, it gets both a notification and a comment saying so.
 - Each event produces one comment.
 - `status` shows times in the configured time zone, with its abbreviation, as notifications do.
 
@@ -59,6 +59,5 @@ When this plan is done, the operator can enable Cellgraph alongside Switchyard. 
 **Done when:**
 
 - A doc lists what a repository needs: a ruleset that restricts updates to the default branch, with an admin bypass for pull requests; the configured merge method allowed; a `switchyard` label; plans in the [planning guide](../planning.md) format; PRs from branches in the same repository; GitHub access for the agent VM and controller; and the agent tools its checks need. It also lists what's optional.
-- The fixture's README says which optional features it uses.
 
 **Out of scope:** Smoke-test checks for each requirement.
