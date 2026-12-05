@@ -346,8 +346,8 @@ describe("workedOn", () => {
     ...fields,
   });
   type PlanPrs = Parameters<typeof workedOn>[1][number];
-  const running: PlanPrs = { branch: "plan/009-x", incrementPr: 1, pr: null };
-  const ready: PlanPrs = { branch: "plan/009-x", incrementPr: null, pr: { number: 1 } };
+  const running: PlanPrs = { incrementPr: 1, pr: null };
+  const ready: PlanPrs = { incrementPr: null, pr: { number: 1 } };
 
   it.each<[string, Partial<OpenPullRequest>, PlanPrs[], boolean]>([
     ["an unlabeled PR, such as Dependabot's", { labels: ["dependencies"] }, [], false],
@@ -359,15 +359,7 @@ describe("workedOn", () => {
       [running],
       true,
     ],
-    ["its increment PR moved to another base", { base: "main" }, [running], false],
-    ["another plan's increment PR number", { base: "plan/010-y" }, [running], false],
     ["the plan PR", { head: "plan/009-x" }, [ready], true],
-    [
-      "an increment PR number once the plan PR is open",
-      {},
-      [{ ...running, pr: { number: 2 } }],
-      false,
-    ],
   ])("%s", (_name, fields, plans, expected) => {
     expect(workedOn([pr(fields)], plans).length === 1).toBe(expected);
   });

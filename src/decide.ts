@@ -170,16 +170,12 @@ export const optInLabel = "switchyard";
  */
 export function workedOn(
   pullRequests: OpenPullRequest[],
-  plans: { branch: string; incrementPr: number | null; pr: { number: number } | null }[],
+  plans: { incrementPr: number | null; pr: { number: number } | null }[],
 ): OpenPullRequest[] {
   return pullRequests.filter(
     (pr) =>
       pr.sameRepository &&
       (pr.labels.includes(optInLabel) ||
-        plans.some(
-          (plan) =>
-            plan.pr?.number === pr.number ||
-            (plan.pr === null && plan.incrementPr === pr.number && plan.branch === pr.base),
-        )),
+        plans.some((plan) => plan.incrementPr === pr.number || plan.pr?.number === pr.number)),
   );
 }
