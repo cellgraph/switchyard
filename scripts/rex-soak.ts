@@ -15,7 +15,7 @@ const rex = new Rex(server);
 const before = await rex.sessions();
 const started = Date.now();
 for (let turn = 1; turn <= Number(count); turn++) {
-  const directory = `switchyard-soak-${started}-${turn}`;
+  const directory = `switchyard-turn-soak-${started}-${turn}`;
   const { session, block } = await rex.start(
     directory,
     { "prompt.md": "soak\n" },
