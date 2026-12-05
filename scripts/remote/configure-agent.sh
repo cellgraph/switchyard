@@ -10,8 +10,11 @@ command -v git >/dev/null && command -v gh >/dev/null ||
   { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gh; }
 
 # Agents run in Rex blocks started by the systemd user manager, and in SSH sessions.
-# Give both the same environment.
-environment=("GH_HOST=$gh_host" "DISABLE_AUTOUPDATER=1")
+# Give both the same environment, with the agent tools' mise shims first on PATH.
+environment=(
+  "GH_HOST=$gh_host" "DISABLE_AUTOUPDATER=1"
+  "PATH=$HOME/.local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+)
 for entry in "${environment[@]}"; do
   key=${entry%%=*}
   sudo sed -i "/^$key=/d" /etc/environment

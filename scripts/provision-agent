@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Provision an agent VM over SSH with Rex, Node.js, pnpm and pinned provider CLIs.
+# Provision an agent VM over SSH with Rex, Node.js, pnpm, pinned provider CLIs and the
+# environment's agent tools.
 # Usage: scripts/provision-agent HOST ENV_FILE
 #   HOST      SSH destination with passwordless sudo, running Ubuntu with systemd
 #   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME and GIT_USER_EMAIL
 #             (see scripts/remote/configure-agent.sh), and AGENT_INSTRUCTIONS: a Markdown
-#             file, relative to ENV_FILE, installed as both providers' global instructions
+#             file, relative to ENV_FILE, installed as both providers' global instructions.
+#             It may set AGENT_TOOLS: the space-separated mise tools, each TOOL@VERSION with an
+#             exact version, that agents need for the enabled repositories' checks
 # Provider logins are interactive and stay with the operator: run `claude` and `codex login`
 # on the VM once after the first provisioning.
 set -euo pipefail
-[[ $# == 2 ]] || { sed -n 2,10p "$0" >&2; exit 2; }
+[[ $# == 2 ]] || { sed -n 2,14p "$0" >&2; exit 2; }
 host=$1
 # shellcheck source=/dev/null
 source "$2"
@@ -20,12 +23,15 @@ packages=(
   "$(node -p 'require(process.argv[1]).packageManager' "$repo/package.json")"
   @anthropic-ai/claude-code@2.1.335
   @openai/codex@0.173.0
+  # Installs AGENT_TOOLS.
+  @jdxcode/mise@2026.12.3
 )
 remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"; }
 
 remote "sudo bash -s -- $(cat "$repo/.node-version") ${packages[*]}" <"$repo/scripts/remote/install-toolchain.sh"
 remote "bash -s -- $(printf '%q ' "$GIT_URL" "$GH_HOST" "$GIT_USER_NAME" "$GIT_USER_EMAIL")" \
   <"$repo/scripts/remote/configure-agent.sh"
+remote "bash -s -- ${AGENT_TOOLS:-}" <"$repo/scripts/remote/install-agent-tools.sh"
 remote 'mkdir -p ~/.codex ~/.claude && tee ~/.codex/AGENTS.md >~/.claude/CLAUDE.md' <"$instructions"
 # Installs Rex system-wide, starts the agent account's server at boot, and adds the host to
 # this workstation's Rex hosts. Safe to repeat.
