@@ -4,7 +4,7 @@
 #        | reviewed REPO PR_NUMBER HEAD LOGIN | unreviewed REPO PR_NUMBER LOGIN
 #        | close REPO PR_NUMBER BRANCH CLONE | plan-check REPO PLAN BRANCH
 #        | plan-done REPO BRANCH PR_NUMBER LOGIN SINCE | reviewed-plan REPO PR_NUMBER HEAD LOGIN
-#        | commented REPO PR_NUMBER OPERATOR TEXT | plan-cleanup REPO BRANCH
+#        | commented REPO PR_NUMBER OPERATOR TEXT INTERVAL | plan-cleanup REPO BRANCH
 set -euo pipefail
 
 # Prints failed if any check run on a commit failed, otherwise pending or passed. None counts as
@@ -170,14 +170,19 @@ JS
     ;;
   commented)
     # Exactly one comment on the PR mentions the operator with TEXT. The controller posts it at
-    # the end of the sweep that recorded the event, so wait up to five minutes for it.
-    repo=$2 number=$3 operator=$4 text=$5
+    # the end of the sweep that recorded the event, so wait up to five minutes for it. Then wait
+    # past another sweep of the unchanged PR, so an event posted on every sweep fails the count.
+    repo=$2 number=$3 operator=$4 text=$5 interval=$6
+    comments() {
+      gh api "repos/$repo/issues/$number/comments?per_page=100" \
+        --jq "[.[] | select(.body | startswith(\"@$operator $text\"))] | length"
+    }
     for _ in $(seq 30); do
-      count=$(gh api "repos/$repo/issues/$number/comments?per_page=100" \
-        --jq "[.[] | select(.body | startswith(\"@$operator $text\"))] | length")
+      count=$(comments)
       ((count == 0)) || break
       sleep 10
     done
+    ((count == 0)) || { sleep $((interval + 30)); count=$(comments); }
     ((count == 1)) || { echo "#$number has $count comments starting \"@$operator $text\"" >&2; exit 1; }
     ;;
   plan-cleanup)

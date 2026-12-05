@@ -17,7 +17,7 @@ const needs: Record<Event, (resume: string) => string> = {
   escalated: (resume) =>
     `The Implementer escalated a review finding instead of fixing it. Decide it here, then run \`${resume}\`.`,
   allowance: (resume) =>
-    `Review and revision stopped before a clean review. Decide how to go on, then run \`${resume}\` to continue with fresh counts.`,
+    `Review and revision stopped before a clean review with no failed checks. Check the latest review and the checks on its head, decide how to go on, then run \`${resume}\` to continue with fresh counts.`,
   retries: (resume) =>
     `An agent turn failed on every attempt. Check the error in \`switchyard status\`, fix its cause, then run \`${resume}\`.`,
   blocked: (resume) =>
