@@ -70,6 +70,11 @@ describe("operatorNotes", () => {
       "## Design\n\n## Notes for the operator\n\nRun the migration.\n\n### Detail\n\nOnce.\n\n## Open questions\n\nNone.",
       "Run the migration.\n\n### Detail\n\nOnce.",
     ],
+    [
+      "a section with a fenced comment",
+      "## Notes for the operator\n\n```sh\n# Restart the service\nsystemctl restart x\n```\n\nThen check.\n\n## Next",
+      "```sh\n# Restart the service\nsystemctl restart x\n```\n\nThen check.",
+    ],
     ["a section at the end", "Clean.\n\n### notes for the operator\r\nSet `X`.\r\n", "Set `X`."],
   ])("reads %s", (_name, text, notes) => {
     expect(operatorNotes(text)).toBe(notes);

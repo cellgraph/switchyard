@@ -71,8 +71,8 @@ describe("parseMergedPullRequests", () => {
     const closed = { ...merged, number: 70, merged_at: null };
     const later = { ...merged, number: 80, body: null };
     expect(parseMergedPullRequests([later, closed, merged])).toEqual([
-      { number: 76, body: merged.body },
-      { number: 80, body: "" },
+      { number: 76, body: merged.body, mergedAt: merged.merged_at },
+      { number: 80, body: "", mergedAt: merged.merged_at },
     ]);
   });
 });

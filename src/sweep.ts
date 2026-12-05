@@ -401,14 +401,19 @@ export class Controller {
     }
   }
 
-  /** The PRs merged into a plan branch, with their reviews, for the notes for the operator. */
-  async #incrementPullRequests(repository: string, branch: string) {
+  /**
+   * The PRs merged into a plan branch since the plan started, with their reviews, for the notes
+   * for the operator. A rerun of the plan reuses its branch name.
+   */
+  async #incrementPullRequests({ repository, branch, startedAt }: Plan) {
     const prs = await this.#github.mergedPullRequests(repository, branch);
     return Promise.all(
-      prs.map(async (pr) => ({
-        ...pr,
-        reviews: await this.#github.reviews(repository, pr.number),
-      })),
+      prs
+        .filter((pr) => pr.mergedAt >= startedAt)
+        .map(async (pr) => ({
+          ...pr,
+          reviews: await this.#github.reviews(repository, pr.number),
+        })),
     );
   }
 
@@ -427,7 +432,7 @@ export class Controller {
         body:
           `Runs [${plan.path}](${plan.url}). Switchyard merged each increment into \`${branch}\` ` +
           `after a clean review. Merging this PR is the operator's decision.` +
-          planNotes(await this.#incrementPullRequests(repository, branch)),
+          planNotes(await this.#incrementPullRequests(plan)),
       }));
     this.#store.finishPlan(plan, pr);
     log({ event: "plan_ready", repository, plan: plan.path, number: pr.number });

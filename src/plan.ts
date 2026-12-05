@@ -42,14 +42,19 @@ export const notesHeading = "Notes for the operator";
 
 /**
  * The text under a `Notes for the operator` heading of any level, up to the next heading of the
- * same or a higher level. Null if there's none or it's empty.
+ * same or a higher level outside a code block. Null if there's none or it's empty.
  */
 export function operatorNotes(text: string): string | null {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const start = lines.findIndex((line) => /^#{1,6} +notes for the operator\s*$/i.test(line));
   if (start === -1) return null;
   const level = /^#+/.exec(lines[start]!)![0].length;
-  const end = lines.slice(start + 1).findIndex((line) => new RegExp(`^#{1,${level}} `).test(line));
+  // A `#` line inside a fenced code block is a comment, not a heading.
+  let fenced = false;
+  const end = lines.slice(start + 1).findIndex((line) => {
+    if (/^ {0,3}(```|~~~)/.test(line)) fenced = !fenced;
+    return !fenced && new RegExp(`^#{1,${level}} `).test(line);
+  });
   const notes = lines
     .slice(start + 1, end === -1 ? undefined : start + 1 + end)
     .join("\n")

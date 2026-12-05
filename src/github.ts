@@ -19,7 +19,7 @@ export type Repository = { defaultBranch: string; url: string };
 export type Review = { id: number; author: string; commitId: string; body: string };
 
 /** A PR that merged, with its description. */
-export type MergedPullRequest = { number: number; body: string };
+export type MergedPullRequest = { number: number; body: string; mergedAt: string };
 
 export type RateLimit = { limit: number; remaining: number; resetAt: string };
 
@@ -116,11 +116,10 @@ export function parseMergedPullRequests(data: unknown): MergedPullRequest[] {
       return {
         number: pr.number,
         body: typeof pr.body === "string" ? pr.body : "",
-        merged: typeof pr.merged_at === "string",
+        mergedAt: typeof pr.merged_at === "string" ? pr.merged_at : "",
       };
     })
-    .filter((pr) => pr.merged)
-    .map(({ number, body }) => ({ number, body }))
+    .filter((pr) => pr.mergedAt !== "")
     .sort((a, b) => a.number - b.number);
 }
 
