@@ -9,7 +9,7 @@ import {
 import type { Config } from "./config.ts";
 import { type Action, decide, decidePlan, type PlanAction } from "./decide.ts";
 import type { GitHub, OpenPullRequest } from "./github.ts";
-import { notification, send } from "./notify.ts";
+import { lowDiskNotification, notification, send } from "./notify.ts";
 import { type Increment, incrementBranch, planIncrement, planTitle } from "./plan.ts";
 import { incrementPrompt, prompt } from "./prompts.ts";
 import { type Rex, turnDirectory } from "./rex.ts";
@@ -51,7 +51,30 @@ export class Controller {
         this.#advancePlan(plan),
       );
     }
+    await this.#attempt("housekeeping", () => this.#housekeep());
     await this.#notify();
+  }
+
+  /**
+   * Removes turn directories and provider session records past the retention period from the
+   * agent VM, at most once an hour. A failed run is tried again on the next sweep.
+   */
+  async #housekeep() {
+    const last = this.#store.housekeeping()?.ranAt;
+    if (last != null && Date.now() - Date.parse(last) < housekeepingIntervalMs) return;
+    const running = this.#store.runningTurns();
+    try {
+      const run = await this.#rex.housekeep(
+        retentionMinutes(Date.now(), this.#config.retentionDays, running),
+        running.map(turnDirectory),
+      );
+      const lowDisk = run.freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3;
+      this.#store.recordHousekeeping({ ...run, lowDisk });
+      log({ event: "housekept", ...run, lowDisk });
+    } catch (error) {
+      this.#store.recordHousekeepingError(message(error));
+      throw error;
+    }
   }
 
   /** Runs one step. A failed step is logged and tried again on the next sweep. */
@@ -477,6 +500,27 @@ export class Controller {
   }
 
   async #notify() {
+    const housekeeping = this.#store.housekeeping();
+    if (
+      housekeeping?.ranAt != null &&
+      housekeeping.freeBytes !== null &&
+      housekeeping.freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3 &&
+      housekeeping.lowDiskNotifiedAt === null
+    ) {
+      await this.#attempt("notify low disk", async () => {
+        await send(
+          this.#config.notifyUrl,
+          lowDiskNotification(
+            housekeeping.ranAt!,
+            this.#config.timeZone,
+            housekeeping.freeBytes!,
+            this.#config.minFreeDiskGiB,
+          ),
+        );
+        this.#store.markLowDiskNotified();
+        log({ event: "notified", notice: "low-disk", freeBytes: housekeeping.freeBytes });
+      });
+    }
     for (const plan of this.#store.plans()) {
       if (plan.notice === null || plan.notifiedAt !== null || plan.noticeAt === null) continue;
       await this.#attempt(`notify ${plan.repository} ${plan.branch}`, async () => {
@@ -518,6 +562,22 @@ export class Controller {
       });
     }
   }
+}
+
+const housekeepingIntervalMs = 60 * 60_000;
+
+/**
+ * How many minutes old a turn directory or session record must be before housekeeping removes
+ * it: the retention period, or longer while a turn that started earlier is still running, so
+ * nothing it wrote counts as old. The agent VM measures ages with its own clock.
+ */
+export function retentionMinutes(
+  now: number,
+  retentionDays: number,
+  running: { startedAt: string }[],
+): number {
+  const oldest = Math.min(now, ...running.map((turn) => Date.parse(turn.startedAt)));
+  return Math.max(retentionDays * 24 * 60, Math.ceil((now - oldest) / 60_000) + 1);
 }
 
 function message(error: unknown) {

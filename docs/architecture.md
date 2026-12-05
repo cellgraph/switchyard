@@ -11,7 +11,8 @@ Every `sweepIntervalSeconds`, a sweep:
 1. Lists open PRs in each enabled repository with one GitHub REST request. Each open, same-repository PR has a workflow, including a plan-branch PR. The workflow ends when its PR closes or its repository is no longer enabled. The sweep also matches each plan to its increment PR.
 2. Stops the running turns of ended workflows and plans, and settles turns whose Rex block has closed. It copies the turn's output back, parses it, and for a Reviewer checks that GitHub shows the named review by `agentLogin` on the commit it names.
 3. Takes each workflow's next step, then each plan's. Two pure functions in `src/decide.ts` choose them: `decide` for a PR and `decidePlan` for a plan.
-4. Sends notifications for newly paused workflows and plans, and for plans ready for review.
+4. At most once an hour, removes old turn directories and provider session records from the agent VM, as described under [Turns](#turns).
+5. Sends notifications for newly paused workflows and plans, for plans ready for review, and when the agent VM's free disk is low.
 
 Every step commits as it goes. SIGTERM ends the process, and the next start continues from GitHub and the recorded turns.
 
@@ -37,7 +38,7 @@ The controller only merges into plan branches, and never merges the default bran
 
 ### Turns
 
-A turn runs `claude -p` or `codex exec` with JSON output on the agent VM through Rex, as configured for each role. The controller creates a Rex session, copies the prompt and result schema into `~/switchyard-turn-REPO-ID-TIME`, runs the CLI in a block, and copies the directory back once the block has closed. Then it kills the session. The start time in the name keeps it unused after a rebuilt database starts turn IDs again. The prompts tell agents to clone inside that directory. When a turn ends, in a session of its own, the controller removes everything in the directory except `prompt.md`, `schema.json`, `output`, `stderr` and `exit`. Those files stay on the agent VM until [Plan 008](plans/008-agent-vm-housekeeping.md) adds retention. `status` measures the agent VM's free disk space through Rex each time it runs. A turn past `turnTimeoutMinutes` is killed and counts as unknown. At most `maxConcurrentTurns` run at once.
+A turn runs `claude -p` or `codex exec` with JSON output on the agent VM through Rex, as configured for each role. The controller creates a Rex session, copies the prompt and result schema into `~/switchyard-turn-REPO-ID-TIME`, runs the CLI in a block, and copies the directory back once the block has closed. Then it kills the session. The start time in the name keeps it unused after a rebuilt database starts turn IDs again. The prompts tell agents to clone inside that directory. When a turn ends, in a session of its own, the controller removes everything in the directory except `prompt.md`, `schema.json`, `output`, `stderr` and `exit`. Housekeeping removes turn directories, and provider session records in `~/.claude/projects`, `~/.codex/sessions` and `~/.codex/archived_sessions`, last changed more than `retentionDays` ago. It keeps the directories of running turns, and extends the period while a turn that started earlier is running, so nothing a running turn wrote is removed. It then measures free disk and notifies the operator once when it falls below `minFreeDiskGiB`, again only after it has recovered. `status` shows the last run, what it removed, and any failure, which the next sweep retries. `status` measures the agent VM's free disk space through Rex each time it runs. A turn past `turnTimeoutMinutes` is killed and counts as unknown. At most `maxConcurrentTurns` run at once.
 
 ### GitHub rate limit
 
@@ -45,15 +46,15 @@ The controller's integration and the agents' integrations act as one GitHub App 
 
 ## Commands
 
-| Command                                  | Effect                                                                                                   |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `switchyard serve`                       | Sweep repeatedly                                                                                         |
-| `switchyard reconcile`                   | Read the enabled repositories once and print status, without turns                                       |
-| `switchyard status [--json]`             | Rate limit, agent VM free disk, last sweep, each plan's progress, and each PR's workflow state and turns |
-| `switchyard resume OWNER/REPO#N`         | Continue a paused workflow with fresh review, revision and retry counts                                  |
-| `switchyard plan start OWNER/REPO PATH`  | Create the plan branch from the default branch and run the plan at PATH                                  |
-| `switchyard plan resume OWNER/REPO PATH` | Continue a paused plan with fresh retry counts                                                           |
-| `switchyard plan stop OWNER/REPO PATH`   | Stop running a plan, leaving its branches and PRs on GitHub                                              |
+| Command                                  | Effect                                                                                                                      |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `switchyard serve`                       | Sweep repeatedly                                                                                                            |
+| `switchyard reconcile`                   | Read the enabled repositories once and print status, without turns                                                          |
+| `switchyard status [--json]`             | Rate limit, agent VM free disk, last housekeeping, last sweep, each plan's progress, and each PR's workflow state and turns |
+| `switchyard resume OWNER/REPO#N`         | Continue a paused workflow with fresh review, revision and retry counts                                                     |
+| `switchyard plan start OWNER/REPO PATH`  | Create the plan branch from the default branch and run the plan at PATH                                                     |
+| `switchyard plan resume OWNER/REPO PATH` | Continue a paused plan with fresh retry counts                                                                              |
+| `switchyard plan stop OWNER/REPO PATH`   | Stop running a plan, leaving its branches and PRs on GitHub                                                                 |
 
 ## Configuration
 
@@ -66,6 +67,8 @@ The file at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.json`) sets:
 - `reviewer` and `implementer`: each `{"provider": "claude" | "codex", "model": "...", "effort": "..."}`. `effort` is optional and goes to Claude as `--effort` and to Codex as `model_reasoning_effort`. Without it, the model's default applies.
 - optional limits, with defaults: `maxConcurrentTurns` (2), `turnTimeoutMinutes` (45), `maxAttempts` (3), `maxReviews` (6), `maxRevisions` (5)
 - `mergeMethod`: how increment PRs merge into plan branches, `squash` (default), `merge` or `rebase`
+- `retentionDays` (14): how long finished turn directories and provider session records stay on the agent VM
+- `minFreeDiskGiB` (10): free disk on the agent VM below which the operator is notified
 
 The controller holds no GitHub credential. It reaches GitHub through `githubApiUrl`, with write access for creating plan branches, merging increment PRs and opening plan-branch PRs.
 
@@ -78,7 +81,7 @@ These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH w
 - `scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO` needs the two-increment plan `docs/plans/001-statistics.md` on the fixture's default branch:
   1. An agent opens a PR with a planted defect, sees the fixture's CI pass on its commit, and is refused on the default branch.
   2. The controller reports the PR at its head.
-  3. Review and revision bring it to a new, ready head, where the defect is fixed and no check failed. GitHub shows an agent review of that head, no turn sessions are left in Rex, the fixture's turn directories hold no clones, and `status` shows the agent VM's free disk.
+  3. Review and revision bring it to a new, ready head, where the defect is fixed and no check failed. GitHub shows an agent review of that head, no turn sessions are left in Rex, the fixture's turn directories hold no clones, and `status` shows the agent VM's free disk and a housekeeping run without failure.
   4. After the PR closes, the controller stops reporting it.
   5. `plan start` runs the plan to a plan-branch PR, and the controller records the plan-ready notification as sent. Each increment's PR from this run merged into the plan branch after an agent review of its merged head. The plan branch's code does what the plan asks and passes `node --test`.
   6. The plan-branch PR reaches a ready head with an agent review, and stays open. No turn sessions are left in Rex, and the turn directories hold no clones.

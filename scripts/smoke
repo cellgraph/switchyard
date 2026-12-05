@@ -96,7 +96,7 @@ turn_sessions() {
 }
 # Fails if the fixture has no finished turn directories, if one still holds anything but the
 # controller's files or lacks the prompt or error file, or if status doesn't show the agent VM's
-# free disk.
+# free disk and a housekeeping run that didn't fail.
 turns_cleaned() {
   local left
   left=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "
@@ -110,6 +110,8 @@ turns_cleaned() {
   [[ -z $left ]] || { echo "Turn directories aren't clean: $left" >&2; return 1; }
   on_controller switchyard status | grep -q '^Agent VM: .* GiB free' ||
     { echo "status doesn't show the agent VM's free disk" >&2; return 1; }
+  on_controller switchyard status | grep '^Retention (' | grep -v 'failed' | grep -q ' removed ' ||
+    { echo "status doesn't show a housekeeping run without failure" >&2; return 1; }
 }
 
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
