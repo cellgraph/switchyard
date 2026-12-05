@@ -214,13 +214,16 @@ export class GitHub {
     );
   }
 
-  /** The PRs merged into a branch, such as a plan's increment PRs. */
+  /**
+   * The most recently created PRs merged into a branch, such as a plan's increment PRs. Reads only
+   * the newest page: earlier runs of a plan leave older PRs on the same branch name, and the
+   * caller keeps only the current run's.
+   */
   async mergedPullRequests(repository: string, base: string) {
-    return parseMergedPullRequests(
-      await this.#get(
-        `repos/${repository}/pulls?state=closed&base=${encodeURIComponent(base)}&per_page=${pageSize}`,
-      ),
+    const response = await this.#request(
+      `repos/${repository}/pulls?state=closed&base=${encodeURIComponent(base)}&sort=created&direction=desc&per_page=${pageSize}`,
     );
+    return parseMergedPullRequests(await response.json());
   }
 
   async checksFailed(repository: string, sha: string) {
