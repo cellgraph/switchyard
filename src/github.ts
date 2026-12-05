@@ -241,6 +241,14 @@ export class GitHub {
     });
   }
 
+  /** Posts a comment on a PR's conversation. */
+  async comment(repository: string, number: number, body: string) {
+    await this.#request(`repos/${repository}/issues/${number}/comments`, {
+      method: "POST",
+      body: { body },
+    });
+  }
+
   async createPullRequest(
     repository: string,
     fields: { head: string; base: string; title: string; body: string },

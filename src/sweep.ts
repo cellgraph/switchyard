@@ -9,7 +9,7 @@ import {
 import type { Config } from "./config.ts";
 import { type Action, decide, decidePlan, type PlanAction, workedOn } from "./decide.ts";
 import type { GitHub, OpenPullRequest } from "./github.ts";
-import { lowDiskNotification, notification, send } from "./notify.ts";
+import { comment, type Event, lowDiskNotification, notification, send } from "./notify.ts";
 import { type Increment, incrementBranch, planIncrement, planTitle } from "./plan.ts";
 import { incrementPrompt, prompt } from "./prompts.ts";
 import { type Rex, turnDirectory } from "./rex.ts";
@@ -290,7 +290,7 @@ export class Controller {
         now: new Date().toISOString(),
         pr: { headSha: workflow.headSha, draft: workflow.draft },
         increment: plan !== undefined,
-        paused: workflow.pause !== null,
+        paused: paused(workflow.notice),
         turns,
         review: this.#store.latestReview(workflow.repository, workflow.number, workflow.headSha),
         checksFailed,
@@ -428,11 +428,15 @@ export class Controller {
     const { repository, number } = workflow;
     switch (action.kind) {
       case "wait":
-        if (workflow.pause === null) this.#store.setState(repository, number, action.why);
+        if (paused(workflow.notice)) return;
+        this.#store.clearReady(repository, number);
+        this.#store.setState(repository, number, action.why);
         return;
       case "ready":
         if (workflow.state !== "ready")
           log({ event: "ready", repository, number, head: workflow.headSha });
+        // The plan PR's readiness isn't announced: the operator heard about it when it opened.
+        if (this.#planContext(workflow) === null) this.#store.markReady(repository, number);
         this.#store.setState(repository, number, "ready");
         return;
       case "pause":
@@ -440,6 +444,7 @@ export class Controller {
         log({ event: "paused", repository, number, pause: action.pause });
         return;
       case "dispatch":
+        this.#store.clearReady(repository, number);
         this.#store.setState(repository, number, `${action.role} running`);
         await this.#dispatch(
           {
@@ -526,46 +531,72 @@ export class Controller {
       });
     }
     for (const plan of this.#store.plans()) {
-      if (plan.notice === null || plan.notifiedAt !== null || plan.noticeAt === null) continue;
-      await this.#attempt(`notify ${plan.repository} ${plan.branch}`, async () => {
-        const subject =
-          plan.pr === null
-            ? { repository: plan.repository, name: plan.path, url: plan.url }
-            : { repository: plan.repository, name: `#${plan.pr.number}`, url: plan.pr.url };
-        await send(
-          this.#config.notifyUrl,
-          notification(plan.notice!, plan.noticeAt!, this.#config.timeZone, subject),
-        );
-        this.#store.markPlanNotified(plan);
-        log({
-          event: "notified",
-          repository: plan.repository,
-          plan: plan.path,
-          notice: plan.notice,
+      if (plan.notice === null || plan.noticeAt === null) continue;
+      const { repository, path } = plan;
+      if (plan.notifiedAt === null) {
+        await this.#attempt(`notify ${repository} ${plan.branch}`, async () => {
+          const subject =
+            plan.pr === null
+              ? { repository, name: path, url: plan.url }
+              : { repository, name: `#${plan.pr.number}`, url: plan.pr.url };
+          await send(
+            this.#config.notifyUrl,
+            notification(plan.notice!, plan.noticeAt!, this.#config.timeZone, subject),
+          );
+          this.#store.markPlanNotified(plan);
+          log({ event: "notified", repository, plan: path, notice: plan.notice });
         });
-      });
+      }
+      if (plan.pr !== null && plan.commentedAt === null) {
+        await this.#comment(repository, plan.pr.number, plan.notice, () =>
+          this.#store.markPlanCommented(plan),
+        );
+      }
     }
     for (const workflow of this.#store.workflows()) {
-      if (workflow.pause === null || workflow.notifiedAt !== null || workflow.pausedAt === null)
-        continue;
-      await this.#attempt(`notify ${workflow.repository}#${workflow.number}`, async () => {
-        await send(
-          this.#config.notifyUrl,
-          notification(workflow.pause!, workflow.pausedAt!, this.#config.timeZone, {
-            ...workflow,
-            name: `#${workflow.number}`,
-          }),
-        );
-        this.#store.markNotified(workflow.repository, workflow.number);
-        log({
-          event: "notified",
-          repository: workflow.repository,
-          number: workflow.number,
-          pause: workflow.pause,
+      if (workflow.notice === null || workflow.noticeAt === null) continue;
+      const { repository, number, notice } = workflow;
+      if (workflow.notifiedAt === null) {
+        await this.#attempt(`notify ${repository}#${number}`, async () => {
+          await send(
+            this.#config.notifyUrl,
+            notification(notice, workflow.noticeAt!, this.#config.timeZone, {
+              ...workflow,
+              name: `#${number}`,
+            }),
+          );
+          this.#store.markNotified(repository, number);
+          log({ event: "notified", repository, number, notice });
         });
-      });
+      }
+      if (workflow.commentedAt === null) {
+        await this.#comment(repository, number, notice, () =>
+          this.#store.markCommented(repository, number),
+        );
+      }
     }
   }
+
+  /**
+   * Comments on a PR about an event, mentioning the operator, and records it so that the event
+   * gets one comment. A failed comment is tried again on the next sweep.
+   */
+  async #comment(repository: string, number: number, event: Event, record: () => void) {
+    await this.#attempt(`comment on ${repository}#${number}`, async () => {
+      await this.#github.comment(
+        repository,
+        number,
+        comment(event, this.#config.operatorLogin, { repository, number }),
+      );
+      record();
+      log({ event: "commented", repository, number, notice: event });
+    });
+  }
+}
+
+/** Whether a workflow's notice pauses it. A ready PR isn't paused. */
+function paused(notice: Event | null) {
+  return notice !== null && notice !== "ready";
 }
 
 const housekeepingIntervalMs = 60 * 60_000;

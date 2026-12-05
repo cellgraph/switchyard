@@ -29,9 +29,14 @@ export type Workflow = {
   draft: boolean;
   /** The last decision, for status. */
   state: string;
-  pause: Pause | null;
-  pausedAt: string | null;
+  /**
+   * A pause, or ready once an opt-in PR is ready to merge, with its time and whether the
+   * notification and the PR comment about it went out.
+   */
+  notice: Event | null;
+  noticeAt: string | null;
   notifiedAt: string | null;
+  commentedAt: string | null;
   /** Turns up to this ID belong to before the last resume. */
   resumedAfter: number;
 };
@@ -55,6 +60,8 @@ export type Plan = {
   notice: Event | null;
   noticeAt: string | null;
   notifiedAt: string | null;
+  /** When the plan PR was commented on about the notice. Plan pauses have no PR to comment on. */
+  commentedAt: string | null;
   /** Turns up to this ID belong to before the plan was last resumed. */
   resumedAfter: number;
 };
@@ -73,7 +80,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 4;
+const schemaVersion = 5;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -111,9 +118,10 @@ export class Store {
         base TEXT NOT NULL,
         draft INTEGER NOT NULL,
         state TEXT NOT NULL DEFAULT 'new',
-        pause TEXT,
-        paused_at TEXT,
+        notice TEXT,
+        notice_at TEXT,
         notified_at TEXT,
+        commented_at TEXT,
         resumed_after INTEGER NOT NULL,
         PRIMARY KEY (repository, number)
       );
@@ -131,6 +139,7 @@ export class Store {
         notice TEXT,
         notice_at TEXT,
         notified_at TEXT,
+        commented_at TEXT,
         resumed_after INTEGER NOT NULL,
         PRIMARY KEY (repository, branch)
       );
@@ -309,9 +318,10 @@ export class Store {
       base: row.base as string,
       draft: row.draft === 1,
       state: row.state as string,
-      pause: row.pause as Pause | null,
-      pausedAt: row.paused_at as string | null,
+      notice: row.notice as Event | null,
+      noticeAt: row.notice_at as string | null,
       notifiedAt: row.notified_at as string | null,
+      commentedAt: row.commented_at as string | null,
       resumedAfter: row.resumed_after as number,
     }));
   }
@@ -325,10 +335,36 @@ export class Store {
   pause(repository: string, number: number, pause: Pause) {
     this.#db
       .prepare(
-        `UPDATE workflows SET pause = ?, paused_at = ?, notified_at = NULL, state = ?
+        `UPDATE workflows SET notice = ?, notice_at = ?, notified_at = NULL, commented_at = NULL,
+           state = ?
          WHERE repository = ? AND number = ?`,
       )
       .run(pause, new Date().toISOString(), `paused: ${pause}`, repository, number);
+  }
+
+  /**
+   * Records an opt-in PR as ready to merge. A PR that's still ready keeps its notice, so each
+   * time it becomes ready is one event.
+   */
+  markReady(repository: string, number: number) {
+    this.#db
+      .prepare(
+        `UPDATE workflows SET notice = 'ready', notice_at = ?, notified_at = NULL,
+           commented_at = NULL
+         WHERE repository = ? AND number = ? AND notice IS NULL`,
+      )
+      .run(new Date().toISOString(), repository, number);
+  }
+
+  /** Forgets that a PR was ready, once it no longer is. */
+  clearReady(repository: string, number: number) {
+    this.#db
+      .prepare(
+        `UPDATE workflows SET notice = NULL, notice_at = NULL, notified_at = NULL,
+           commented_at = NULL
+         WHERE repository = ? AND number = ? AND notice = 'ready'`,
+      )
+      .run(repository, number);
   }
 
   markNotified(repository: string, number: number) {
@@ -337,12 +373,25 @@ export class Store {
       .run(new Date().toISOString(), repository, number);
   }
 
-  /** Clears a pause and starts the workflow's turn counts again. False if it isn't enrolled. */
+  markCommented(repository: string, number: number) {
+    this.#db
+      .prepare("UPDATE workflows SET commented_at = ? WHERE repository = ? AND number = ?")
+      .run(new Date().toISOString(), repository, number);
+  }
+
+  /**
+   * Clears a pause and starts the workflow's turn counts again. False if it isn't enrolled. A
+   * ready PR stays ready, so resuming it doesn't announce it again.
+   */
   resume(repository: string, number: number): boolean {
     const { changes } = this.#db
       .prepare(
-        `UPDATE workflows SET pause = NULL, paused_at = NULL, notified_at = NULL, state = 'resumed',
-           resumed_after = (SELECT coalesce(max(id), 0) FROM turns)
+        `UPDATE workflows SET state = 'resumed',
+           resumed_after = (SELECT coalesce(max(id), 0) FROM turns),
+           notice = CASE WHEN notice = 'ready' THEN notice END,
+           notice_at = CASE WHEN notice = 'ready' THEN notice_at END,
+           notified_at = CASE WHEN notice = 'ready' THEN notified_at END,
+           commented_at = CASE WHEN notice = 'ready' THEN commented_at END
          WHERE lower(repository) = lower(?) AND number = ?`,
       )
       .run(repository, number);
@@ -388,6 +437,7 @@ export class Store {
       notice: row.notice as Event | null,
       noticeAt: row.notice_at as string | null,
       notifiedAt: row.notified_at as string | null,
+      commentedAt: row.commented_at as string | null,
       resumedAfter: row.resumed_after as number,
     }));
   }
@@ -419,7 +469,7 @@ export class Store {
     this.#db
       .prepare(
         `UPDATE plans SET pr = ?, pr_url = ?, notice = 'plan-ready', notice_at = ?,
-           notified_at = NULL, state = 'ready for review'
+           notified_at = NULL, commented_at = NULL, state = 'ready for review'
          WHERE repository = ? AND branch = ?`,
       )
       .run(pr.number, pr.url, new Date().toISOString(), plan.repository, plan.branch);
@@ -428,7 +478,8 @@ export class Store {
   pausePlan(plan: Plan, pause: Pause) {
     this.#db
       .prepare(
-        `UPDATE plans SET notice = ?, notice_at = ?, notified_at = NULL, state = ?
+        `UPDATE plans SET notice = ?, notice_at = ?, notified_at = NULL, commented_at = NULL,
+           state = ?
          WHERE repository = ? AND branch = ?`,
       )
       .run(pause, new Date().toISOString(), `paused: ${pause}`, plan.repository, plan.branch);
@@ -440,11 +491,18 @@ export class Store {
       .run(new Date().toISOString(), plan.repository, plan.branch);
   }
 
+  markPlanCommented(plan: Plan) {
+    this.#db
+      .prepare("UPDATE plans SET commented_at = ? WHERE repository = ? AND branch = ?")
+      .run(new Date().toISOString(), plan.repository, plan.branch);
+  }
+
   /** Clears a plan's pause and starts its retry count again. False if no such plan is paused. */
   resumePlan(repository: string, path: string): boolean {
     const { changes } = this.#db
       .prepare(
-        `UPDATE plans SET notice = NULL, notice_at = NULL, notified_at = NULL, state = 'resumed',
+        `UPDATE plans SET notice = NULL, notice_at = NULL, notified_at = NULL, commented_at = NULL,
+           state = 'resumed',
            resumed_after = (SELECT coalesce(max(id), 0) FROM turns)
          WHERE lower(repository) = lower(?) AND path = ? AND pr IS NULL`,
       )

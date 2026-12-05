@@ -1,6 +1,7 @@
 import type { Pause } from "./decide.ts";
 
-export type Event = Pause | "plan-ready";
+/** Something the operator is told about: a pause, a plan PR opened, or an opt-in PR ready to merge. */
+export type Event = Pause | "plan-ready" | "ready";
 
 const headlines: Record<Event, string> = {
   escalated: "A finding needs your decision",
@@ -8,6 +9,23 @@ const headlines: Record<Event, string> = {
   retries: "Retries used up",
   blocked: "An agent is blocked",
   "plan-ready": "Plan ready for review",
+  ready: "Ready to merge",
+};
+
+/** What a PR needs from the operator after each event. `resume` is the command that continues it. */
+const needs: Record<Event, (resume: string) => string> = {
+  escalated: (resume) =>
+    `The Implementer escalated a review finding instead of fixing it. Decide it here, then run \`${resume}\`.`,
+  allowance: (resume) =>
+    `Review and revision stopped before a clean review. Decide how to go on, then run \`${resume}\` to continue with fresh counts.`,
+  retries: (resume) =>
+    `An agent turn failed on every attempt. Check the error in \`switchyard status\`, fix its cause, then run \`${resume}\`.`,
+  blocked: (resume) =>
+    `An agent reported it can't go on. Resolve what blocks it, then run \`${resume}\`.`,
+  "plan-ready": () =>
+    "Every increment merged into the plan branch after a clean review. Review and test the plan, and merge this PR when you're satisfied. Switchyard never merges it.",
+  ready: () =>
+    "The agent review of its head is clean and no check on it failed. Review it and merge it when you're satisfied.",
 };
 
 export type Notification = { title: string; body: string; url?: string };
@@ -29,6 +47,19 @@ export function notification(
   };
 }
 
+/**
+ * The comment that puts a PR in the operator's GitHub notifications: it mentions them and says
+ * what the PR needs from them.
+ */
+export function comment(
+  event: Event,
+  operatorLogin: string,
+  pr: { repository: string; number: number },
+): string {
+  const resume = `switchyard resume ${pr.repository}#${pr.number}`;
+  return `@${operatorLogin} ${headlines[event]}. ${needs[event](resume)}`;
+}
+
 /** Tells the operator the agent VM's free disk is below the configured threshold. */
 export function lowDiskNotification(
   at: string,
@@ -42,7 +73,8 @@ export function lowDiskNotification(
   };
 }
 
-function localTime(at: string, timeZone: string) {
+/** A time in the configured time zone, with its abbreviation, such as Dec 5, 8:00 AM CST. */
+export function localTime(at: string, timeZone: string) {
   return (
     new Intl.DateTimeFormat("en-US", {
       timeZone,
