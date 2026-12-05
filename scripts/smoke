@@ -123,7 +123,7 @@ number= unlabeled= plan_started=
 cleanup() {
   [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" "$clone" || true
   [[ -z $unlabeled ]] ||
-    on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$unlabeled_clone" || true
+    on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$clone" || true
   if [[ -n $plan_started ]]; then
     on_controller switchyard plan stop "$repo" "$plan" || true
     on_agent plan-cleanup "$repo" "$plan_branch" || true
@@ -135,8 +135,8 @@ session=$(rex -S "$label" new "$branch" --json | node -p 'JSON.parse(require("fs
 on_agent open "$repo" "$branch" "$result"
 read -r number head clone < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result")
 echo "Opened #$number at $head, labeled switchyard"
-on_agent open-unlabeled "$repo" "$branch-unlabeled" "$result-unlabeled"
-read -r unlabeled unlabeled_clone < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result-unlabeled")
+on_agent open-unlabeled "$repo" "$branch-unlabeled" "$clone" "$result-unlabeled"
+read -r unlabeled < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result-unlabeled")
 echo "Opened unlabeled #$unlabeled"
 
 step "The controller's periodic sweep reports the PR at its head"
@@ -159,7 +159,7 @@ step "The unlabeled PR got no turns"
 reported "$unlabeled" closed "" verbose ||
   { echo "The controller works on unlabeled #$unlabeled" >&2; exit 1; }
 on_agent unreviewed "$repo" "$unlabeled" "$login"
-on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$unlabeled_clone"
+on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$clone"
 unlabeled=
 
 step "PR closes and the controller stops reporting it"
