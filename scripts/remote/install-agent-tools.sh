@@ -5,10 +5,11 @@
 #   TOOL@VERSION  a mise tool and its exact version, such as uv@0.9.5
 set -euo pipefail
 config=~/.config/mise/config.toml
-# mise use replaces a tool's earlier versions when another tool separates them, so list each
-# tool's versions together, in their given order.
-mapfile -t tools < <(printf '%s\n' "$@" | awk 'NF { t = $0; sub(/@[^@]*$/, "", t); print t "\t" $0 }' |
-  LC_ALL=C sort -s -t $'\t' -k1,1 | cut -f2)
+# mise use replaces a tool's earlier versions when another tool separates them, so move each
+# tool's later entries up to its first, keeping the given order otherwise.
+mapfile -t tools < <(printf '%s\n' "$@" | awk 'NF { t = $0; sub(/@[^@]*$/, "", t)
+  if (!(t in group)) order[++n] = t
+  group[t] = group[t] $0 "\n" } END { for (i = 1; i <= n; i++) printf "%s", group[order[i]] }')
 # mise use only adds to a config, so start a fresh one to drop tools the list no longer names.
 # --fuzzy keeps each requested version as written for the exact-version check below.
 rm -f "$config"
