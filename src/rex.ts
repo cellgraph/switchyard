@@ -214,14 +214,11 @@ export class Rex {
 const freeKiB = "df -Pk ~ | awk 'NR == 2 { print $4 }'";
 
 /**
- * Where the provider CLIs keep session records. Turns ask the CLIs not to persist sessions, but
- * other use of the CLIs on the agent VM still writes here.
- */
-const sessionRecords = ["~/.claude/projects", "~/.codex/sessions", "~/.codex/archived_sessions"];
-
-/**
  * The script housekeeping runs on the agent VM. It prints the turn directories and session
- * records it removed, and the free KiB in the agent's home.
+ * records it removed, and the free KiB in the agent's home. Turns ask the CLIs not to persist
+ * sessions, but other use of the CLIs on the agent VM still writes them. Claude Code's project
+ * memory sits beside its sessions and stays. Codex also indexes its sessions in SQLite, so
+ * `codex delete` removes them.
  */
 export function housekeeping(minutes: number, keep: string[]) {
   const skip = keep.map((name) => `! -name ${quote(name)}`).join(" ");
@@ -230,9 +227,13 @@ export function housekeeping(minutes: number, keep: string[]) {
     `while IFS= read -r -d '' d; do rm -rf "$d"; dirs=$((dirs + 1)); done < <(` +
     `find ~ -mindepth 1 -maxdepth 1 -type d -name 'switchyard-turn-*' -mmin +${minutes} ` +
     `${skip} -print0); ` +
-    `for r in ${sessionRecords.join(" ")}; do [ -d "$r" ] || continue; ` +
-    `n=$(find "$r" -type f -mmin +${minutes} -print -delete | wc -l); ` +
-    `records=$((records + n)); ` +
+    `r=~/.claude/projects; if [ -d "$r" ]; then ` +
+    `records=$(find "$r" -type f -mmin +${minutes} ! -path '*/memory/*' -print -delete | wc -l); ` +
+    `find "$r" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
+    `for r in ~/.codex/sessions ~/.codex/archived_sessions; do [ -d "$r" ] || continue; ` +
+    `while IFS= read -r -d '' f; do f=\${f%.jsonl}; codex delete --force "\${f: -36}" >/dev/null; ` +
+    `records=$((records + 1)); done < <(` +
+    `find "$r" -type f -name 'rollout-*.jsonl' -mmin +${minutes} -print0); ` +
     `find "$r" -mindepth 1 -type d -empty -mmin +${minutes} -delete; done; ` +
     `echo "$dirs $records $(${freeKiB})"`
   );
