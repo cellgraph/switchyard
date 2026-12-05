@@ -4,7 +4,7 @@ Switchyard runs coding agents through the lifecycle of a software change. It rev
 
 A controller on one VM sweeps the enabled repositories over GitHub REST and records workflows in SQLite. It runs Codex and Claude Code turns on a separate agent VM through Rex. It notifies the operator only when their judgment is needed.
 
-The [architecture overview](docs/architecture.md) describes the controller, its commands, configuration and deployment scripts. [ADR-0008](docs/adr/0008-run-plans-unattended.md) and [ADR-0009](docs/adr/0009-controller-writes-and-repository-rules.md) record the current decisions.
+The [architecture overview](docs/architecture.md) describes the controller, its commands, configuration and deployment scripts. [ADR-0008](docs/adr/0008-run-plans-unattended.md) and [ADR-0009](docs/adr/0009-controller-writes-and-repository-rules.md) record the current decisions. [Enabling a repository](docs/repositories.md) lists what a repository needs before Switchyard works in it.
 
 ## Development environment
 
