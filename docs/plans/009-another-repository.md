@@ -40,17 +40,17 @@ When this plan is done, the operator can enable Cellgraph alongside Switchyard. 
 - Agents write concerns about deployment, configuration, tooling, migration or operations as notes for the operator, in the PR description or the review body. These notes don't block.
 - The operator finds all of a plan's notes for the operator on its plan PR.
 
-### 4. Agent toolchain
+### 4. Repository-declared toolchain
 
-**Goal:** Agents can run each enabled repository's checks, with tools installed deterministically.
+**Goal:** Agents set up each repository's tools from what the repository declares. Switchyard doesn't choose a project's toolchain.
 
 **Done when:**
 
-- The environment lists extra tools for the agent VM, with versions. Provisioning installs exactly those, and this repository's scripts name no repository-specific tool.
-- Provisioning again with the same list installs the same versions.
-- With uv, Python and PostgreSQL listed, an agent on a freshly provisioned VM can run uv-based checks and an Alembic migration check against a local PostgreSQL.
+- The agent VM has a pinned mise as its only bootstrap tool beyond Git, `gh`, Node and pnpm. Provisioning names no repository-specific tool.
+- Role instructions tell agents to install a repository's declared tools (`mise install` when it has a `mise.toml`) before running its checks. When a check can't run in the agent's environment, such as one that needs a database service, agents leave it to CI and write a note for the operator.
+- In a repository whose `mise.toml` declares uv, an agent's clone gets uv and the Python version the repository pins, with no operator steps.
 
-**Out of scope:** A VM or container per repository.
+**Out of scope:** A tool list in the environment. Services for tests, such as PostgreSQL.
 
 ### 5. Repository requirements
 
@@ -58,6 +58,6 @@ When this plan is done, the operator can enable Cellgraph alongside Switchyard. 
 
 **Done when:**
 
-- A doc lists what a repository needs: a ruleset that restricts updates to the default branch, with an admin bypass for pull requests; the configured merge method allowed; a `switchyard` label; plans in the [planning guide](../planning.md) format; PRs from branches in the same repository; GitHub access for the agent VM and controller; and the agent tools its checks need. It also lists what's optional.
+- A doc lists what a repository needs: a ruleset that restricts updates to the default branch, with an admin bypass for pull requests; the configured merge method allowed; a `switchyard` label; plans in the [planning guide](../planning.md) format; PRs from branches in the same repository; GitHub access for the agent VM and controller; and any bootstrap tools beyond Git, `gh`, Node and pnpm declared in a `mise.toml`. It also lists what's optional.
 
 **Out of scope:** Smoke-test checks for each requirement.
