@@ -10,7 +10,7 @@ Switchyard is a software development orchestrator. Its first workflow is PR revi
 
 ## PR workflow
 
-Switchyard enrolls every open, same-repository PR in an enabled repository, whoever opened it. Drafts wait until ready, and closing the PR ends its workflow.
+In an enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other same-repository PRs the operator opts in with the `switchyard` label. Other PRs, such as Dependabot's or the operator's own, get no turns. Drafts wait until ready. Closing the PR or removing its label ends its workflow.
 
 An agent Reviewer reviews each new head. An agent Implementer fixes blocking findings or replies with reasons, and fixes failed checks. Agents publish reviews and replies on GitHub and do all implementation, validation, commits and pushes. A PR is ready when the latest agent review of its head is clean and no check on that head failed. Review and revision are bounded. Switchyard merges increment PRs into plan branches and never merges into the default branch.
 

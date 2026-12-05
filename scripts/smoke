@@ -4,7 +4,7 @@
 #   The agent VM's Rex server must be in this workstation's Rex hosts under the first label of
 #   AGENT_HOST, as scripts/provision-agent adds it. FIXTURE_REPO must be enabled in the
 #   controller's configuration, run CI on pull requests, have a ruleset that keeps apps off its
-#   default branch, and have the two-increment plan docs/plans/001-statistics.md on its default
+#   default branch, have a switchyard label, and have the two-increment plan docs/plans/001-statistics.md on its default
 #   branch. The controller runs real agent turns on a PR and on the plan, so it takes a while.
 set -euo pipefail
 [[ $# == 3 ]] || { sed -n 2,8p "$0" >&2; exit 2; }
@@ -114,14 +114,16 @@ turns_cleaned() {
     { echo "status doesn't show a housekeeping run without failure" >&2; return 1; }
 }
 
-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
+ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $result-unlabeled $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
 interval=$(config sweepIntervalSeconds)
 login=$(config agentLogin)
 
-step "Agent clones, pushes, opens a PR, reviews it, sees CI pass on its commit, and is refused on main"
-number= plan_started=
+step "Agent clones, pushes, opens a labeled PR and an unlabeled one, reviews the first, sees CI pass on its commit, and is refused on main"
+number= unlabeled= plan_started=
 cleanup() {
   [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" "$clone" || true
+  [[ -z $unlabeled ]] ||
+    on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$clone" || true
   if [[ -n $plan_started ]]; then
     on_controller switchyard plan stop "$repo" "$plan" || true
     on_agent plan-cleanup "$repo" "$plan_branch" || true
@@ -132,7 +134,10 @@ trap cleanup EXIT
 session=$(rex -S "$label" new "$branch" --json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).session_id')
 on_agent open "$repo" "$branch" "$result"
 read -r number head clone < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result")
-echo "Opened #$number at $head"
+echo "Opened #$number at $head, labeled switchyard"
+on_agent open-unlabeled "$repo" "$branch-unlabeled" "$clone" "$result-unlabeled"
+read -r unlabeled < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result-unlabeled")
+echo "Opened unlabeled #$unlabeled"
 
 step "The controller's periodic sweep reports the PR at its head"
 expect_status "$number" open "$head" $(((2 * interval + 59) / 60))
@@ -148,6 +153,14 @@ on_controller switchyard status
 left=$(turn_sessions)
 ((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
 turns_cleaned
+
+step "The unlabeled PR got no turns"
+# The labeled PR's review and revision took many sweeps, all of which read the unlabeled PR.
+reported "$unlabeled" closed "" verbose ||
+  { echo "The controller works on unlabeled #$unlabeled" >&2; exit 1; }
+on_agent unreviewed "$repo" "$unlabeled" "$login"
+on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$clone"
+unlabeled=
 
 step "PR closes and the controller stops reporting it"
 on_agent close "$repo" "$number" "$branch" "$clone"

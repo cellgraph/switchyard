@@ -19,6 +19,8 @@ const reviews = fixture("reviews.json");
 const checkRuns = fixture("check-runs.json") as { check_runs: Record<string, unknown>[] };
 // A real GET /repos/cellgraph/switchyard/pulls/76: an increment PR merged into its plan branch.
 const merged = fixture("pull-merged.json") as Record<string, unknown>;
+// A real GET /repos/cellgraph/switchyard/pulls/56: a labeled Dependabot PR.
+const labeled = fixture("pull-labeled.json");
 // A real GET /repos/cellgraph/switchyard-phase-d-fixture.
 const repository = fixture("repository.json");
 
@@ -37,7 +39,15 @@ describe("parsePullRequests", () => {
         base: "plan/007-unattended-plan-execution",
         draft: false,
         sameRepository,
+        labels: [],
       },
+    ]);
+  });
+
+  it("reads a PR's label names", () => {
+    expect(parsePullRequests([labeled], "cellgraph/switchyard")[0]?.labels).toEqual([
+      "dependencies",
+      "javascript",
     ]);
   });
 });

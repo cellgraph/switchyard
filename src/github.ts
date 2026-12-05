@@ -9,6 +9,7 @@ export type OpenPullRequest = {
   base: string;
   draft: boolean;
   sameRepository: boolean;
+  labels: string[];
 };
 
 export type PullRequest = { number: number; url: string; merged: boolean };
@@ -32,6 +33,7 @@ export function parsePullRequests(data: unknown, repository: string): OpenPullRe
       draft?: unknown;
       head?: { sha?: unknown; ref?: unknown; repo?: { full_name?: unknown } | null };
       base?: { ref?: unknown };
+      labels?: { name?: unknown }[];
     };
     if (
       typeof pr.number !== "number" ||
@@ -39,7 +41,9 @@ export function parsePullRequests(data: unknown, repository: string): OpenPullRe
       typeof pr.draft !== "boolean" ||
       typeof pr.head?.sha !== "string" ||
       typeof pr.head.ref !== "string" ||
-      typeof pr.base?.ref !== "string"
+      typeof pr.base?.ref !== "string" ||
+      !Array.isArray(pr.labels) ||
+      pr.labels.some((label) => typeof label?.name !== "string")
     ) {
       throw new Error(`Unexpected pull request shape`);
     }
@@ -55,6 +59,7 @@ export function parsePullRequests(data: unknown, repository: string): OpenPullRe
       sameRepository:
         typeof pr.head.repo?.full_name === "string" &&
         pr.head.repo.full_name.toLowerCase() === repository.toLowerCase(),
+      labels: pr.labels.map((label) => label.name as string),
     };
   });
 }

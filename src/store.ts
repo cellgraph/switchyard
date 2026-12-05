@@ -187,8 +187,8 @@ export class Store {
   }
 
   /**
-   * Records a repository's open same-repository PRs. Returns the workflows whose PRs are no
-   * longer open, after removing them.
+   * Records the open PRs Switchyard works on in a repository. Returns the workflows whose PRs
+   * aren't among them any more, after removing them.
    */
   recordSweep(repository: string, pullRequests: OpenPullRequest[]): Workflow[] {
     return this.#transaction(() => {
