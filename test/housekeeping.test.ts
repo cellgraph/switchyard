@@ -32,7 +32,7 @@ describe("housekeeping", () => {
       encoding: "utf8",
     });
 
-    expect(output).toMatch(/^1 2 \d+\n$/);
+    expect(output).toBe("1 2\n");
     expect(existsSync(join(home, "switchyard-turn-old"))).toBe(false);
     expect(existsSync(join(home, "switchyard-turn-running"))).toBe(true);
     expect(existsSync(join(home, "switchyard-turn-new"))).toBe(true);

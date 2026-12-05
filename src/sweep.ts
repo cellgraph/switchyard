@@ -35,6 +35,12 @@ export class Controller {
   }
 
   async sweep() {
+    // Before settling, which removes finished turns' clones, so a build that filled the disk
+    // is still seen.
+    let freeBytes: number | null = null;
+    await this.#attempt("measure free disk", async () => {
+      freeBytes = await this.#rex.freeDisk();
+    });
     await this.readRepositories();
     for (const turn of this.#store.runningTurns()) {
       await this.#attempt(`settle turn ${turn.id}`, () => this.#settle(turn));
@@ -52,29 +58,23 @@ export class Controller {
       );
     }
     await this.#attempt("housekeeping", () => this.#housekeep());
-    await this.#notify();
+    await this.#notify(freeBytes);
   }
 
   /**
    * Removes turn directories and provider session records past the retention period from the
-   * agent VM, at most once an hour. A failed run is tried again on the next sweep. Sweeps in
-   * between only measure free disk, so a running turn's clones can't fill it unnoticed.
+   * agent VM, at most once an hour. A failed run is tried again on the next sweep.
    */
   async #housekeep() {
     const last = this.#store.housekeeping()?.ranAt;
-    if (last != null && Date.now() - Date.parse(last) < housekeepingIntervalMs) {
-      const freeBytes = await this.#rex.freeDisk();
-      this.#store.recordFreeDisk(freeBytes, freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3);
-      return;
-    }
+    if (last != null && Date.now() - Date.parse(last) < housekeepingIntervalMs) return;
     try {
       const run = await this.#rex.housekeep(
         this.#config.retentionDays * 24 * 60,
         this.#store.runningTurns().map(turnDirectory),
       );
-      const lowDisk = run.freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3;
-      this.#store.recordHousekeeping({ ...run, lowDisk });
-      log({ event: "housekept", ...run, lowDisk });
+      this.#store.recordHousekeeping(run);
+      log({ event: "housekept", ...run });
     } catch (error) {
       this.#store.recordHousekeepingError(message(error));
       throw error;
@@ -503,25 +503,27 @@ export class Controller {
     }
   }
 
-  async #notify() {
-    const housekeeping = this.#store.housekeeping();
-    if (
-      housekeeping?.freeBytes != null &&
-      housekeeping.freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3 &&
-      housekeeping.lowDiskNotifiedAt === null
-    ) {
+  /**
+   * Notifies about this sweep's free disk once while it's below the threshold. Free disk that
+   * wasn't measured leaves the notification as it is.
+   */
+  async #notify(freeBytes: number | null) {
+    const notified = this.#store.housekeeping()?.lowDiskNotifiedAt != null;
+    const low = freeBytes !== null && freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3;
+    if (freeBytes !== null && !low && notified) this.#store.markLowDiskNotified(null);
+    if (low && !notified) {
       await this.#attempt("notify low disk", async () => {
         await send(
           this.#config.notifyUrl,
           lowDiskNotification(
             new Date().toISOString(),
             this.#config.timeZone,
-            housekeeping.freeBytes!,
+            freeBytes,
             this.#config.minFreeDiskGiB,
           ),
         );
-        this.#store.markLowDiskNotified();
-        log({ event: "notified", notice: "low-disk", freeBytes: housekeeping.freeBytes });
+        this.#store.markLowDiskNotified(new Date().toISOString());
+        log({ event: "notified", notice: "low-disk", freeBytes });
       });
     }
     for (const plan of this.#store.plans()) {
