@@ -12,6 +12,7 @@ These shared instructions apply to Codex, Claude Code, and other coding agents. 
 - Never interpret missing review comments as a clean review. Never add a path that merges into the default branch. Switchyard may merge increment PRs into plan branches.
 - Report errors explicitly; do not silently swallow failed side effects. Comments explain why, not what the code already says.
 - Do not add production infrastructure, services, or dependencies beyond the active plan.
+- Agents have no access to the repository's infrastructure. Write deployment, configuration, tooling, migration and operations concerns as [notes for the operator](docs/reviews.md#notes-for-the-operator), not code.
 - Docs describe current behavior concisely. Keep deployment records, verification evidence and history in PRs and Git, not in docs.
 
 ## Engineering principles

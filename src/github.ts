@@ -16,7 +16,10 @@ export type PullRequest = { number: number; url: string; merged: boolean };
 
 export type Repository = { defaultBranch: string; url: string };
 
-export type Review = { id: number; author: string; commitId: string };
+export type Review = { id: number; author: string; commitId: string; body: string };
+
+/** A PR that merged, with its description. */
+export type MergedPullRequest = { number: number; body: string; mergedAt: string };
 
 export type RateLimit = { limit: number; remaining: number; resetAt: string };
 
@@ -67,7 +70,12 @@ export function parsePullRequests(data: unknown, repository: string): OpenPullRe
 export function parseReviews(data: unknown): Review[] {
   if (!Array.isArray(data)) throw new Error(`Expected a list of reviews`);
   return data.map((item: unknown) => {
-    const review = item as { id?: unknown; user?: { login?: unknown } | null; commit_id?: unknown };
+    const review = item as {
+      id?: unknown;
+      user?: { login?: unknown } | null;
+      commit_id?: unknown;
+      body?: unknown;
+    };
     if (typeof review.id !== "number" || typeof review.commit_id !== "string") {
       throw new Error(`Unexpected review shape`);
     }
@@ -76,6 +84,7 @@ export function parseReviews(data: unknown): Review[] {
       id: review.id,
       author: typeof review.user?.login === "string" ? review.user.login : "",
       commitId: review.commit_id,
+      body: typeof review.body === "string" ? review.body : "",
     };
   });
 }
@@ -95,6 +104,23 @@ export function parseChecksFailed(data: unknown): boolean {
       !["success", "neutral", "skipped"].includes(run.conclusion as string)
     );
   });
+}
+
+/** The merged PRs in a list of closed ones, oldest first. An empty description reads as "". */
+export function parseMergedPullRequests(data: unknown): MergedPullRequest[] {
+  if (!Array.isArray(data)) throw new Error(`Expected a list of pull requests`);
+  return data
+    .map((item: unknown) => {
+      const pr = item as { number?: unknown; body?: unknown; merged_at?: unknown };
+      if (typeof pr.number !== "number") throw new Error(`Unexpected pull request shape`);
+      return {
+        number: pr.number,
+        body: typeof pr.body === "string" ? pr.body : "",
+        mergedAt: typeof pr.merged_at === "string" ? pr.merged_at : "",
+      };
+    })
+    .filter((pr) => pr.mergedAt !== "")
+    .sort((a, b) => a.number - b.number);
 }
 
 export function parsePullRequest(data: unknown): PullRequest {
@@ -186,6 +212,18 @@ export class GitHub {
     return parseReviews(
       await this.#get(`repos/${repository}/pulls/${number}/reviews?per_page=${pageSize}`),
     );
+  }
+
+  /**
+   * The most recently created PRs merged into a branch, such as a plan's increment PRs. Reads only
+   * the newest page: earlier runs of a plan leave older PRs on the same branch name, and the
+   * caller keeps only the current run's.
+   */
+  async mergedPullRequests(repository: string, base: string) {
+    const response = await this.#request(
+      `repos/${repository}/pulls?state=closed&base=${encodeURIComponent(base)}&sort=created&direction=desc&per_page=${pageSize}`,
+    );
+    return parseMergedPullRequests(await response.json());
   }
 
   async checksFailed(repository: string, sha: string) {

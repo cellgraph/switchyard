@@ -1,6 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { incrementBranch, planBranch, planIncrement, planTitle } from "../src/plan.ts";
+import {
+  incrementBranch,
+  operatorNotes,
+  planBranch,
+  planIncrement,
+  planNotes,
+  planTitle,
+} from "../src/plan.ts";
 
 // The smoke test's plan, as it is on the fixture repository's default branch.
 const plan = readFileSync(new URL("fixtures/plan.md", import.meta.url), "utf8");
@@ -51,5 +58,44 @@ describe("planIncrement", () => {
 describe("planTitle", () => {
   it("reads the plan's title", () => {
     expect(planTitle(plan)).toBe("Plan 001 — Statistics");
+  });
+});
+
+describe("operatorNotes", () => {
+  it.each([
+    ["no notes", "## Design\n\nText", null],
+    ["an empty section", "## Notes for the operator\n\n## Open questions", null],
+    [
+      "a section up to the next heading of its level",
+      "## Design\n\n## Notes for the operator\n\nRun the migration.\n\n### Detail\n\nOnce.\n\n## Open questions\n\nNone.",
+      "Run the migration.\n\n### Detail\n\nOnce.",
+    ],
+    [
+      "a section with a fenced comment",
+      "## Notes for the operator\n\n```sh\n# Restart the service\nsystemctl restart x\n```\n\nThen check.\n\n## Next",
+      "```sh\n# Restart the service\nsystemctl restart x\n```\n\nThen check.",
+    ],
+    ["a section at the end", "Clean.\n\n### notes for the operator\r\nSet `X`.\r\n", "Set `X`."],
+  ])("reads %s", (_name, text, notes) => {
+    expect(operatorNotes(text)).toBe(notes);
+  });
+});
+
+describe("planNotes", () => {
+  it("gathers the notes from each PR's description and reviews", () => {
+    expect(
+      planNotes([
+        { number: 3, body: "## Notes for the operator\n\nSet `X`.", reviews: [{ body: "Clean." }] },
+        {
+          number: 5,
+          body: "",
+          reviews: [{ body: "## Notes for the operator\n\nRotate the key." }],
+        },
+      ]),
+    ).toBe("\n\n## Notes for the operator\n\nFrom #3:\n\nSet `X`.\n\nFrom #5:\n\nRotate the key.");
+  });
+
+  it("adds nothing without notes", () => {
+    expect(planNotes([{ number: 3, body: "Design.", reviews: [] }])).toBe("");
   });
 });

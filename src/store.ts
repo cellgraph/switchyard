@@ -48,6 +48,8 @@ export type Plan = {
   /** The plan file on the default branch, for notifications. */
   url: string;
   defaultBranch: string;
+  /** When the plan started, to tell its increment PRs from an earlier run's on the same branch. */
+  startedAt: string;
   /** The increment in progress, counting from 1. */
   increment: number;
   /** The open PR against the plan branch for the current increment. */
@@ -82,7 +84,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 5;
+const schemaVersion = 6;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -143,6 +145,7 @@ export class Store {
         notified_at TEXT,
         commented_at TEXT,
         resumed_after INTEGER NOT NULL,
+        started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
         PRIMARY KEY (repository, branch)
       );
       CREATE TABLE IF NOT EXISTS turns (
@@ -432,6 +435,7 @@ export class Store {
       path: row.path as string,
       url: row.url as string,
       defaultBranch: row.default_branch as string,
+      startedAt: row.started_at as string,
       increment: row.increment as number,
       incrementPr: row.increment_pr as number | null,
       pr: row.pr === null ? null : { number: row.pr as number, url: row.pr_url as string },
