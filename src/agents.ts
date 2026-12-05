@@ -46,10 +46,14 @@ const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 export function turnCommand(agent: Agent): string {
   const cli =
     agent.provider === "claude"
-      ? `claude -p "$(cat prompt.md)" --model ${quote(agent.model)} --output-format json` +
-        ` --json-schema "$(cat schema.json)" --dangerously-skip-permissions --no-session-persistence`
+      ? `claude -p "$(cat prompt.md)" --model ${quote(agent.model)}` +
+        (agent.effort ? ` --effort ${quote(agent.effort)}` : "") +
+        ` --output-format json --json-schema "$(cat schema.json)"` +
+        ` --dangerously-skip-permissions --no-session-persistence`
       : `codex exec --json --output-schema schema.json --dangerously-bypass-approvals-and-sandbox` +
-        ` --skip-git-repo-check --ephemeral -m ${quote(agent.model)} "$(cat prompt.md)"`;
+        ` --skip-git-repo-check --ephemeral -m ${quote(agent.model)}` +
+        (agent.effort ? ` -c ${quote(`model_reasoning_effort="${agent.effort}"`)}` : "") +
+        ` "$(cat prompt.md)"`;
   return `${cli} </dev/null >output 2>stderr; echo $? >exit`;
 }
 
