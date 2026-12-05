@@ -172,14 +172,7 @@ export class Controller {
     // Cleaning first keeps the agent's clones out of the copy back.
     const directory = turnDirectory(turn);
     await this.#rex.clean(directory);
-    const files = await this.#rex.collect(directory, turn.session, [
-      "exit",
-      "output",
-      "stderr",
-      "disk",
-    ]);
-    const freeKiB = files.disk?.trim() ?? "";
-    if (/^\d+$/.test(freeKiB)) this.#store.recordAgentDisk(Number(freeKiB) * 1024);
+    const files = await this.#rex.collect(directory, turn.session, ["exit", "output", "stderr"]);
     // Until the session is killed, a failed step here is repeated on the next sweep.
     const [state, result, error] = await this.#outcome(turn, files);
     await this.#rex.kill(turn.session);

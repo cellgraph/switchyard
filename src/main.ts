@@ -4,7 +4,7 @@ import { loadConfig } from "./config.ts";
 import { GitHub } from "./github.ts";
 import { planBranch, planIncrement } from "./plan.ts";
 import { Rex } from "./rex.ts";
-import { status, statusText } from "./status.ts";
+import { type AgentDisk, status, statusText } from "./status.ts";
 import { Store } from "./store.ts";
 import { Controller, log } from "./sweep.ts";
 
@@ -27,6 +27,14 @@ Reads its configuration from SWITCHYARD_CONFIG (default /etc/switchyard/config.j
 
 const [command, ...args] = process.argv.slice(2);
 const configPath = process.env.SWITCHYARD_CONFIG ?? "/etc/switchyard/config.json";
+
+async function agentDisk(config: { agentRexServer: string }): Promise<AgentDisk> {
+  try {
+    return { freeBytes: await new Rex(config.agentRexServer).freeDisk() };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 function controller() {
   const config = loadConfig(configPath);
@@ -57,14 +65,14 @@ switch (command) {
   case "reconcile": {
     const { config, store, controller: sweeper } = controller();
     await sweeper.readRepositories();
-    const report = status(config, store);
+    const report = status(config, store, await agentDisk(config));
     console.log(statusText(report));
     if (report.repositories.some((repo) => repo.error !== null)) process.exitCode = 1;
     break;
   }
   case "status": {
     const config = loadConfig(configPath);
-    const report = status(config, new Store(config.databasePath));
+    const report = status(config, new Store(config.databasePath), await agentDisk(config));
     console.log(args.includes("--json") ? JSON.stringify(report, null, 2) : statusText(report));
     break;
   }

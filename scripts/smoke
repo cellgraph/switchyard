@@ -94,15 +94,21 @@ turn_sessions() {
   rex -S "$label" ls --json | node -p '
     JSON.parse(require("fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label.startsWith("switchyard-turn-")).length'
 }
-# Fails if a finished turn's directory for the fixture still holds anything but the controller's
-# files, or if status doesn't show the agent VM's free disk.
+# Fails if the fixture has no finished turn directories, if one still holds anything but the
+# controller's files or lacks the prompt or error file, or if status doesn't show the agent VM's
+# free disk.
 turns_cleaned() {
   local left
-  left=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" \
-    "find ~ -mindepth 2 -maxdepth 2 -path '*/switchyard-turn-${repo#*/}-*' ! -name prompt.md \
-      ! -name schema.json ! -name output ! -name stderr ! -name exit ! -name disk")
-  [[ -z $left ]] || { echo "Turn directories still hold clones: $left" >&2; return 1; }
-  on_controller switchyard status | grep -q '^Agent VM: .* free' ||
+  left=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "
+    set -- ~/switchyard-turn-${repo#*/}-*/
+    [ -d \"\$1\" ] || echo 'no turn directories'
+    for d; do
+      [ -f \"\$d/prompt.md\" ] && [ -f \"\$d/stderr\" ] || echo \"\$d lacks prompt.md or stderr\"
+    done
+    find \"\$@\" -mindepth 1 -maxdepth 1 ! -name prompt.md ! -name schema.json ! -name output \\
+      ! -name stderr ! -name exit")
+  [[ -z $left ]] || { echo "Turn directories aren't clean: $left" >&2; return 1; }
+  on_controller switchyard status | grep -q '^Agent VM: .* GiB free' ||
     { echo "status doesn't show the agent VM's free disk" >&2; return 1; }
 }
 

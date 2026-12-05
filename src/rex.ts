@@ -113,8 +113,8 @@ export class Rex {
 
   /**
    * Removes everything in a turn's directory except the files the controller wrote or reads,
-   * so the agent's clones don't fill the disk. Then writes the free disk space in KiB to
-   * `disk` there. It runs in a session of its own, because the turn's may be gone.
+   * so the agent's clones don't fill the disk. It runs in a session of its own, because the
+   * turn's may be gone.
    */
   async clean(directory: string) {
     const session = (
@@ -132,10 +132,40 @@ export class Rex {
         "bash",
         "-c",
         `set -e; d=~/${directory}; [ -d "$d" ] || exit 0; ` +
-          `find "$d" -mindepth 1 -maxdepth 1 ${keep} -exec rm -rf {} +; ` +
-          `df -Pk "$d" | awk 'NR == 2 { print $4 }' >"$d/disk"`,
+          `find "$d" -mindepth 1 -maxdepth 1 ${keep} -exec rm -rf {} +`,
       );
     } finally {
+      await this.kill(session);
+    }
+  }
+
+  /** Measures the free disk space in the agent's home, in bytes. */
+  async freeDisk(): Promise<number> {
+    const directory = "switchyard-disk";
+    const session = (
+      JSON.parse(await this.#rex("new", directory, "--json")) as { session_id: string }
+    ).session_id;
+    const local = await mkdtemp(join(tmpdir(), "switchyard-"));
+    try {
+      // rex run doesn't return the command's output, so df writes it to a file to copy back.
+      await this.#rex(
+        "run",
+        "-s",
+        session,
+        "--focus=false",
+        "--wait",
+        "--",
+        "bash",
+        "-c",
+        `set -e; mkdir -p ~/${directory}; ` +
+          `df -Pk ~ | awk 'NR == 2 { print $4 }' >~/${directory}/free`,
+      );
+      await this.#rex("cp", "-s", session, "-r", `:${directory}`, local);
+      const kib = (await readFile(join(local, directory, "free"), "utf8")).trim();
+      if (!/^\d+$/.test(kib)) throw new Error(`df reported ${JSON.stringify(kib)} KiB free`);
+      return Number(kib) * 1024;
+    } finally {
+      await rm(local, { recursive: true, force: true });
       await this.kill(session);
     }
   }
@@ -159,7 +189,7 @@ export class Rex {
 }
 
 /** The files a turn's directory keeps after cleaning. */
-const kept = ["prompt.md", "schema.json", "output", "stderr", "exit", "disk"];
+const kept = ["prompt.md", "schema.json", "output", "stderr", "exit"];
 
 /**
  * A turn's directory on the agent VM. Its start time keeps the name unused even when turn IDs

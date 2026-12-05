@@ -1,11 +1,14 @@
 import type { Config } from "./config.ts";
 import type { Store } from "./store.ts";
 
-export function status(config: Config, store: Store) {
+/** The agent VM's free disk, or why it couldn't be measured. */
+export type AgentDisk = { freeBytes: number } | { error: string };
+
+export function status(config: Config, store: Store, agentDisk: AgentDisk) {
   const running = store.runningTurns();
   return {
     rateLimit: store.rateLimit(),
-    agentDisk: store.agentDisk(),
+    agentDisk,
     repositories: config.repositories.map((name) => ({
       ...store.repository(name),
       plans: store.plans(name).map((plan) => ({
@@ -62,12 +65,11 @@ export function statusText(report: ReturnType<typeof status>): string {
     const { remaining, limit, resetAt } = report.rateLimit;
     lines.push(`GitHub API: ${remaining} of ${limit} requests left until ${localTime(resetAt)}`);
   }
-  if (report.agentDisk !== null) {
-    const { freeBytes, measuredAt } = report.agentDisk;
-    lines.push(
-      `Agent VM: ${(freeBytes / 1024 ** 3).toFixed(1)} GiB free at ${localTime(measuredAt)}`,
-    );
-  }
+  lines.push(
+    "freeBytes" in report.agentDisk
+      ? `Agent VM: ${(report.agentDisk.freeBytes / 1024 ** 3).toFixed(1)} GiB free`
+      : `Agent VM: free disk unknown: ${report.agentDisk.error}`,
+  );
   for (const repo of report.repositories) {
     const swept = repo.sweptAt === null ? "never swept" : `swept ${localTime(repo.sweptAt)}`;
     lines.push(
