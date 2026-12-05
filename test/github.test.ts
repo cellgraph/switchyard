@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   parseChecksFailed,
+  parseMergedPullRequests,
   parsePullRequest,
   parsePullRequests,
   parseRepository,
@@ -19,6 +20,8 @@ const reviews = fixture("reviews.json");
 const checkRuns = fixture("check-runs.json") as { check_runs: Record<string, unknown>[] };
 // A real GET /repos/cellgraph/switchyard/pulls/76: an increment PR merged into its plan branch.
 const merged = fixture("pull-merged.json") as Record<string, unknown>;
+// A real GET /repos/cellgraph/switchyard/pulls/56: a labeled Dependabot PR.
+const labeled = fixture("pull-labeled.json");
 // A real GET /repos/cellgraph/switchyard-phase-d-fixture.
 const repository = fixture("repository.json");
 
@@ -37,7 +40,15 @@ describe("parsePullRequests", () => {
         base: "plan/007-unattended-plan-execution",
         draft: false,
         sameRepository,
+        labels: [],
       },
+    ]);
+  });
+
+  it("reads a PR's label names", () => {
+    expect(parsePullRequests([labeled], "cellgraph/switchyard")[0]?.labels).toEqual([
+      "dependencies",
+      "javascript",
     ]);
   });
 });
@@ -49,7 +60,19 @@ describe("parseReviews", () => {
         id: 6164297234,
         author: "exe-dev-github-integration[bot]",
         commitId: "9c87347bc2df1afcca1b61a07f60ca9f28118573",
+        body: "Smoke test review.",
       },
+    ]);
+  });
+});
+
+describe("parseMergedPullRequests", () => {
+  it("keeps the merged PRs with their descriptions, oldest first", () => {
+    const closed = { ...merged, number: 70, merged_at: null };
+    const later = { ...merged, number: 80, body: null };
+    expect(parseMergedPullRequests([later, closed, merged])).toEqual([
+      { number: 76, body: merged.body, mergedAt: merged.merged_at },
+      { number: 80, body: "", mergedAt: merged.merged_at },
     ]);
   });
 });

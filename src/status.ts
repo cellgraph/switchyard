@@ -1,4 +1,5 @@
 import type { Config } from "./config.ts";
+import { localTime } from "./notify.ts";
 import type { Store } from "./store.ts";
 
 /** The agent VM's free disk, or why it couldn't be measured. */
@@ -7,6 +8,7 @@ export type AgentDisk = { freeBytes: number } | { error: string };
 export function status(config: Config, store: Store, agentDisk: AgentDisk) {
   const running = store.runningTurns();
   return {
+    timeZone: config.timeZone,
     rateLimit: store.rateLimit(),
     agentDisk,
     retentionDays: config.retentionDays,
@@ -22,6 +24,7 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
         state: plan.state,
         notice: plan.notice,
         notifiedAt: plan.notifiedAt,
+        commentedAt: plan.commentedAt,
         turns: store
           .planTurns(plan)
           .map(({ id, role, reason, attempt, state, outcome, error }) => ({
@@ -40,7 +43,9 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
         headSha: workflow.headSha,
         draft: workflow.draft,
         state: workflow.state,
-        pause: workflow.pause,
+        notice: workflow.notice,
+        notifiedAt: workflow.notifiedAt,
+        commentedAt: workflow.commentedAt,
         turns: store
           .turns(workflow)
           .map(({ id, role, reason, attempt, headSha, state, outcome, error }) => ({
@@ -63,9 +68,10 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
 
 export function statusText(report: ReturnType<typeof status>): string {
   const lines: string[] = [];
+  const at = (iso: string) => localTime(iso, report.timeZone);
   if (report.rateLimit !== null) {
     const { remaining, limit, resetAt } = report.rateLimit;
-    lines.push(`GitHub API: ${remaining} of ${limit} requests left until ${localTime(resetAt)}`);
+    lines.push(`GitHub API: ${remaining} of ${limit} requests left until ${at(resetAt)}`);
   }
   lines.push(
     "freeBytes" in report.agentDisk
@@ -76,16 +82,16 @@ export function statusText(report: ReturnType<typeof status>): string {
   const removed =
     housekeeping?.ranAt == null
       ? "not run yet"
-      : `${localTime(housekeeping.ranAt)} removed ${housekeeping.directories} turn directories ` +
+      : `${at(housekeeping.ranAt)} removed ${housekeeping.directories} turn directories ` +
         `and ${housekeeping.sessionRecords} session records`;
   lines.push(
     `Retention (${report.retentionDays} days): ${removed}` +
       (housekeeping?.error == null
         ? ""
-        : ` — failed ${localTime(housekeeping.failedAt!)}: ${housekeeping.error}`),
+        : ` — failed ${at(housekeeping.failedAt!)}: ${housekeeping.error}`),
   );
   for (const repo of report.repositories) {
-    const swept = repo.sweptAt === null ? "never swept" : `swept ${localTime(repo.sweptAt)}`;
+    const swept = repo.sweptAt === null ? "never swept" : `swept ${at(repo.sweptAt)}`;
     lines.push(
       `${repo.repository}: ${swept}${repo.error === null ? "" : ` — failed: ${repo.error}`}`,
     );
@@ -100,7 +106,7 @@ export function statusText(report: ReturnType<typeof status>): string {
       const last = plan.turns.at(-1);
       if (last?.error) lines.push(`    last turn: ${last.error}`);
     }
-    if (repo.workflows.length === 0) lines.push("  no open PRs");
+    if (repo.workflows.length === 0) lines.push("  no PRs to work on");
     for (const workflow of repo.workflows) {
       const turns = workflow.turns.length === 0 ? "" : `, ${workflow.turns.length} turns`;
       lines.push(
@@ -111,8 +117,4 @@ export function statusText(report: ReturnType<typeof status>): string {
     }
   }
   return lines.join("\n");
-}
-
-function localTime(iso: string) {
-  return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }

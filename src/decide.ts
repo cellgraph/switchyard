@@ -1,4 +1,5 @@
 import type { AgentResult, Role } from "./agents.ts";
+import type { OpenPullRequest } from "./github.ts";
 import type { Reason } from "./prompts.ts";
 
 export type TurnState = "running" | "succeeded" | "failed" | "unknown";
@@ -157,4 +158,24 @@ export function decidePlan(s: PlanSituation): PlanAction {
   if (s.hasIncrement === null) return { kind: "read-plan" };
   if (!s.hasIncrement) return { kind: "finish" };
   return dispatcher(s)("implementer", "increment", (last?.attempt ?? 0) + 1) as PlanAction;
+}
+
+/** The label an operator puts on a PR to have Switchyard work on it. */
+export const optInLabel = "switchyard";
+
+/**
+ * The open PRs Switchyard works on: each plan's current increment PR and plan PR, and other
+ * same-repository PRs that carry the opt-in label. Other PRs, such as Dependabot's or the
+ * operator's own, get no turns.
+ */
+export function workedOn(
+  pullRequests: OpenPullRequest[],
+  plans: { incrementPr: number | null; pr: { number: number } | null }[],
+): OpenPullRequest[] {
+  return pullRequests.filter(
+    (pr) =>
+      pr.sameRepository &&
+      (pr.labels.includes(optInLabel) ||
+        plans.some((plan) => plan.incrementPr === pr.number || plan.pr?.number === pr.number)),
+  );
 }

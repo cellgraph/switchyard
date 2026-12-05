@@ -29,9 +29,14 @@ export type Workflow = {
   draft: boolean;
   /** The last decision, for status. */
   state: string;
-  pause: Pause | null;
-  pausedAt: string | null;
+  /**
+   * A pause, or ready once an opt-in PR is ready to merge, with its time and whether the
+   * notification and the PR comment about it went out.
+   */
+  notice: Event | null;
+  noticeAt: string | null;
   notifiedAt: string | null;
+  commentedAt: string | null;
   /** Turns up to this ID belong to before the last resume. */
   resumedAfter: number;
 };
@@ -43,6 +48,8 @@ export type Plan = {
   /** The plan file on the default branch, for notifications. */
   url: string;
   defaultBranch: string;
+  /** When the plan started, to tell its increment PRs from an earlier run's on the same branch. */
+  startedAt: string;
   /** The increment in progress, counting from 1. */
   increment: number;
   /** The open PR against the plan branch for the current increment. */
@@ -55,6 +62,8 @@ export type Plan = {
   notice: Event | null;
   noticeAt: string | null;
   notifiedAt: string | null;
+  /** When the plan PR was commented on about the notice. Plan pauses have no PR to comment on. */
+  commentedAt: string | null;
   /** Turns up to this ID belong to before the plan was last resumed. */
   resumedAfter: number;
 };
@@ -69,11 +78,13 @@ export type TurnRecord = Turn & {
   session: string | null;
   block: string | null;
   error: string | null;
+  /** The agent's own summary of a finished turn, such as why it's blocked. */
+  summary: string | null;
 };
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 4;
+const schemaVersion = 6;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -111,9 +122,10 @@ export class Store {
         base TEXT NOT NULL,
         draft INTEGER NOT NULL,
         state TEXT NOT NULL DEFAULT 'new',
-        pause TEXT,
-        paused_at TEXT,
+        notice TEXT,
+        notice_at TEXT,
         notified_at TEXT,
+        commented_at TEXT,
         resumed_after INTEGER NOT NULL,
         PRIMARY KEY (repository, number)
       );
@@ -131,7 +143,9 @@ export class Store {
         notice TEXT,
         notice_at TEXT,
         notified_at TEXT,
+        commented_at TEXT,
         resumed_after INTEGER NOT NULL,
+        started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
         PRIMARY KEY (repository, branch)
       );
       CREATE TABLE IF NOT EXISTS turns (
@@ -187,8 +201,8 @@ export class Store {
   }
 
   /**
-   * Records a repository's open same-repository PRs. Returns the workflows whose PRs are no
-   * longer open, after removing them.
+   * Records the open PRs Switchyard works on in a repository. Returns the workflows whose PRs
+   * aren't among them any more, after removing them.
    */
   recordSweep(repository: string, pullRequests: OpenPullRequest[]): Workflow[] {
     return this.#transaction(() => {
@@ -309,9 +323,10 @@ export class Store {
       base: row.base as string,
       draft: row.draft === 1,
       state: row.state as string,
-      pause: row.pause as Pause | null,
-      pausedAt: row.paused_at as string | null,
+      notice: row.notice as Event | null,
+      noticeAt: row.notice_at as string | null,
       notifiedAt: row.notified_at as string | null,
+      commentedAt: row.commented_at as string | null,
       resumedAfter: row.resumed_after as number,
     }));
   }
@@ -325,10 +340,36 @@ export class Store {
   pause(repository: string, number: number, pause: Pause) {
     this.#db
       .prepare(
-        `UPDATE workflows SET pause = ?, paused_at = ?, notified_at = NULL, state = ?
+        `UPDATE workflows SET notice = ?, notice_at = ?, notified_at = NULL, commented_at = NULL,
+           state = ?
          WHERE repository = ? AND number = ?`,
       )
       .run(pause, new Date().toISOString(), `paused: ${pause}`, repository, number);
+  }
+
+  /**
+   * Records an opt-in PR as ready to merge. A PR that's still ready keeps its notice, so each
+   * time it becomes ready is one event.
+   */
+  markReady(repository: string, number: number) {
+    this.#db
+      .prepare(
+        `UPDATE workflows SET notice = 'ready', notice_at = ?, notified_at = NULL,
+           commented_at = NULL
+         WHERE repository = ? AND number = ? AND notice IS NULL`,
+      )
+      .run(new Date().toISOString(), repository, number);
+  }
+
+  /** Forgets that a PR was ready, once it no longer is. */
+  clearReady(repository: string, number: number) {
+    this.#db
+      .prepare(
+        `UPDATE workflows SET notice = NULL, notice_at = NULL, notified_at = NULL,
+           commented_at = NULL
+         WHERE repository = ? AND number = ? AND notice = 'ready'`,
+      )
+      .run(repository, number);
   }
 
   markNotified(repository: string, number: number) {
@@ -337,12 +378,25 @@ export class Store {
       .run(new Date().toISOString(), repository, number);
   }
 
-  /** Clears a pause and starts the workflow's turn counts again. False if it isn't enrolled. */
+  markCommented(repository: string, number: number) {
+    this.#db
+      .prepare("UPDATE workflows SET commented_at = ? WHERE repository = ? AND number = ?")
+      .run(new Date().toISOString(), repository, number);
+  }
+
+  /**
+   * Clears a pause and starts the workflow's turn counts again. False if it isn't enrolled. A
+   * ready PR stays ready, so resuming it doesn't announce it again.
+   */
   resume(repository: string, number: number): boolean {
     const { changes } = this.#db
       .prepare(
-        `UPDATE workflows SET pause = NULL, paused_at = NULL, notified_at = NULL, state = 'resumed',
-           resumed_after = (SELECT coalesce(max(id), 0) FROM turns)
+        `UPDATE workflows SET state = 'resumed',
+           resumed_after = (SELECT coalesce(max(id), 0) FROM turns),
+           notice = CASE WHEN notice = 'ready' THEN notice END,
+           notice_at = CASE WHEN notice = 'ready' THEN notice_at END,
+           notified_at = CASE WHEN notice = 'ready' THEN notified_at END,
+           commented_at = CASE WHEN notice = 'ready' THEN commented_at END
          WHERE lower(repository) = lower(?) AND number = ?`,
       )
       .run(repository, number);
@@ -381,6 +435,7 @@ export class Store {
       path: row.path as string,
       url: row.url as string,
       defaultBranch: row.default_branch as string,
+      startedAt: row.started_at as string,
       increment: row.increment as number,
       incrementPr: row.increment_pr as number | null,
       pr: row.pr === null ? null : { number: row.pr as number, url: row.pr_url as string },
@@ -388,6 +443,7 @@ export class Store {
       notice: row.notice as Event | null,
       noticeAt: row.notice_at as string | null,
       notifiedAt: row.notified_at as string | null,
+      commentedAt: row.commented_at as string | null,
       resumedAfter: row.resumed_after as number,
     }));
   }
@@ -419,7 +475,7 @@ export class Store {
     this.#db
       .prepare(
         `UPDATE plans SET pr = ?, pr_url = ?, notice = 'plan-ready', notice_at = ?,
-           notified_at = NULL, state = 'ready for review'
+           notified_at = NULL, commented_at = NULL, state = 'ready for review'
          WHERE repository = ? AND branch = ?`,
       )
       .run(pr.number, pr.url, new Date().toISOString(), plan.repository, plan.branch);
@@ -428,7 +484,8 @@ export class Store {
   pausePlan(plan: Plan, pause: Pause) {
     this.#db
       .prepare(
-        `UPDATE plans SET notice = ?, notice_at = ?, notified_at = NULL, state = ?
+        `UPDATE plans SET notice = ?, notice_at = ?, notified_at = NULL, commented_at = NULL,
+           state = ?
          WHERE repository = ? AND branch = ?`,
       )
       .run(pause, new Date().toISOString(), `paused: ${pause}`, plan.repository, plan.branch);
@@ -440,11 +497,18 @@ export class Store {
       .run(new Date().toISOString(), plan.repository, plan.branch);
   }
 
+  markPlanCommented(plan: Plan) {
+    this.#db
+      .prepare("UPDATE plans SET commented_at = ? WHERE repository = ? AND branch = ?")
+      .run(new Date().toISOString(), plan.repository, plan.branch);
+  }
+
   /** Clears a plan's pause and starts its retry count again. False if no such plan is paused. */
   resumePlan(repository: string, path: string): boolean {
     const { changes } = this.#db
       .prepare(
-        `UPDATE plans SET notice = NULL, notice_at = NULL, notified_at = NULL, state = 'resumed',
+        `UPDATE plans SET notice = NULL, notice_at = NULL, notified_at = NULL, commented_at = NULL,
+           state = 'resumed',
            resumed_after = (SELECT coalesce(max(id), 0) FROM turns)
          WHERE lower(repository) = lower(?) AND path = ? AND pr IS NULL`,
       )
@@ -520,25 +584,28 @@ export class Store {
     const rows = this.#db
       .prepare(`SELECT * FROM turns WHERE ${where} ORDER BY id`)
       .all(...params) as Record<string, string | number | null>[];
-    return rows.map((row) => ({
-      id: row.id as number,
-      repository: row.repository as string,
-      number: row.number as number | null,
-      plan: row.plan as string | null,
-      increment: row.increment as number | null,
-      startedAt: row.started_at as string,
-      role: row.role as Role,
-      reason: row.reason as Reason,
-      attempt: row.attempt as number,
-      headSha: row.head_sha as string | null,
-      state: row.state as TurnState,
-      deadline: row.deadline as string,
-      session: row.session as string | null,
-      block: row.block as string | null,
-      error: row.error as string | null,
-      outcome:
-        row.result === null ? null : (JSON.parse(row.result as string) as AgentResult).outcome,
-    }));
+    return rows.map((row) => {
+      const result = row.result === null ? null : (JSON.parse(row.result as string) as AgentResult);
+      return {
+        id: row.id as number,
+        repository: row.repository as string,
+        number: row.number as number | null,
+        plan: row.plan as string | null,
+        increment: row.increment as number | null,
+        startedAt: row.started_at as string,
+        role: row.role as Role,
+        reason: row.reason as Reason,
+        attempt: row.attempt as number,
+        headSha: row.head_sha as string | null,
+        state: row.state as TurnState,
+        deadline: row.deadline as string,
+        session: row.session as string | null,
+        block: row.block as string | null,
+        error: row.error as string | null,
+        outcome: result?.outcome ?? null,
+        summary: result?.summary ?? null,
+      };
+    });
   }
 
   /** A workflow's turns since it started or was last resumed. */

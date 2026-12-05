@@ -54,7 +54,11 @@ Put optional improvements in the review body: at most three, one line each. Don'
 
 For tests, ask whether each one would fail if the behavior broke. A test that can't fail, or that tests mechanism rather than behavior, is a finding. [Testing guide](testing.md)
 
-Unneeded mechanism is a blocking finding. This includes new states, flags, tables, guards, options or procedures that the increment's Done-when checks don't require, mechanism added to fix an earlier finding, and places where a simpler approach would satisfy them.
+Unneeded mechanism is a blocking finding. This includes new states, flags, tables, guards, options or procedures that the increment's Done-when checks don't require, mechanism added to fix an earlier finding, mechanism that duplicates what a tool or runtime the change uses does natively, and places where a simpler approach would satisfy them.
+
+### Notes for the operator
+
+Agents have no access to a repository's infrastructure, such as cloud accounts, databases and deployments. Concerns about deployment, configuration, tooling, migration or operations go to the operator as notes, under a `## Notes for the operator` heading: the Implementer's in the PR description, the Reviewer's in the review body. They aren't handled in code, and they don't block. When a plan finishes, the plan PR's description gathers the notes from its increment PRs.
 
 ### Implementer responsibilities
 

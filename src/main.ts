@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadConfig } from "./config.ts";
+import { optInLabel } from "./decide.ts";
 import { GitHub } from "./github.ts";
 import { planBranch, planIncrement } from "./plan.ts";
 import { Rex } from "./rex.ts";
@@ -119,9 +120,8 @@ switch (command) {
         console.log(
           action === "resume"
             ? `Resumed ${path}. The next sweep continues it.`
-            : `Stopped ${path}. ${branch} and its PRs stay on GitHub. An open increment PR ` +
-                `continues as an ordinary PR: it's reviewed and revised, but never merged. Close it ` +
-                `to stop that.`,
+            : `Stopped ${path}. ${branch} and its PRs stay on GitHub, and Switchyard stops working ` +
+                `on them unless they're labeled ${optInLabel}.`,
         );
       } else {
         console.error(

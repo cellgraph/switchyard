@@ -7,10 +7,10 @@ import {
   turnCommand,
 } from "./agents.ts";
 import type { Config } from "./config.ts";
-import { type Action, decide, decidePlan, type PlanAction } from "./decide.ts";
+import { type Action, decide, decidePlan, type PlanAction, workedOn } from "./decide.ts";
 import type { GitHub, OpenPullRequest } from "./github.ts";
-import { lowDiskNotification, notification, send } from "./notify.ts";
-import { type Increment, incrementBranch, planIncrement, planTitle } from "./plan.ts";
+import { comment, type Event, lowDiskNotification, notification, send } from "./notify.ts";
+import { type Increment, incrementBranch, planIncrement, planNotes, planTitle } from "./plan.ts";
 import { incrementPrompt, prompt } from "./prompts.ts";
 import { type Rex, turnDirectory } from "./rex.ts";
 import type { Plan, Store, TurnRecord, Workflow } from "./store.ts";
@@ -93,8 +93,9 @@ export class Controller {
   }
 
   /**
-   * Reads each enabled repository's open PRs, ends the workflows of closed ones and follows each
-   * plan's PRs. A repository removed from the configuration ends all its workflows, and its
+   * Reads each enabled repository's open PRs, follows each plan's PRs, and ends the workflows of
+   * PRs that closed or that Switchyard no longer works on, such as one whose opt-in label was
+   * removed. A repository removed from the configuration ends all its workflows, and its
    * plans wait until it's enabled again.
    */
   async readRepositories() {
@@ -106,12 +107,10 @@ export class Controller {
     for (const repository of this.#config.repositories) {
       try {
         const pullRequests = await this.#github.openPullRequests(repository);
-        // PRs from forks aren't eligible for the workflow.
-        this.#record(
-          repository,
-          pullRequests.filter((pr) => pr.sameRepository),
-        );
+        // Plans first, so a PR that just became a plan's increment PR, or stopped being one, is
+        // recorded as such in the same sweep.
         await this.#readPlans(repository, pullRequests);
+        this.#record(repository, workedOn(pullRequests, this.#store.plans(repository)));
         this.#open.set(repository, pullRequests);
       } catch (error) {
         this.#store.recordError(repository, message(error));
@@ -122,7 +121,7 @@ export class Controller {
     }
   }
 
-  /** Records a repository's open PRs. Settling stops the running turns of ended workflows. */
+  /** Records the PRs Switchyard works on. Settling stops the running turns of ended workflows. */
   #record(repository: string, pullRequests: OpenPullRequest[]) {
     for (const workflow of this.#store.recordSweep(repository, pullRequests)) {
       log({ event: "workflow_ended", repository, number: workflow.number });
@@ -291,7 +290,7 @@ export class Controller {
         now: new Date().toISOString(),
         pr: { headSha: workflow.headSha, draft: workflow.draft },
         increment: plan !== undefined,
-        paused: workflow.pause !== null,
+        paused: paused(workflow.notice),
         turns,
         review: this.#store.latestReview(workflow.repository, workflow.number, workflow.headSha),
         checksFailed,
@@ -402,6 +401,22 @@ export class Controller {
     }
   }
 
+  /**
+   * The PRs merged into a plan branch since the plan started, with their reviews, for the notes
+   * for the operator. A rerun of the plan reuses its branch name.
+   */
+  async #incrementPullRequests({ repository, branch, startedAt }: Plan) {
+    const prs = await this.#github.mergedPullRequests(repository, branch);
+    return Promise.all(
+      prs
+        .filter((pr) => pr.mergedAt >= startedAt)
+        .map(async (pr) => ({
+          ...pr,
+          reviews: await this.#github.reviews(repository, pr.number),
+        })),
+    );
+  }
+
   /** Opens the plan-branch PR to the default branch, unless an earlier sweep already did. */
   async #finish(plan: Plan, text: string) {
     const { repository, branch, defaultBranch } = plan;
@@ -416,7 +431,8 @@ export class Controller {
         title: planTitle(text) ?? branch,
         body:
           `Runs [${plan.path}](${plan.url}). Switchyard merged each increment into \`${branch}\` ` +
-          `after a clean review. Merging this PR is the operator's decision.`,
+          `after a clean review. Merging this PR is the operator's decision.` +
+          planNotes(await this.#incrementPullRequests(plan)),
       }));
     this.#store.finishPlan(plan, pr);
     log({ event: "plan_ready", repository, plan: plan.path, number: pr.number });
@@ -429,11 +445,15 @@ export class Controller {
     const { repository, number } = workflow;
     switch (action.kind) {
       case "wait":
-        if (workflow.pause === null) this.#store.setState(repository, number, action.why);
+        if (paused(workflow.notice)) return;
+        this.#store.clearReady(repository, number);
+        this.#store.setState(repository, number, action.why);
         return;
       case "ready":
         if (workflow.state !== "ready")
           log({ event: "ready", repository, number, head: workflow.headSha });
+        // The plan PR's readiness isn't announced: the operator heard about it when it opened.
+        if (this.#planContext(workflow) === null) this.#store.markReady(repository, number);
         this.#store.setState(repository, number, "ready");
         return;
       case "pause":
@@ -441,6 +461,7 @@ export class Controller {
         log({ event: "paused", repository, number, pause: action.pause });
         return;
       case "dispatch":
+        this.#store.clearReady(repository, number);
         this.#store.setState(repository, number, `${action.role} running`);
         await this.#dispatch(
           {
@@ -527,46 +548,82 @@ export class Controller {
       });
     }
     for (const plan of this.#store.plans()) {
-      if (plan.notice === null || plan.notifiedAt !== null || plan.noticeAt === null) continue;
-      await this.#attempt(`notify ${plan.repository} ${plan.branch}`, async () => {
-        const subject =
-          plan.pr === null
-            ? { repository: plan.repository, name: plan.path, url: plan.url }
-            : { repository: plan.repository, name: `#${plan.pr.number}`, url: plan.pr.url };
-        await send(
-          this.#config.notifyUrl,
-          notification(plan.notice!, plan.noticeAt!, this.#config.timeZone, subject),
-        );
-        this.#store.markPlanNotified(plan);
-        log({
-          event: "notified",
-          repository: plan.repository,
-          plan: plan.path,
-          notice: plan.notice,
+      if (plan.notice === null || plan.noticeAt === null) continue;
+      const { repository, path } = plan;
+      if (plan.notifiedAt === null) {
+        await this.#attempt(`notify ${repository} ${plan.branch}`, async () => {
+          const subject =
+            plan.pr === null
+              ? { repository, name: path, url: plan.url }
+              : { repository, name: `#${plan.pr.number}`, url: plan.pr.url };
+          await send(
+            this.#config.notifyUrl,
+            notification(plan.notice!, plan.noticeAt!, this.#config.timeZone, subject),
+          );
+          this.#store.markPlanNotified(plan);
+          log({ event: "notified", repository, plan: path, notice: plan.notice });
         });
-      });
+      }
+      if (plan.pr !== null && plan.commentedAt === null) {
+        await this.#comment(repository, plan.pr.number, plan.notice, null, () =>
+          this.#store.markPlanCommented(plan),
+        );
+      }
     }
     for (const workflow of this.#store.workflows()) {
-      if (workflow.pause === null || workflow.notifiedAt !== null || workflow.pausedAt === null)
-        continue;
-      await this.#attempt(`notify ${workflow.repository}#${workflow.number}`, async () => {
-        await send(
-          this.#config.notifyUrl,
-          notification(workflow.pause!, workflow.pausedAt!, this.#config.timeZone, {
-            ...workflow,
-            name: `#${workflow.number}`,
-          }),
-        );
-        this.#store.markNotified(workflow.repository, workflow.number);
-        log({
-          event: "notified",
-          repository: workflow.repository,
-          number: workflow.number,
-          pause: workflow.pause,
+      if (workflow.notice === null || workflow.noticeAt === null) continue;
+      const { repository, number, notice } = workflow;
+      if (workflow.notifiedAt === null) {
+        await this.#attempt(`notify ${repository}#${number}`, async () => {
+          await send(
+            this.#config.notifyUrl,
+            notification(notice, workflow.noticeAt!, this.#config.timeZone, {
+              ...workflow,
+              name: `#${number}`,
+            }),
+          );
+          this.#store.markNotified(repository, number);
+          log({ event: "notified", repository, number, notice });
         });
-      });
+      }
+      if (workflow.commentedAt === null) {
+        await this.#comment(
+          repository,
+          number,
+          notice,
+          notice === "blocked" ? (this.#store.turns(workflow).at(-1)?.summary ?? null) : null,
+          () => this.#store.markCommented(repository, number),
+        );
+      }
     }
   }
+
+  /**
+   * Comments on a PR about an event, mentioning the operator, and records it so that the event
+   * gets one comment. A failed comment is tried again on the next sweep.
+   */
+  async #comment(
+    repository: string,
+    number: number,
+    event: Event,
+    summary: string | null,
+    record: () => void,
+  ) {
+    await this.#attempt(`comment on ${repository}#${number}`, async () => {
+      await this.#github.comment(
+        repository,
+        number,
+        comment(event, this.#config.operatorLogin, { repository, number }, summary),
+      );
+      record();
+      log({ event: "commented", repository, number, notice: event });
+    });
+  }
+}
+
+/** Whether a workflow's notice pauses it. A ready PR isn't paused. */
+function paused(notice: Event | null) {
+  return notice !== null && notice !== "ready";
 }
 
 const housekeepingIntervalMs = 60 * 60_000;

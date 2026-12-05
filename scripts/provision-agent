@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Provision an agent VM over SSH with Rex, Node.js, pnpm and pinned provider CLIs.
+# Provision an agent VM over SSH with Rex, and pinned provider CLIs on Node.js.
+# Agents set up each repository's own tools as its agent instructions say.
 # Usage: scripts/provision-agent HOST ENV_FILE
 #   HOST      SSH destination with passwordless sudo, running Ubuntu with systemd
 #   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME and GIT_USER_EMAIL
@@ -17,7 +18,6 @@ instructions=$(dirname "$2")/$AGENT_INSTRUCTIONS
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # Turn parsers depend on these CLIs' output, so their versions change with the code.
 packages=(
-  "$(node -p 'require(process.argv[1]).packageManager' "$repo/package.json")"
   @anthropic-ai/claude-code@2.1.335
   @openai/codex@0.173.0
 )
@@ -30,4 +30,4 @@ remote 'mkdir -p ~/.codex ~/.claude && tee ~/.codex/AGENTS.md >~/.claude/CLAUDE.
 # Installs Rex system-wide, starts the agent account's server at boot, and adds the host to
 # this workstation's Rex hosts. Safe to repeat.
 rex server install --package --yes --label "${host%%.*}" "ssh://$host"
-remote 'rex version && claude --version && codex --version && pnpm --version'
+remote 'rex version && claude --version && codex --version'
