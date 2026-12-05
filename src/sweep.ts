@@ -57,11 +57,16 @@ export class Controller {
 
   /**
    * Removes turn directories and provider session records past the retention period from the
-   * agent VM, at most once an hour. A failed run is tried again on the next sweep.
+   * agent VM, at most once an hour. A failed run is tried again on the next sweep. Sweeps in
+   * between only measure free disk, so a running turn's clones can't fill it unnoticed.
    */
   async #housekeep() {
     const last = this.#store.housekeeping()?.ranAt;
-    if (last != null && Date.now() - Date.parse(last) < housekeepingIntervalMs) return;
+    if (last != null && Date.now() - Date.parse(last) < housekeepingIntervalMs) {
+      const freeBytes = await this.#rex.freeDisk();
+      this.#store.recordFreeDisk(freeBytes, freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3);
+      return;
+    }
     try {
       const run = await this.#rex.housekeep(
         this.#config.retentionDays * 24 * 60,
@@ -501,8 +506,7 @@ export class Controller {
   async #notify() {
     const housekeeping = this.#store.housekeeping();
     if (
-      housekeeping?.ranAt != null &&
-      housekeeping.freeBytes !== null &&
+      housekeeping?.freeBytes != null &&
       housekeeping.freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3 &&
       housekeeping.lowDiskNotifiedAt === null
     ) {
@@ -510,7 +514,7 @@ export class Controller {
         await send(
           this.#config.notifyUrl,
           lowDiskNotification(
-            housekeeping.ranAt!,
+            new Date().toISOString(),
             this.#config.timeZone,
             housekeeping.freeBytes!,
             this.#config.minFreeDiskGiB,

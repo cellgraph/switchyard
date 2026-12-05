@@ -7,7 +7,7 @@ import type { Reason } from "./prompts.ts";
 
 export type RepositoryRecord = { repository: string; sweptAt: string | null; error: string | null };
 
-/** The last retention run on the agent VM, and the free disk it measured afterwards. */
+/** The last retention run on the agent VM, and the agent VM's free disk as last measured. */
 export type Housekeeping = {
   ranAt: string | null;
   directories: number;
@@ -289,6 +289,16 @@ export class Store {
         run.freeBytes,
         run.lowDisk ? 1 : 0,
       );
+  }
+
+  /** Records free disk measured between retention runs, like recordHousekeeping does. */
+  recordFreeDisk(freeBytes: number, lowDisk: boolean) {
+    this.#db
+      .prepare(
+        `UPDATE housekeeping SET free_bytes = ?,
+           low_disk_notified_at = CASE WHEN ? THEN low_disk_notified_at END WHERE id = 1`,
+      )
+      .run(freeBytes, lowDisk ? 1 : 0);
   }
 
   recordHousekeepingError(message: string) {
