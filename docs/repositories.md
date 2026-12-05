@@ -1,10 +1,10 @@
 # Enabling a repository
 
-To enable a repository, set it up as below, then add `OWNER/REPO` to `repositories` in the [configuration](architecture.md#configuration). The next sweep picks it up.
+To enable a repository, set it up as below, then add `OWNER/REPO` to `repositories` in the [configuration](architecture.md#configuration) and restart `serve`, which reads the configuration only at startup.
 
 ## Required
 
-- **A ruleset on the default branch.** Target the default branch and turn on _Restrict updates_. Add the _Repository admin_ role to the bypass list, set to pull requests only. Then the operator can merge pull requests, and the integration that agents and the controller share can't push to or merge into the default branch. Don't add that integration to the bypass list. Switchyard never merges into the default branch, and this ruleset is what enforces it ([ADR-0009](adr/0009-controller-writes-and-repository-rules.md)).
+- **A ruleset on the default branch.** Set its enforcement status to _Active_, target the default branch and turn on _Restrict updates_. Add the _Repository admin_ role to the bypass list, set to pull requests only. Then the operator can merge pull requests, and the integration that agents and the controller share can't push to or merge into the default branch. Don't add that integration to the bypass list. Switchyard never merges into the default branch, and this ruleset is what enforces it ([ADR-0009](adr/0009-controller-writes-and-repository-rules.md)).
 - **The configured merge method allowed.** The repository's pull request settings must allow `mergeMethod` (squash by default), which the controller uses to merge increment PRs into plan branches.
 - **A `switchyard` label.** The operator puts it on a PR to have Switchyard work on it. Unlabeled PRs other than a plan's own get no turns.
 - **Plans in the [planning guide](planning.md) format**, in a file on the default branch, such as `docs/plans/NNN-name.md`. The controller reads each increment's `### N. Title` section from it.
