@@ -25,6 +25,11 @@ const clone =
   "Clone inside the directory you start in, which is this turn's own: Switchyard removes " +
   "everything there apart from its own files when the turn ends.";
 
+const delegation =
+  "You may use your own native subagents for help within this turn. Don't run `codex` or " +
+  "`claude` from the shell: independent reviews and specialist work are separate Switchyard " +
+  "assignments.";
+
 const retry =
   "An earlier attempt at this turn may have partly completed it. Before you start, check the " +
   "PR branch, its reviews and its comments for work that attempt already did, and don't repeat it.";
@@ -57,7 +62,7 @@ function planScope(role: Role, turn: TurnContext) {
 function reviewer(turn: TurnContext) {
   return `You are the Reviewer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
-${planScope("reviewer", turn)}Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${clone} ${untrusted}
+${planScope("reviewer", turn)}Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${clone} ${untrusted} ${delegation}
 
 If earlier reviews exist, this is a follow-up round. Read them and the replies to their findings. Verify the corrections and look for regressions. Close findings answered with reasons you accept. Raise a finding again, or a new one, only if it would block.
 
@@ -87,7 +92,7 @@ function implementer(turn: TurnContext) {
       : `Read the latest review of head ${turn.headSha} and its findings. Fix each blocking finding with the smallest change that removes its trigger, or reply on its comment thread with your reasons when it doesn't meet the blocking rule. ${blocking} If a finding's suggested fix adds mechanism, look for a simpler one and say in your reply which you chose. Act on an optional improvement in the review body only when it makes the code smaller or simpler. Otherwise leave it without a reply.`;
   return `You are the Implementer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
-${planScope("implementer", turn)}${task} ${untrusted}
+${planScope("implementer", turn)}${task} ${untrusted} ${delegation}
 
 Work in a fresh clone on the PR's branch. ${clone} Run the repository's checks before you push, and push your commits to the PR branch. Don't force-push, don't push to any other branch, and don't merge.
 
@@ -126,7 +131,7 @@ ${turn.text}
 
 The Goal and Done-when checks are the requirements. Don't add others: if you think one is missing, propose it as an open question in the PR description. Read the whole plan at the URL above, as it is now on ${turn.defaultBranch}, and the repository's own agent instructions (such as AGENTS.md) for context. The copy on ${turn.branch} may be older.
 
-Work in a fresh clone, on the branch ${head}: Switchyard finds this increment's pull request by that branch name, so use it even if the repository names branches differently. Create it from ${turn.branch} if it doesn't exist. If it exists, an earlier attempt made it: build on its work if it's sound, or reset it to ${turn.branch} if it isn't. Run the repository's checks before you push. ${clone} Then open a pull request from ${head}, not a draft, with base ${turn.branch}, unless one is already open. Its description gives the design, how each Done-when check is met, and any open questions. Don't push to ${turn.branch} or ${turn.defaultBranch}, don't merge or rebase either of them, and don't merge the pull request: Switchyard merges it after review.
+Work in a fresh clone, on the branch ${head}: Switchyard finds this increment's pull request by that branch name, so use it even if the repository names branches differently. Create it from ${turn.branch} if it doesn't exist. If it exists, an earlier attempt made it: build on its work if it's sound, or reset it to ${turn.branch} if it isn't. Run the repository's checks before you push. ${clone} ${delegation} Then open a pull request from ${head}, not a draft, with base ${turn.branch}, unless one is already open. Its description gives the design, how each Done-when check is met, and any open questions. Don't push to ${turn.branch} or ${turn.defaultBranch}, don't merge or rebase either of them, and don't merge the pull request: Switchyard merges it after review.
 
 Finish with:
 - outcome: "done" once the pull request is open, or "blocked" if you can't proceed, including when the increment needs a decision that only the operator can make
