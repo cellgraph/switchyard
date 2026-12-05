@@ -18,6 +18,15 @@ export class Rex {
     this.#server = server;
   }
 
+  /**
+   * Creates a session and returns its ID. Labels are fixed because Rex limits them to 128
+   * characters, and turn directories hold a repository name of up to 100.
+   */
+  async #new(label: string) {
+    return (JSON.parse(await this.#rex("new", label, "--json")) as { session_id: string })
+      .session_id;
+  }
+
   async #rex(...args: string[]): Promise<string> {
     const { stdout } = await run(
       "rex",
@@ -31,26 +40,23 @@ export class Rex {
   }
 
   /**
-   * Starts a turn and returns its session and block. Files land in ~/switchyard-turn-ID.
-   * `created` receives the session as soon as it exists, so the caller can record it before
-   * anything else can fail.
+   * Starts a turn and returns its session and block. Files land in ~/DIRECTORY, a name from
+   * turnDirectory. `created` receives the session as soon as it exists, so the caller can
+   * record it before anything else can fail.
    */
   async start(
-    id: number,
+    directory: string,
     files: Record<string, string>,
     command: string,
     created: (session: string) => void,
   ) {
-    const directory = `switchyard-turn-${id}`;
     const local = await mkdtemp(join(tmpdir(), "switchyard-"));
     try {
       await mkdir(join(local, directory));
       for (const [name, content] of Object.entries(files)) {
         await writeFile(join(local, directory, name), content);
       }
-      const session = (
-        JSON.parse(await this.#rex("new", directory, "--json")) as { session_id: string }
-      ).session_id;
+      const session = await this.#new("switchyard-turn");
       created(session);
       // rex cp needs an existing parent, so turn directories live in the agent's home.
       await this.#rex("cp", "-s", session, "-r", join(local, directory), ":");
@@ -94,8 +100,7 @@ export class Rex {
    * Copies the turn's files back through its session. A file the turn didn't write is null. If
    * Rex lost the session, every file is null and the turn is retried. (ADR-0008)
    */
-  async collect(id: number, session: string, names: string[]) {
-    const directory = `switchyard-turn-${id}`;
+  async collect(directory: string, session: string, names: string[]) {
     const local = await mkdtemp(join(tmpdir(), "switchyard-"));
     try {
       try {
@@ -110,6 +115,77 @@ export class Rex {
       return files;
     } finally {
       await rm(local, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Removes everything in a turn's directory except the files the controller wrote or reads,
+   * so the agent's clones don't fill the disk. It runs in a session of its own, because the
+   * turn's may be gone.
+   */
+  async clean(directory: string) {
+    const session = await this.#new("switchyard-clean");
+    try {
+      const keep = kept.map((name) => `! -name ${name}`).join(" ");
+      await this.#rex(
+        "run",
+        "-s",
+        session,
+        "--focus=false",
+        "--wait",
+        "--",
+        "bash",
+        "-c",
+        `set -e; d=~/${directory}; [ -d "$d" ] || exit 0; ` +
+          `find "$d" -mindepth 1 -maxdepth 1 ${keep} -exec rm -rf {} +`,
+      );
+    } finally {
+      await this.kill(session);
+    }
+  }
+
+  /** Measures the free disk space in the agent's home, in bytes. */
+  async freeDisk(): Promise<number> {
+    const kib = await this.#output("switchyard-disk", "df -Pk ~ | awk 'NR == 2 { print $4 }'");
+    if (!/^\d+$/.test(kib)) throw new Error(`df reported ${JSON.stringify(kib)} KiB free`);
+    return Number(kib) * 1024;
+  }
+
+  /**
+   * Removes turn directories and provider session records last changed more than `minutes` ago,
+   * except the turn directories in `keep`.
+   */
+  async housekeep(minutes: number, keep: string[]) {
+    const output = await this.#output("switchyard-housekeeping", housekeeping(minutes, keep));
+    const match = /^(\d+) (\d+)$/.exec(output);
+    if (match === null) throw new Error(`Housekeeping reported ${JSON.stringify(output)}`);
+    return { directories: Number(match[1]), sessionRecords: Number(match[2]) };
+  }
+
+  /** Runs a script in a session of its own and returns what it printed, trimmed. */
+  async #output(label: string, script: string): Promise<string> {
+    const session = await this.#new(label);
+    try {
+      const run = JSON.parse(
+        await this.#rex(
+          "run",
+          "-s",
+          session,
+          "--focus=false",
+          "--keep-open",
+          "--wait",
+          "--json",
+          "--",
+          "bash",
+          "-c",
+          script,
+        ),
+      ) as { block_ids: string[] };
+      const block = run.block_ids[0];
+      if (block === undefined) throw new Error(`Rex created no block for ${label}`);
+      return (await this.#rex("capture", "-s", session, "-b", block, "--trim")).trim();
+    } finally {
+      await this.kill(session);
     }
   }
 
@@ -129,6 +205,52 @@ export class Rex {
     };
     return listing.sessions.map((session) => session.label);
   }
+}
+
+/**
+ * The script housekeeping runs on the agent VM. It prints the turn directories and session
+ * records it removed. Turns ask the CLIs not to persist
+ * sessions, but other use of the CLIs on the agent VM still writes them. A Claude Code session's
+ * transcript decides its age, because resuming it leaves the files in its directory, such as
+ * tool results, untouched. Codex also indexes its sessions in SQLite, so
+ * `codex delete` removes them. It deletes every rollout of a session, so a session with a recent
+ * rollout, such as a revert of an old one, stays whole. Codex refuses to delete a session that a
+ * fork still references. The run continues, and once the fork is gone a later run deletes it.
+ */
+export function housekeeping(minutes: number, keep: string[]) {
+  const skip = keep.map((name) => `! -name ${quote(name)}`).join(" ");
+  return (
+    `set -eo pipefail; dirs=0; records=0; ` +
+    `while IFS= read -r -d '' d; do rm -rf "$d"; dirs=$((dirs + 1)); done < <(` +
+    `find ~ -mindepth 1 -maxdepth 1 -type d -name 'switchyard-turn-*' -mmin +${minutes} ` +
+    `${skip} -print0); ` +
+    `r=~/.claude/projects; if [ -d "$r" ]; then ` +
+    `while IFS= read -r -d '' f; do rm -rf "$f" "\${f%.jsonl}"; records=$((records + 1)); ` +
+    `done < <(find "$r" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl*' -mmin +${minutes} -print0); ` +
+    `find "$r" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
+    `c=(); for r in ~/.codex/sessions ~/.codex/archived_sessions; do [ -d "$r" ] && c+=("$r"); done; ` +
+    `if ((\${#c[@]})); then seen=$(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin -${minutes}); ` +
+    `while IFS= read -r -d '' f; do f=\${f%.jsonl}; id=\${f: -36}; [[ $seen == *"$id"* ]] && continue; ` +
+    `seen+=" $id"; if codex delete --force "$id" >/dev/null 2>&1; then records=$((records + 1)); fi; ` +
+    `done < <(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin +${minutes} -print0); ` +
+    `find "\${c[@]}" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
+    `echo "$dirs $records"`
+  );
+}
+
+const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+/** The files a turn's directory keeps after cleaning. */
+const kept = ["prompt.md", "schema.json", "output", "stderr", "exit"];
+
+/**
+ * A turn's directory on the agent VM. Its start time keeps the name unused even when turn IDs
+ * start again with a rebuilt database.
+ */
+export function turnDirectory(turn: { repository: string; id: number; startedAt: string }) {
+  const name = turn.repository.split("/")[1];
+  const stamp = turn.startedAt.replace(/[-:]|\.\d+/g, "");
+  return `switchyard-turn-${name}-${turn.id}-${stamp}`;
 }
 
 function notFound(error: unknown) {

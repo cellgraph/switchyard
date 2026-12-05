@@ -9,10 +9,10 @@ import {
 import type { Config } from "./config.ts";
 import { type Action, decide, decidePlan, type PlanAction } from "./decide.ts";
 import type { GitHub, OpenPullRequest } from "./github.ts";
-import { notification, send } from "./notify.ts";
+import { lowDiskNotification, notification, send } from "./notify.ts";
 import { type Increment, incrementBranch, planIncrement, planTitle } from "./plan.ts";
 import { incrementPrompt, prompt } from "./prompts.ts";
-import type { Rex } from "./rex.ts";
+import { type Rex, turnDirectory } from "./rex.ts";
 import type { Plan, Store, TurnRecord, Workflow } from "./store.ts";
 
 /**
@@ -35,6 +35,12 @@ export class Controller {
   }
 
   async sweep() {
+    // Before settling, which removes finished turns' clones, so a build that filled the disk
+    // is still seen.
+    let freeBytes: number | null = null;
+    await this.#attempt("measure free disk", async () => {
+      freeBytes = await this.#rex.freeDisk();
+    });
     await this.readRepositories();
     for (const turn of this.#store.runningTurns()) {
       await this.#attempt(`settle turn ${turn.id}`, () => this.#settle(turn));
@@ -51,7 +57,28 @@ export class Controller {
         this.#advancePlan(plan),
       );
     }
-    await this.#notify();
+    await this.#attempt("housekeeping", () => this.#housekeep());
+    await this.#notify(freeBytes);
+  }
+
+  /**
+   * Removes turn directories and provider session records past the retention period from the
+   * agent VM, at most once an hour. A failed run is tried again on the next sweep.
+   */
+  async #housekeep() {
+    const last = this.#store.housekeeping()?.ranAt;
+    if (last != null && Date.now() - Date.parse(last) < housekeepingIntervalMs) return;
+    try {
+      const run = await this.#rex.housekeep(
+        this.#config.retentionDays * 24 * 60,
+        this.#store.runningTurns().map(turnDirectory),
+      );
+      this.#store.recordHousekeeping(run);
+      log({ event: "housekept", ...run });
+    } catch (error) {
+      this.#store.recordHousekeepingError(message(error));
+      throw error;
+    }
   }
 
   /** Runs one step. A failed step is logged and tried again on the next sweep. */
@@ -148,6 +175,7 @@ export class Controller {
    */
   async #stop(turn: TurnRecord, reason: string) {
     if (turn.session !== null) await this.#rex.kill(turn.session);
+    await this.#rex.clean(turnDirectory(turn));
     this.#store.finishTurn(turn.id, "unknown", null, reason);
     log({ event: "turn_stopped", turn: turn.id, reason });
   }
@@ -168,7 +196,10 @@ export class Controller {
       return;
     }
     if (await this.#rex.running(turn.session, turn.block)) return;
-    const files = await this.#rex.collect(turn.id, turn.session, ["exit", "output", "stderr"]);
+    // Cleaning first keeps the agent's clones out of the copy back.
+    const directory = turnDirectory(turn);
+    await this.#rex.clean(directory);
+    const files = await this.#rex.collect(directory, turn.session, ["exit", "output", "stderr"]);
     // Until the session is killed, a failed step here is repeated on the next sweep.
     const [state, result, error] = await this.#outcome(turn, files);
     await this.#rex.kill(turn.session);
@@ -433,13 +464,18 @@ export class Controller {
   }
 
   /** Records a turn and starts it on the agent VM. */
-  async #dispatch(turn: Omit<Parameters<Store["startTurn"]>[0], "deadline">, text: string) {
-    const deadline = new Date(Date.now() + this.#config.turnTimeoutMinutes * 60_000).toISOString();
-    const id = this.#store.startTurn({ ...turn, deadline });
+  async #dispatch(
+    turn: Omit<Parameters<Store["startTurn"]>[0], "startedAt" | "deadline">,
+    text: string,
+  ) {
+    const now = Date.now();
+    const startedAt = new Date(now).toISOString();
+    const deadline = new Date(now + this.#config.turnTimeoutMinutes * 60_000).toISOString();
+    const id = this.#store.startTurn({ ...turn, startedAt, deadline });
     let session: string | null = null;
     try {
       const started = await this.#rex.start(
-        id,
+        turnDirectory({ repository: turn.repository, id, startedAt }),
         { "prompt.md": text, "schema.json": JSON.stringify(resultSchema(turn.role)) },
         turnCommand(this.#config[turn.role]),
         (created) => {
@@ -467,7 +503,29 @@ export class Controller {
     }
   }
 
-  async #notify() {
+  /**
+   * Notifies about this sweep's free disk once while it's below the threshold. Free disk that
+   * wasn't measured leaves the notification as it is.
+   */
+  async #notify(freeBytes: number | null) {
+    const notified = this.#store.housekeeping()?.lowDiskNotifiedAt != null;
+    const low = freeBytes !== null && freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3;
+    if (freeBytes !== null && !low && notified) this.#store.markLowDiskNotified(null);
+    if (low && !notified) {
+      await this.#attempt("notify low disk", async () => {
+        await send(
+          this.#config.notifyUrl,
+          lowDiskNotification(
+            new Date().toISOString(),
+            this.#config.timeZone,
+            freeBytes,
+            this.#config.minFreeDiskGiB,
+          ),
+        );
+        this.#store.markLowDiskNotified(new Date().toISOString());
+        log({ event: "notified", notice: "low-disk", freeBytes });
+      });
+    }
     for (const plan of this.#store.plans()) {
       if (plan.notice === null || plan.notifiedAt !== null || plan.noticeAt === null) continue;
       await this.#attempt(`notify ${plan.repository} ${plan.branch}`, async () => {
@@ -510,6 +568,8 @@ export class Controller {
     }
   }
 }
+
+const housekeepingIntervalMs = 60 * 60_000;
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);

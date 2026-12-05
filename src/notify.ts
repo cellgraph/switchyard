@@ -10,7 +10,7 @@ const headlines: Record<Event, string> = {
   "plan-ready": "Plan ready for review",
 };
 
-export type Notification = { title: string; body: string; url: string };
+export type Notification = { title: string; body: string; url?: string };
 
 /**
  * What the operator sees: when, what happened, and which PR or plan. No IDs or SHAs. (#57)
@@ -22,22 +22,40 @@ export function notification(
   timeZone: string,
   subject: { repository: string; name: string; url: string },
 ): Notification {
-  const time = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  })
-    .format(new Date(at))
-    // en-US separates the date and time with a comma and uses a narrow space before AM/PM.
-    .replace(/ /g, " ");
   return {
     title: headlines[event],
-    body: `${time}\n${subject.repository} ${subject.name}\n${subject.url}`,
+    body: `${localTime(at, timeZone)}\n${subject.repository} ${subject.name}\n${subject.url}`,
     url: subject.url,
   };
+}
+
+/** Tells the operator the agent VM's free disk is below the configured threshold. */
+export function lowDiskNotification(
+  at: string,
+  timeZone: string,
+  freeBytes: number,
+  minFreeDiskGiB: number,
+): Notification {
+  return {
+    title: "Agent VM disk space low",
+    body: `${localTime(at, timeZone)}\n${(freeBytes / 1024 ** 3).toFixed(1)} GiB free, below ${minFreeDiskGiB} GiB`,
+  };
+}
+
+function localTime(at: string, timeZone: string) {
+  return (
+    new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    })
+      .format(new Date(at))
+      // en-US separates the date and time with a comma and uses a narrow space before AM/PM.
+      .replace(/ /g, " ")
+  );
 }
 
 /** Sends a push notification through the exe.dev notify integration. */

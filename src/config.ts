@@ -27,6 +27,10 @@ export type Config = {
   maxRevisions: number;
   /** How increment PRs merge into their plan branch. */
   mergeMethod: MergeMethod;
+  /** Days that finished turn directories and provider session records stay on the agent VM. */
+  retentionDays: number;
+  /** The operator is notified when the agent VM's free disk falls below this. */
+  minFreeDiskGiB: number;
 };
 
 export function loadConfig(path: string): Config {
@@ -100,5 +104,7 @@ export function loadConfig(path: string): Config {
     maxReviews: integer("maxReviews", 1, 6),
     maxRevisions: integer("maxRevisions", 1, 5),
     mergeMethod: mergeMethod as MergeMethod,
+    retentionDays: integer("retentionDays", 1, 14),
+    minFreeDiskGiB: integer("minFreeDiskGiB", 1, 10),
   };
 }

@@ -15,16 +15,15 @@ const rex = new Rex(server);
 const before = await rex.sessions();
 const started = Date.now();
 for (let turn = 1; turn <= Number(count); turn++) {
-  // Far above real turn IDs, so the directories can't collide.
-  const id = 1_000_000_000 + Math.floor(started / 1000) * 1000 + turn;
+  const directory = `switchyard-turn-soak-${started}-${turn}`;
   const { session, block } = await rex.start(
-    id,
+    directory,
     { "prompt.md": "soak\n" },
     "cat prompt.md >output; echo $? >exit",
     () => {},
   );
   while (await rex.running(session, block)) await sleep(250);
-  const files = await rex.collect(id, session, ["exit", "output"]);
+  const files = await rex.collect(directory, session, ["exit", "output"]);
   await rex.kill(session);
   if (files.exit?.trim() !== "0" || files.output !== "soak\n") {
     throw new Error(`Turn ${turn} returned ${JSON.stringify(files)}`);

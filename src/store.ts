@@ -7,6 +7,18 @@ import type { Reason } from "./prompts.ts";
 
 export type RepositoryRecord = { repository: string; sweptAt: string | null; error: string | null };
 
+/** The last retention run on the agent VM. */
+export type Housekeeping = {
+  ranAt: string | null;
+  directories: number;
+  sessionRecords: number;
+  /** The last run's failure, cleared by the next successful run. */
+  error: string | null;
+  failedAt: string | null;
+  /** When the operator was told that free disk is low. Cleared once it isn't. */
+  lowDiskNotifiedAt: string | null;
+};
+
 export type Workflow = {
   repository: string;
   number: number;
@@ -53,6 +65,7 @@ export type TurnRecord = Turn & {
   number: number | null;
   plan: string | null;
   increment: number | null;
+  startedAt: string;
   session: string | null;
   block: string | null;
   error: string | null;
@@ -140,6 +153,15 @@ export class Store {
         result TEXT,
         error TEXT
       );
+      CREATE TABLE IF NOT EXISTS housekeeping (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        ran_at TEXT,
+        directories INTEGER NOT NULL DEFAULT 0,
+        session_records INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        failed_at TEXT,
+        low_disk_notified_at TEXT
+      );
       CREATE TABLE IF NOT EXISTS reviews (
         repository TEXT NOT NULL,
         number INTEGER NOT NULL,
@@ -225,6 +247,50 @@ export class Store {
     const row = this.#db.prepare("SELECT rate_limit, remaining, reset_at FROM rate_limit").get() as
       { rate_limit: number; remaining: number; reset_at: string } | undefined;
     return row ? { limit: row.rate_limit, remaining: row.remaining, resetAt: row.reset_at } : null;
+  }
+
+  housekeeping(): Housekeeping | null {
+    const row = this.#db.prepare("SELECT * FROM housekeeping").get() as
+      Record<string, string | number | null> | undefined;
+    if (row === undefined) return null;
+    return {
+      ranAt: row.ran_at as string | null,
+      directories: row.directories as number,
+      sessionRecords: row.session_records as number,
+      error: row.error as string | null,
+      failedAt: row.failed_at as string | null,
+      lowDiskNotifiedAt: row.low_disk_notified_at as string | null,
+    };
+  }
+
+  recordHousekeeping(run: { directories: number; sessionRecords: number }) {
+    this.#db
+      .prepare(
+        `INSERT INTO housekeeping (id, ran_at, directories, session_records) VALUES (1, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET ran_at = excluded.ran_at,
+           directories = excluded.directories, session_records = excluded.session_records,
+           error = NULL, failed_at = NULL`,
+      )
+      .run(new Date().toISOString(), run.directories, run.sessionRecords);
+  }
+
+  recordHousekeepingError(message: string) {
+    this.#db
+      .prepare(
+        `INSERT INTO housekeeping (id, error, failed_at) VALUES (1, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET error = excluded.error, failed_at = excluded.failed_at`,
+      )
+      .run(message, new Date().toISOString());
+  }
+
+  /** Records when the operator was told that free disk is low, or null once it isn't. */
+  markLowDiskNotified(at: string | null) {
+    this.#db
+      .prepare(
+        `INSERT INTO housekeeping (id, low_disk_notified_at) VALUES (1, ?)
+         ON CONFLICT (id) DO UPDATE SET low_disk_notified_at = excluded.low_disk_notified_at`,
+      )
+      .run(at);
   }
 
   workflows(repository?: string): Workflow[] {
@@ -403,6 +469,7 @@ export class Store {
     reason: Reason;
     attempt: number;
     headSha: string | null;
+    startedAt: string;
     deadline: string;
   }): number {
     const { lastInsertRowid } = this.#db
@@ -420,7 +487,7 @@ export class Store {
         turn.reason,
         turn.attempt,
         turn.headSha,
-        new Date().toISOString(),
+        turn.startedAt,
         turn.deadline,
       );
     return Number(lastInsertRowid);
@@ -459,6 +526,7 @@ export class Store {
       number: row.number as number | null,
       plan: row.plan as string | null,
       increment: row.increment as number | null,
+      startedAt: row.started_at as string,
       role: row.role as Role,
       reason: row.reason as Reason,
       attempt: row.attempt as number,
