@@ -218,7 +218,9 @@ const freeKiB = "df -Pk ~ | awk 'NR == 2 { print $4 }'";
  * records it removed, and the free KiB in the agent's home. Turns ask the CLIs not to persist
  * sessions, but other use of the CLIs on the agent VM still writes them. Claude Code's project
  * memory sits beside its sessions and stays. Codex also indexes its sessions in SQLite, so
- * `codex delete` removes them.
+ * `codex delete` removes them. It deletes every rollout of a session, so a session with a recent
+ * rollout, such as a revert of an old one, stays whole. Codex refuses to delete a session that a
+ * fork still references. The run continues, and once the fork is gone a later run deletes it.
  */
 export function housekeeping(minutes: number, keep: string[]) {
   const skip = keep.map((name) => `! -name ${quote(name)}`).join(" ");
@@ -230,11 +232,12 @@ export function housekeeping(minutes: number, keep: string[]) {
     `r=~/.claude/projects; if [ -d "$r" ]; then ` +
     `records=$(find "$r" -type f -mmin +${minutes} ! -path '*/memory/*' -print -delete | wc -l); ` +
     `find "$r" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
-    `for r in ~/.codex/sessions ~/.codex/archived_sessions; do [ -d "$r" ] || continue; ` +
-    `while IFS= read -r -d '' f; do f=\${f%.jsonl}; codex delete --force "\${f: -36}" >/dev/null; ` +
-    `records=$((records + 1)); done < <(` +
-    `find "$r" -type f -name 'rollout-*.jsonl' -mmin +${minutes} -print0); ` +
-    `find "$r" -mindepth 1 -type d -empty -mmin +${minutes} -delete; done; ` +
+    `c=(); for r in ~/.codex/sessions ~/.codex/archived_sessions; do [ -d "$r" ] && c+=("$r"); done; ` +
+    `if ((\${#c[@]})); then seen=$(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin -${minutes}); ` +
+    `while IFS= read -r -d '' f; do f=\${f%.jsonl}; id=\${f: -36}; [[ $seen == *"$id"* ]] && continue; ` +
+    `seen+=" $id"; if codex delete --force "$id" >/dev/null 2>&1; then records=$((records + 1)); fi; ` +
+    `done < <(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin +${minutes} -print0); ` +
+    `find "\${c[@]}" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
     `echo "$dirs $records $(${freeKiB})"`
   );
 }
