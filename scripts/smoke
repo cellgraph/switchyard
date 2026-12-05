@@ -94,6 +94,17 @@ turn_sessions() {
   rex -S "$label" ls --json | node -p '
     JSON.parse(require("fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label.startsWith("switchyard-turn-")).length'
 }
+# Fails if a finished turn's directory for the fixture still holds anything but the controller's
+# files, or if status doesn't show the agent VM's free disk.
+turns_cleaned() {
+  local left
+  left=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" \
+    "find ~ -mindepth 2 -maxdepth 2 -path '*/switchyard-turn-${repo#*/}-*' ! -name prompt.md \
+      ! -name schema.json ! -name output ! -name stderr ! -name exit ! -name disk")
+  [[ -z $left ]] || { echo "Turn directories still hold clones: $left" >&2; return 1; }
+  on_controller switchyard status | grep -q '^Agent VM: .* free' ||
+    { echo "status doesn't show the agent VM's free disk" >&2; return 1; }
+}
 
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
 interval=$(config sweepIntervalSeconds)
@@ -128,6 +139,7 @@ on_agent reviewed "$repo" "$number" "$ready" "$login"
 on_controller switchyard status
 left=$(turn_sessions)
 ((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
+turns_cleaned
 
 step "PR closes and the controller stops reporting it"
 on_agent close "$repo" "$number" "$branch" "$clone"
@@ -150,6 +162,7 @@ on_agent reviewed-plan "$repo" "$plan_pr" "$plan_head" "$login"
 on_controller switchyard status
 left=$(turn_sessions)
 ((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
+turns_cleaned
 
 step "Plan PR closes, the controller stops reporting the plan, and its branches are deleted"
 on_agent plan-cleanup "$repo" "$plan_branch"

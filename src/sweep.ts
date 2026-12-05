@@ -12,7 +12,7 @@ import type { GitHub, OpenPullRequest } from "./github.ts";
 import { notification, send } from "./notify.ts";
 import { type Increment, incrementBranch, planIncrement, planTitle } from "./plan.ts";
 import { incrementPrompt, prompt } from "./prompts.ts";
-import type { Rex } from "./rex.ts";
+import { type Rex, turnDirectory } from "./rex.ts";
 import type { Plan, Store, TurnRecord, Workflow } from "./store.ts";
 
 /**
@@ -148,6 +148,7 @@ export class Controller {
    */
   async #stop(turn: TurnRecord, reason: string) {
     if (turn.session !== null) await this.#rex.kill(turn.session);
+    await this.#rex.clean(turnDirectory(turn));
     this.#store.finishTurn(turn.id, "unknown", null, reason);
     log({ event: "turn_stopped", turn: turn.id, reason });
   }
@@ -168,7 +169,17 @@ export class Controller {
       return;
     }
     if (await this.#rex.running(turn.session, turn.block)) return;
-    const files = await this.#rex.collect(turn.id, turn.session, ["exit", "output", "stderr"]);
+    // Cleaning first keeps the agent's clones out of the copy back.
+    const directory = turnDirectory(turn);
+    await this.#rex.clean(directory);
+    const files = await this.#rex.collect(directory, turn.session, [
+      "exit",
+      "output",
+      "stderr",
+      "disk",
+    ]);
+    const freeKiB = files.disk?.trim() ?? "";
+    if (/^\d+$/.test(freeKiB)) this.#store.recordAgentDisk(Number(freeKiB) * 1024);
     // Until the session is killed, a failed step here is repeated on the next sweep.
     const [state, result, error] = await this.#outcome(turn, files);
     await this.#rex.kill(turn.session);
@@ -433,13 +444,18 @@ export class Controller {
   }
 
   /** Records a turn and starts it on the agent VM. */
-  async #dispatch(turn: Omit<Parameters<Store["startTurn"]>[0], "deadline">, text: string) {
-    const deadline = new Date(Date.now() + this.#config.turnTimeoutMinutes * 60_000).toISOString();
-    const id = this.#store.startTurn({ ...turn, deadline });
+  async #dispatch(
+    turn: Omit<Parameters<Store["startTurn"]>[0], "startedAt" | "deadline">,
+    text: string,
+  ) {
+    const now = Date.now();
+    const startedAt = new Date(now).toISOString();
+    const deadline = new Date(now + this.#config.turnTimeoutMinutes * 60_000).toISOString();
+    const id = this.#store.startTurn({ ...turn, startedAt, deadline });
     let session: string | null = null;
     try {
       const started = await this.#rex.start(
-        id,
+        turnDirectory({ repository: turn.repository, id, startedAt }),
         { "prompt.md": text, "schema.json": JSON.stringify(resultSchema(turn.role)) },
         turnCommand(this.#config[turn.role]),
         (created) => {

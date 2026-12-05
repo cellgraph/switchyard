@@ -53,6 +53,7 @@ export type TurnRecord = Turn & {
   number: number | null;
   plan: string | null;
   increment: number | null;
+  startedAt: string;
   session: string | null;
   block: string | null;
   error: string | null;
@@ -89,6 +90,11 @@ export class Store {
         rate_limit INTEGER NOT NULL,
         remaining INTEGER NOT NULL,
         reset_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_disk (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        free_bytes INTEGER NOT NULL,
+        measured_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS workflows (
         repository TEXT NOT NULL,
@@ -225,6 +231,19 @@ export class Store {
     const row = this.#db.prepare("SELECT rate_limit, remaining, reset_at FROM rate_limit").get() as
       { rate_limit: number; remaining: number; reset_at: string } | undefined;
     return row ? { limit: row.rate_limit, remaining: row.remaining, resetAt: row.reset_at } : null;
+  }
+
+  /** Records the agent VM's free disk space, as measured when a turn's directory was cleaned. */
+  recordAgentDisk(freeBytes: number) {
+    this.#db
+      .prepare("INSERT OR REPLACE INTO agent_disk (id, free_bytes, measured_at) VALUES (1, ?, ?)")
+      .run(freeBytes, new Date().toISOString());
+  }
+
+  agentDisk(): { freeBytes: number; measuredAt: string } | null {
+    const row = this.#db.prepare("SELECT free_bytes, measured_at FROM agent_disk").get() as
+      { free_bytes: number; measured_at: string } | undefined;
+    return row ? { freeBytes: row.free_bytes, measuredAt: row.measured_at } : null;
   }
 
   workflows(repository?: string): Workflow[] {
@@ -403,6 +422,7 @@ export class Store {
     reason: Reason;
     attempt: number;
     headSha: string | null;
+    startedAt: string;
     deadline: string;
   }): number {
     const { lastInsertRowid } = this.#db
@@ -420,7 +440,7 @@ export class Store {
         turn.reason,
         turn.attempt,
         turn.headSha,
-        new Date().toISOString(),
+        turn.startedAt,
         turn.deadline,
       );
     return Number(lastInsertRowid);
@@ -459,6 +479,7 @@ export class Store {
       number: row.number as number | null,
       plan: row.plan as string | null,
       increment: row.increment as number | null,
+      startedAt: row.started_at as string,
       role: row.role as Role,
       reason: row.reason as Reason,
       attempt: row.attempt as number,
