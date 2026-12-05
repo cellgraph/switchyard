@@ -29,6 +29,7 @@ Normal operation is the expected path plus ordinary retries and restarts. These 
 - a lost or duplicated API response
 - an operator or another tool acting between two reads
 - a fault injected or simulated to reproduce a finding
+- the switch from the previous release: work in flight during the deploy, and old state that the operator migrates or cleans up once
 
 A state that the next sweep or retry corrects is not a defect. Neither is an error the operator sees and resolves by running the command again.
 
@@ -57,8 +58,8 @@ Unneeded mechanism is a blocking finding. This includes new states, flags, table
 
 ### Implementer responsibilities
 
-Fix each blocking finding with the smallest change that removes its trigger, or reply on its thread with reasons when it doesn't meet the blocking rule. If the suggested fix adds mechanism, look for a simpler one and say which you chose. Act on an optional improvement only when it makes the code smaller or simpler. Otherwise leave it without a reply. Escalate tradeoffs that need the operator's judgment.
+Fix each blocking finding with the smallest change that removes its trigger, or reply on its thread with reasons when it doesn't meet the blocking rule. If a finding you declined is raised again, fix it or escalate: don't decline it a second time. If the suggested fix adds mechanism, look for a simpler one and say which you chose. Act on an optional improvement only when it makes the code smaller or simpler. Otherwise leave it without a reply. Escalate tradeoffs that need the operator's judgment.
 
 ### Review progression
 
-Start with a comprehensive review. After a revision, verify the corrections and look for regressions. A substantial revision or a material architectural change may warrant a broader review. In follow-up rounds, report new findings only if they would block. Each revised head still needs its own review evidence.
+Start with a comprehensive review. After a revision, verify the corrections and look for regressions. A substantial revision or a material architectural change may warrant a broader review. In follow-up rounds, report new findings only if they would block. If you don't accept the Implementer's reasons for declining a finding, raise it once more and say why they don't hold. A disagreement that remains goes to the operator. Each revised head still needs its own review evidence.

@@ -38,7 +38,9 @@ const retry =
 const blocking =
   "Normal operation is the expected path plus ordinary retries and restarts. These don't count " +
   "unless they've been seen in practice: a crash at one exact moment, a lost or duplicated API " +
-  "response, an operator or another tool acting between two reads, and a simulated fault. A " +
+  "response, an operator or another tool acting between two reads, a simulated fault, and the " +
+  "switch from the previous release (work in flight during the deploy, and old state the " +
+  "operator migrates or cleans up once). A " +
   "finding blocks only when its trigger occurs in normal operation and the next reconciliation, " +
   "retry or rerun of a command doesn't recover from it. An error the operator sees and fixes by " +
   "running the command again counts as recovered.";
@@ -64,7 +66,7 @@ function reviewer(turn: TurnContext) {
 
 ${planScope("reviewer", turn)}Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${clone} ${untrusted} ${delegation}
 
-If earlier reviews exist, this is a follow-up round. Read them and the replies to their findings. Verify the corrections and look for regressions. Close findings answered with reasons you accept. Raise a finding again, or a new one, only if it would block.
+If earlier reviews exist, this is a follow-up round. Read them and the replies to their findings. Verify the corrections and look for regressions. Close findings answered with reasons you accept. If you don't accept the reasons for declining a finding, raise it once more and say why they don't hold: the Implementer then escalates the disagreement to the operator. Raise a new finding only if it would block.
 
 Report only blocking findings. ${blocking} Reason from the code as it runs: don't build fault injections or simulated API failures to produce a finding.
 
@@ -89,7 +91,7 @@ function implementer(turn: TurnContext) {
   const task =
     turn.reason === "ci"
       ? `The PR's checks failed on head ${turn.headSha}. Read the failing check runs and their logs, then fix the cause.`
-      : `Read the latest review of head ${turn.headSha} and its findings. Fix each blocking finding with the smallest change that removes its trigger, or reply on its comment thread with your reasons when it doesn't meet the blocking rule. ${blocking} If a finding's suggested fix adds mechanism, look for a simpler one and say in your reply which you chose. Act on an optional improvement in the review body only when it makes the code smaller or simpler. Otherwise leave it without a reply.`;
+      : `Read the latest review of head ${turn.headSha} and its findings. Fix each blocking finding with the smallest change that removes its trigger, or reply on its comment thread with your reasons when it doesn't meet the blocking rule. ${blocking} If a finding you declined in an earlier round is raised again, don't decline it a second time: fix it, or reply with the tradeoff and escalate. If a finding's suggested fix adds mechanism, look for a simpler one and say in your reply which you chose. Act on an optional improvement in the review body only when it makes the code smaller or simpler. Otherwise leave it without a reply.`;
   return `You are the Implementer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
 ${planScope("implementer", turn)}${task} ${untrusted} ${delegation}
