@@ -100,7 +100,7 @@ export function statusText(report: ReturnType<typeof status>): string {
       const last = plan.turns.at(-1);
       if (last?.error) lines.push(`    last turn: ${last.error}`);
     }
-    if (repo.workflows.length === 0) lines.push("  no open PRs");
+    if (repo.workflows.length === 0) lines.push("  no PRs to work on");
     for (const workflow of repo.workflows) {
       const turns = workflow.turns.length === 0 ? "" : `, ${workflow.turns.length} turns`;
       lines.push(

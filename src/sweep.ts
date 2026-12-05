@@ -7,7 +7,7 @@ import {
   turnCommand,
 } from "./agents.ts";
 import type { Config } from "./config.ts";
-import { type Action, decide, decidePlan, type PlanAction } from "./decide.ts";
+import { type Action, decide, decidePlan, type PlanAction, workedOn } from "./decide.ts";
 import type { GitHub, OpenPullRequest } from "./github.ts";
 import { lowDiskNotification, notification, send } from "./notify.ts";
 import { type Increment, incrementBranch, planIncrement, planTitle } from "./plan.ts";
@@ -93,8 +93,9 @@ export class Controller {
   }
 
   /**
-   * Reads each enabled repository's open PRs, ends the workflows of closed ones and follows each
-   * plan's PRs. A repository removed from the configuration ends all its workflows, and its
+   * Reads each enabled repository's open PRs, follows each plan's PRs, and ends the workflows of
+   * PRs that closed or that Switchyard no longer works on, such as one whose opt-in label was
+   * removed. A repository removed from the configuration ends all its workflows, and its
    * plans wait until it's enabled again.
    */
   async readRepositories() {
@@ -106,12 +107,10 @@ export class Controller {
     for (const repository of this.#config.repositories) {
       try {
         const pullRequests = await this.#github.openPullRequests(repository);
-        // PRs from forks aren't eligible for the workflow.
-        this.#record(
-          repository,
-          pullRequests.filter((pr) => pr.sameRepository),
-        );
+        // Plans first, so a PR that just became a plan's increment PR, or stopped being one, is
+        // recorded as such in the same sweep.
         await this.#readPlans(repository, pullRequests);
+        this.#record(repository, workedOn(pullRequests, this.#store.plans(repository)));
         this.#open.set(repository, pullRequests);
       } catch (error) {
         this.#store.recordError(repository, message(error));
@@ -122,7 +121,7 @@ export class Controller {
     }
   }
 
-  /** Records a repository's open PRs. Settling stops the running turns of ended workflows. */
+  /** Records the PRs Switchyard works on. Settling stops the running turns of ended workflows. */
   #record(repository: string, pullRequests: OpenPullRequest[]) {
     for (const workflow of this.#store.recordSweep(repository, pullRequests)) {
       log({ event: "workflow_ended", repository, number: workflow.number });

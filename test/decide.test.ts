@@ -7,7 +7,9 @@ import {
   type PlanSituation,
   type Situation,
   type Turn,
+  workedOn,
 } from "../src/decide.ts";
+import type { OpenPullRequest } from "../src/github.ts";
 
 const head = "b".repeat(40);
 const older = "a".repeat(40);
@@ -328,5 +330,45 @@ const planCases: [string, Partial<PlanSituation>, PlanAction][] = [
 describe("decidePlan", () => {
   it.each(planCases)("%s", (_name, situation, expected) => {
     expect(decidePlan({ ...plan, ...situation })).toEqual(expected);
+  });
+});
+
+describe("workedOn", () => {
+  const pr = (fields: Partial<OpenPullRequest>): OpenPullRequest => ({
+    number: 1,
+    url: "https://github.com/o/r/pull/1",
+    headSha: head,
+    head: "feat/x",
+    base: "main",
+    draft: false,
+    sameRepository: true,
+    labels: [],
+    ...fields,
+  });
+  type PlanPrs = Parameters<typeof workedOn>[1][number];
+  const running: PlanPrs = { branch: "plan/009-x", incrementPr: 1, pr: null };
+  const ready: PlanPrs = { branch: "plan/009-x", incrementPr: null, pr: { number: 1 } };
+
+  it.each<[string, Partial<OpenPullRequest>, PlanPrs[], boolean]>([
+    ["an unlabeled PR, such as Dependabot's", { labels: ["dependencies"] }, [], false],
+    ["a PR labeled switchyard", { labels: ["dependencies", "switchyard"] }, [], true],
+    ["a labeled PR from a fork", { labels: ["switchyard"], sameRepository: false }, [], false],
+    [
+      "a plan's current increment PR",
+      { head: "increment/009-x/1", base: "plan/009-x" },
+      [running],
+      true,
+    ],
+    ["its increment PR moved to another base", { base: "main" }, [running], false],
+    ["another plan's increment PR number", { base: "plan/010-y" }, [running], false],
+    ["the plan PR", { head: "plan/009-x" }, [ready], true],
+    [
+      "an increment PR number once the plan PR is open",
+      {},
+      [{ ...running, pr: { number: 2 } }],
+      false,
+    ],
+  ])("%s", (_name, fields, plans, expected) => {
+    expect(workedOn([pr(fields)], plans).length === 1).toBe(expected);
   });
 });
