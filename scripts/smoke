@@ -60,6 +60,26 @@ reported() {
       process.exit(1);
     }' "$repo" "$@" || { (($? == 2)) && exit 1; return 1; }
 }
+# Check that PR NUMBER got one comment starting with TEXT, and still has one after another
+# sweep finished: a sweep reads the repository before it posts comments, so the second sweep to
+# start after the first count begins after the first one finished.
+commented_once() {
+  local number=$1 text=$2 last now sweeps=0 deadline=$((SECONDS + 3 * interval + 60))
+  on_agent commented "$repo" "$number" "$operator" "$text"
+  last=$(swept)
+  until ((sweeps == 2)); do
+    ((SECONDS < deadline)) || { echo "The controller didn't sweep twice" >&2; return 1; }
+    sleep 15
+    now=$(swept)
+    [[ $now == "$last" ]] || { last=$now; sweeps=$((sweeps + 1)); }
+  done
+  on_agent commented "$repo" "$number" "$operator" "$text"
+}
+swept() {
+  on_controller switchyard status --json | node -p '
+    JSON.parse(require("fs").readFileSync(0, "utf8"))
+      .repositories.find((r) => r.repository === process.argv[1]).sweptAt' "$repo"
+}
 # Wait until the controller reports the plan "ready", with its plan-branch PR open and the
 # plan-ready notification recorded as sent, or "ended". Prints the plan PR's number. Fails after MINUTES, or at once if
 # the plan or any PR workflow pauses.
@@ -117,6 +137,7 @@ turns_cleaned() {
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $result-unlabeled $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
 interval=$(config sweepIntervalSeconds)
 login=$(config agentLogin)
+operator=$(config operatorLogin)
 
 step "Agent clones, pushes, opens a labeled PR and an unlabeled one, reviews the first, sees CI pass on its commit, and is refused on main"
 number= unlabeled= plan_started=
@@ -149,6 +170,7 @@ echo "Ready at $ready after $(((SECONDS - start) / 60)) minutes"
 # The planted defect means a ready PR must have been revised.
 [[ $ready != "$head" ]] || { echo "#$number became ready without a revision" >&2; exit 1; }
 on_agent reviewed "$repo" "$number" "$ready" "$login"
+commented_once "$number" "Ready to merge."
 on_controller switchyard status
 left=$(turn_sessions)
 ((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
@@ -176,6 +198,7 @@ plan_pr=$(expect_plan ready 120)
 # notifiedAt is the controller's record that the notification service accepted the message.
 echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the controller recorded the plan-ready notification as sent"
 on_agent plan-done "$repo" "$plan_branch" "$plan_pr" "$login" "$since"
+commented_once "$plan_pr" "Plan ready for review."
 
 step "The plan PR goes through review like any other PR"
 plan_head=$(expect_status "$plan_pr" ready "" 60)

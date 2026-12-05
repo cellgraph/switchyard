@@ -4,7 +4,7 @@
 #        | reviewed REPO PR_NUMBER HEAD LOGIN | unreviewed REPO PR_NUMBER LOGIN
 #        | close REPO PR_NUMBER BRANCH CLONE | plan-check REPO PLAN BRANCH
 #        | plan-done REPO BRANCH PR_NUMBER LOGIN SINCE | reviewed-plan REPO PR_NUMBER HEAD LOGIN
-#        | plan-cleanup REPO BRANCH
+#        | commented REPO PR_NUMBER OPERATOR TEXT | plan-cleanup REPO BRANCH
 set -euo pipefail
 
 # Prints failed if any check run on a commit failed, otherwise pending or passed. None counts as
@@ -167,6 +167,18 @@ JS
     reviews=$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
       --jq "[.[] | select(.user.login == \"$login\" and .commit_id == \"$head\")] | length")
     ((reviews > 0)) || { echo "No review by $login on $head" >&2; exit 1; }
+    ;;
+  commented)
+    # Exactly one comment on the PR mentions the operator with TEXT. The controller posts it at
+    # the end of the sweep that recorded the event, so wait up to five minutes for it.
+    repo=$2 number=$3 operator=$4 text=$5
+    for _ in $(seq 30); do
+      count=$(gh api "repos/$repo/issues/$number/comments?per_page=100" \
+        --jq "[.[] | select(.body | startswith(\"@$operator $text\"))] | length")
+      ((count == 0)) || break
+      sleep 10
+    done
+    ((count == 1)) || { echo "#$number has $count comments starting \"@$operator $text\"" >&2; exit 1; }
     ;;
   plan-cleanup)
     # Closes the plan's open PRs and deletes the plan branch and its increment branches.

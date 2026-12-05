@@ -15,7 +15,9 @@ export type Config = {
   agentRexServer: string;
   /** GitHub login that agent reviews appear under. Only its reviews count as evidence. */
   agentLogin: string;
-  /** IANA time zone for notification times. */
+  /** GitHub login that comments on PRs mention when a PR needs the operator. */
+  operatorLogin: string;
+  /** IANA time zone for notification and status times. */
   timeZone: string;
   reviewer: Agent;
   implementer: Agent;
@@ -81,6 +83,10 @@ export function loadConfig(path: string): Config {
   ) {
     fail("repositories must be a list of OWNER/REPO names");
   }
+  const operatorLogin = text("operatorLogin");
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(operatorLogin)) {
+    fail("operatorLogin must be a GitHub login, without @");
+  }
   const timeZone = text("timeZone");
   try {
     new Intl.DateTimeFormat("en-US", { timeZone });
@@ -95,6 +101,7 @@ export function loadConfig(path: string): Config {
     databasePath: text("databasePath"),
     agentRexServer: text("agentRexServer"),
     agentLogin: text("agentLogin"),
+    operatorLogin,
     timeZone,
     reviewer: agent("reviewer"),
     implementer: agent("implementer"),
