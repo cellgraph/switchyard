@@ -36,7 +36,7 @@ One or two sentences: what the operator can do or see when the plan is done.
 - **Keep operating procedures out.** Deployment steps, operator command sequences, execution IDs and SHAs don't belong in plans. A procedure that runs more than once belongs in a script.
 - **Size increments for one PR.** Each increment should be reviewable on its own and leave the plan branch working.
 - **Edit in place.** To change a plan, edit it on the default branch. Later increments use the new text. History lives in Git.
-- **Review plans for cuts.** Plan review asks one question: is this the smallest plan that reaches the goal? Anything that doesn't serve a Done-when check is a candidate for removal.
+- **Review plans for cuts.** Plan review asks one question: is this the smallest plan that reaches the goal? Anything that doesn't serve a Done-when check is a candidate for removal, and so is anything that builds what the tools or runtime already do natively.
 
 ## After a plan
 

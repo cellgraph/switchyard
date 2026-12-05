@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   parseChecksFailed,
+  parseMergedPullRequests,
   parsePullRequest,
   parsePullRequests,
   parseRepository,
@@ -59,7 +60,19 @@ describe("parseReviews", () => {
         id: 6164297234,
         author: "exe-dev-github-integration[bot]",
         commitId: "9c87347bc2df1afcca1b61a07f60ca9f28118573",
+        body: "Smoke test review.",
       },
+    ]);
+  });
+});
+
+describe("parseMergedPullRequests", () => {
+  it("keeps the merged PRs with their descriptions, oldest first", () => {
+    const closed = { ...merged, number: 70, merged_at: null };
+    const later = { ...merged, number: 80, body: null };
+    expect(parseMergedPullRequests([later, closed, merged])).toEqual([
+      { number: 76, body: merged.body },
+      { number: 80, body: "" },
     ]);
   });
 });

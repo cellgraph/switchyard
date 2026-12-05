@@ -10,7 +10,7 @@ import type { Config } from "./config.ts";
 import { type Action, decide, decidePlan, type PlanAction, workedOn } from "./decide.ts";
 import type { GitHub, OpenPullRequest } from "./github.ts";
 import { comment, type Event, lowDiskNotification, notification, send } from "./notify.ts";
-import { type Increment, incrementBranch, planIncrement, planTitle } from "./plan.ts";
+import { type Increment, incrementBranch, planIncrement, planNotes, planTitle } from "./plan.ts";
 import { incrementPrompt, prompt } from "./prompts.ts";
 import { type Rex, turnDirectory } from "./rex.ts";
 import type { Plan, Store, TurnRecord, Workflow } from "./store.ts";
@@ -401,6 +401,17 @@ export class Controller {
     }
   }
 
+  /** The PRs merged into a plan branch, with their reviews, for the notes for the operator. */
+  async #incrementPullRequests(repository: string, branch: string) {
+    const prs = await this.#github.mergedPullRequests(repository, branch);
+    return Promise.all(
+      prs.map(async (pr) => ({
+        ...pr,
+        reviews: await this.#github.reviews(repository, pr.number),
+      })),
+    );
+  }
+
   /** Opens the plan-branch PR to the default branch, unless an earlier sweep already did. */
   async #finish(plan: Plan, text: string) {
     const { repository, branch, defaultBranch } = plan;
@@ -415,7 +426,8 @@ export class Controller {
         title: planTitle(text) ?? branch,
         body:
           `Runs [${plan.path}](${plan.url}). Switchyard merged each increment into \`${branch}\` ` +
-          `after a clean review. Merging this PR is the operator's decision.`,
+          `after a clean review. Merging this PR is the operator's decision.` +
+          planNotes(await this.#incrementPullRequests(repository, branch)),
       }));
     this.#store.finishPlan(plan, pr);
     log({ event: "plan_ready", repository, plan: plan.path, number: pr.number });

@@ -36,3 +36,39 @@ export function planIncrement(text: string, n: number): Increment | null {
     text: section.join("\n").trim(),
   };
 }
+
+/** The heading agents write notes for the operator under, in a PR description or review body. */
+export const notesHeading = "Notes for the operator";
+
+/**
+ * The text under a `Notes for the operator` heading of any level, up to the next heading of the
+ * same or a higher level. Null if there's none or it's empty.
+ */
+export function operatorNotes(text: string): string | null {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const start = lines.findIndex((line) => /^#{1,6} +notes for the operator\s*$/i.test(line));
+  if (start === -1) return null;
+  const level = /^#+/.exec(lines[start]!)![0].length;
+  const end = lines.slice(start + 1).findIndex((line) => new RegExp(`^#{1,${level}} `).test(line));
+  const notes = lines
+    .slice(start + 1, end === -1 ? undefined : start + 1 + end)
+    .join("\n")
+    .trim();
+  return notes === "" ? null : notes;
+}
+
+/**
+ * The plan PR's section gathering the notes for the operator from its increment PRs'
+ * descriptions and reviews, or "" if they have none.
+ */
+export function planNotes(
+  prs: { number: number; body: string; reviews: { body: string }[] }[],
+): string {
+  const notes = prs.flatMap((pr) =>
+    [pr.body, ...pr.reviews.map((review) => review.body)]
+      .map(operatorNotes)
+      .filter((text) => text !== null)
+      .map((text) => `From #${pr.number}:\n\n${text}`),
+  );
+  return notes.length === 0 ? "" : `\n\n## ${notesHeading}\n\n${notes.join("\n\n")}`;
+}
