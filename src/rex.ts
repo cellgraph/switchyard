@@ -18,6 +18,15 @@ export class Rex {
     this.#server = server;
   }
 
+  /**
+   * Creates a session and returns its ID. Labels are fixed because Rex limits them to 128
+   * characters, and turn directories hold a repository name of up to 100.
+   */
+  async #new(label: string) {
+    return (JSON.parse(await this.#rex("new", label, "--json")) as { session_id: string })
+      .session_id;
+  }
+
   async #rex(...args: string[]): Promise<string> {
     const { stdout } = await run(
       "rex",
@@ -47,9 +56,7 @@ export class Rex {
       for (const [name, content] of Object.entries(files)) {
         await writeFile(join(local, directory, name), content);
       }
-      const session = (
-        JSON.parse(await this.#rex("new", directory, "--json")) as { session_id: string }
-      ).session_id;
+      const session = await this.#new("switchyard-turn");
       created(session);
       // rex cp needs an existing parent, so turn directories live in the agent's home.
       await this.#rex("cp", "-s", session, "-r", join(local, directory), ":");
@@ -117,9 +124,7 @@ export class Rex {
    * turn's may be gone.
    */
   async clean(directory: string) {
-    const session = (
-      JSON.parse(await this.#rex("new", `${directory}-clean`, "--json")) as { session_id: string }
-    ).session_id;
+    const session = await this.#new("switchyard-clean");
     try {
       const keep = kept.map((name) => `! -name ${name}`).join(" ");
       await this.#rex(
@@ -141,31 +146,29 @@ export class Rex {
 
   /** Measures the free disk space in the agent's home, in bytes. */
   async freeDisk(): Promise<number> {
-    const directory = "switchyard-disk";
-    const session = (
-      JSON.parse(await this.#rex("new", directory, "--json")) as { session_id: string }
-    ).session_id;
-    const local = await mkdtemp(join(tmpdir(), "switchyard-"));
+    const session = await this.#new("switchyard-disk");
     try {
-      // rex run doesn't return the command's output, so df writes it to a file to copy back.
-      await this.#rex(
-        "run",
-        "-s",
-        session,
-        "--focus=false",
-        "--wait",
-        "--",
-        "bash",
-        "-c",
-        `set -e; mkdir -p ~/${directory}; ` +
-          `df -Pk ~ | awk 'NR == 2 { print $4 }' >~/${directory}/free`,
-      );
-      await this.#rex("cp", "-s", session, "-r", `:${directory}`, local);
-      const kib = (await readFile(join(local, directory, "free"), "utf8")).trim();
+      const run = JSON.parse(
+        await this.#rex(
+          "run",
+          "-s",
+          session,
+          "--focus=false",
+          "--keep-open",
+          "--wait",
+          "--json",
+          "--",
+          "bash",
+          "-c",
+          "df -Pk ~ | awk 'NR == 2 { print $4 }'",
+        ),
+      ) as { block_ids: string[] };
+      const block = run.block_ids[0];
+      if (block === undefined) throw new Error("Rex created no block for df");
+      const kib = (await this.#rex("capture", "-s", session, "-b", block, "--trim")).trim();
       if (!/^\d+$/.test(kib)) throw new Error(`df reported ${JSON.stringify(kib)} KiB free`);
       return Number(kib) * 1024;
     } finally {
-      await rm(local, { recursive: true, force: true });
       await this.kill(session);
     }
   }

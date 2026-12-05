@@ -92,7 +92,7 @@ plan_reported() {
 }
 turn_sessions() {
   rex -S "$label" ls --json | node -p '
-    JSON.parse(require("fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label.startsWith("switchyard-turn-")).length'
+    JSON.parse(require("fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === "switchyard-turn").length'
 }
 # Fails if the fixture has no finished turn directories, if one still holds anything but the
 # controller's files or lacks the prompt or error file, or if status doesn't show the agent VM's
