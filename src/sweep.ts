@@ -548,12 +548,8 @@ export class Controller {
         });
       }
       if (plan.pr !== null && plan.commentedAt === null) {
-        await this.#comment(
-          repository,
-          plan.pr.number,
-          plan.notice,
-          this.#store.planTurns(plan).at(-1)?.summary ?? null,
-          () => this.#store.markPlanCommented(plan),
+        await this.#comment(repository, plan.pr.number, plan.notice, null, () =>
+          this.#store.markPlanCommented(plan),
         );
       }
     }
@@ -578,7 +574,7 @@ export class Controller {
           repository,
           number,
           notice,
-          this.#store.turns(workflow).at(-1)?.summary ?? null,
+          notice === "blocked" ? (this.#store.turns(workflow).at(-1)?.summary ?? null) : null,
           () => this.#store.markCommented(repository, number),
         );
       }
