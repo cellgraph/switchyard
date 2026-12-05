@@ -76,6 +76,8 @@ export type TurnRecord = Turn & {
   session: string | null;
   block: string | null;
   error: string | null;
+  /** The agent's own summary of a finished turn, such as why it's blocked. */
+  summary: string | null;
 };
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
@@ -578,25 +580,28 @@ export class Store {
     const rows = this.#db
       .prepare(`SELECT * FROM turns WHERE ${where} ORDER BY id`)
       .all(...params) as Record<string, string | number | null>[];
-    return rows.map((row) => ({
-      id: row.id as number,
-      repository: row.repository as string,
-      number: row.number as number | null,
-      plan: row.plan as string | null,
-      increment: row.increment as number | null,
-      startedAt: row.started_at as string,
-      role: row.role as Role,
-      reason: row.reason as Reason,
-      attempt: row.attempt as number,
-      headSha: row.head_sha as string | null,
-      state: row.state as TurnState,
-      deadline: row.deadline as string,
-      session: row.session as string | null,
-      block: row.block as string | null,
-      error: row.error as string | null,
-      outcome:
-        row.result === null ? null : (JSON.parse(row.result as string) as AgentResult).outcome,
-    }));
+    return rows.map((row) => {
+      const result = row.result === null ? null : (JSON.parse(row.result as string) as AgentResult);
+      return {
+        id: row.id as number,
+        repository: row.repository as string,
+        number: row.number as number | null,
+        plan: row.plan as string | null,
+        increment: row.increment as number | null,
+        startedAt: row.started_at as string,
+        role: row.role as Role,
+        reason: row.reason as Reason,
+        attempt: row.attempt as number,
+        headSha: row.head_sha as string | null,
+        state: row.state as TurnState,
+        deadline: row.deadline as string,
+        session: row.session as string | null,
+        block: row.block as string | null,
+        error: row.error as string | null,
+        outcome: result?.outcome ?? null,
+        summary: result?.summary ?? null,
+      };
+    });
   }
 
   /** A workflow's turns since it started or was last resumed. */

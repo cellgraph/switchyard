@@ -46,6 +46,18 @@ describe("comment", () => {
       expect(body).toContain(need);
     },
   );
+
+  it("quotes a blocked agent's reason", () => {
+    const body = comment(
+      "blocked",
+      "octo-op",
+      { repository: "cellgraph/switchyard", number: 56 },
+      "The branch requires signed commits.\nI can't sign.",
+    );
+    expect(body).toContain(
+      "can't go on:\n\n> The branch requires signed commits.\n> I can't sign.\n\nResolve",
+    );
+  });
 });
 
 describe("lowDiskNotification", () => {

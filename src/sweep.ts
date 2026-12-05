@@ -548,8 +548,12 @@ export class Controller {
         });
       }
       if (plan.pr !== null && plan.commentedAt === null) {
-        await this.#comment(repository, plan.pr.number, plan.notice, () =>
-          this.#store.markPlanCommented(plan),
+        await this.#comment(
+          repository,
+          plan.pr.number,
+          plan.notice,
+          this.#store.planTurns(plan).at(-1)?.summary ?? null,
+          () => this.#store.markPlanCommented(plan),
         );
       }
     }
@@ -570,8 +574,12 @@ export class Controller {
         });
       }
       if (workflow.commentedAt === null) {
-        await this.#comment(repository, number, notice, () =>
-          this.#store.markCommented(repository, number),
+        await this.#comment(
+          repository,
+          number,
+          notice,
+          this.#store.turns(workflow).at(-1)?.summary ?? null,
+          () => this.#store.markCommented(repository, number),
         );
       }
     }
@@ -581,12 +589,18 @@ export class Controller {
    * Comments on a PR about an event, mentioning the operator, and records it so that the event
    * gets one comment. A failed comment is tried again on the next sweep.
    */
-  async #comment(repository: string, number: number, event: Event, record: () => void) {
+  async #comment(
+    repository: string,
+    number: number,
+    event: Event,
+    summary: string | null,
+    record: () => void,
+  ) {
     await this.#attempt(`comment on ${repository}#${number}`, async () => {
       await this.#github.comment(
         repository,
         number,
-        comment(event, this.#config.operatorLogin, { repository, number }),
+        comment(event, this.#config.operatorLogin, { repository, number }, summary),
       );
       record();
       log({ event: "commented", repository, number, notice: event });

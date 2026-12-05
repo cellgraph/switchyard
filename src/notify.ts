@@ -13,15 +13,15 @@ const headlines: Record<Event, string> = {
 };
 
 /** What a PR needs from the operator after each event. `resume` is the command that continues it. */
-const needs: Record<Event, (resume: string) => string> = {
+const needs: Record<Event, (resume: string, reason: string | null) => string> = {
   escalated: (resume) =>
     `The Implementer escalated a review finding instead of fixing it. Decide it here, then run \`${resume}\`.`,
   allowance: (resume) =>
     `Review and revision stopped before a clean review with no failed checks. Check the latest review and the checks on its head, decide how to go on, then run \`${resume}\` to continue with fresh counts.`,
   retries: (resume) =>
     `An agent turn failed on every attempt. Check the error in \`switchyard status\`, fix its cause, then run \`${resume}\`.`,
-  blocked: (resume) =>
-    `An agent reported it can't go on. Resolve what blocks it, then run \`${resume}\`.`,
+  blocked: (resume, reason) =>
+    `An agent reported it can't go on${reason ? `:\n\n> ${reason.replace(/\n/g, "\n> ")}\n\n` : ". "}Resolve what blocks it, then run \`${resume}\`.`,
   "plan-ready": () =>
     "Every increment merged into the plan branch after a clean review. Review and test the plan, and merge this PR when you're satisfied. Switchyard never merges it.",
   ready: () =>
@@ -49,15 +49,16 @@ export function notification(
 
 /**
  * The comment that puts a PR in the operator's GitHub notifications: it mentions them and says
- * what the PR needs from them.
+ * what the PR needs from them. `reason` is the last agent turn's summary, which says why it's blocked.
  */
 export function comment(
   event: Event,
   operatorLogin: string,
   pr: { repository: string; number: number },
+  reason: string | null = null,
 ): string {
   const resume = `switchyard resume ${pr.repository}#${pr.number}`;
-  return `@${operatorLogin} ${headlines[event]}. ${needs[event](resume)}`;
+  return `@${operatorLogin} ${headlines[event]}. ${needs[event](resume, reason)}`;
 }
 
 /** Tells the operator the agent VM's free disk is below the configured threshold. */
