@@ -7,6 +7,19 @@ import type { Reason } from "./prompts.ts";
 
 export type RepositoryRecord = { repository: string; sweptAt: string | null; error: string | null };
 
+/** The last retention run on the agent VM, and the free disk it measured afterwards. */
+export type Housekeeping = {
+  ranAt: string | null;
+  directories: number;
+  sessionRecords: number;
+  freeBytes: number | null;
+  /** The last run's failure, cleared by the next successful run. */
+  error: string | null;
+  failedAt: string | null;
+  /** When the operator was told that free disk is low. Cleared once it isn't. */
+  lowDiskNotifiedAt: string | null;
+};
+
 export type Workflow = {
   repository: string;
   number: number;
@@ -141,6 +154,16 @@ export class Store {
         result TEXT,
         error TEXT
       );
+      CREATE TABLE IF NOT EXISTS housekeeping (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        ran_at TEXT,
+        directories INTEGER NOT NULL DEFAULT 0,
+        session_records INTEGER NOT NULL DEFAULT 0,
+        free_bytes INTEGER,
+        error TEXT,
+        failed_at TEXT,
+        low_disk_notified_at TEXT
+      );
       CREATE TABLE IF NOT EXISTS reviews (
         repository TEXT NOT NULL,
         number INTEGER NOT NULL,
@@ -226,6 +249,61 @@ export class Store {
     const row = this.#db.prepare("SELECT rate_limit, remaining, reset_at FROM rate_limit").get() as
       { rate_limit: number; remaining: number; reset_at: string } | undefined;
     return row ? { limit: row.rate_limit, remaining: row.remaining, resetAt: row.reset_at } : null;
+  }
+
+  housekeeping(): Housekeeping | null {
+    const row = this.#db.prepare("SELECT * FROM housekeeping").get() as
+      Record<string, string | number | null> | undefined;
+    if (row === undefined) return null;
+    return {
+      ranAt: row.ran_at as string | null,
+      directories: row.directories as number,
+      sessionRecords: row.session_records as number,
+      freeBytes: row.free_bytes as number | null,
+      error: row.error as string | null,
+      failedAt: row.failed_at as string | null,
+      lowDiskNotifiedAt: row.low_disk_notified_at as string | null,
+    };
+  }
+
+  /** Records a retention run. Free disk at or above the threshold allows a new notification. */
+  recordHousekeeping(run: {
+    directories: number;
+    sessionRecords: number;
+    freeBytes: number;
+    lowDisk: boolean;
+  }) {
+    this.#db
+      .prepare(
+        `INSERT INTO housekeeping (id, ran_at, directories, session_records, free_bytes)
+         VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET ran_at = excluded.ran_at,
+           directories = excluded.directories, session_records = excluded.session_records,
+           free_bytes = excluded.free_bytes, error = NULL, failed_at = NULL,
+           low_disk_notified_at = CASE WHEN ? THEN low_disk_notified_at END`,
+      )
+      .run(
+        new Date().toISOString(),
+        run.directories,
+        run.sessionRecords,
+        run.freeBytes,
+        run.lowDisk ? 1 : 0,
+      );
+  }
+
+  recordHousekeepingError(message: string) {
+    this.#db
+      .prepare(
+        `INSERT INTO housekeeping (id, error, failed_at) VALUES (1, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET error = excluded.error, failed_at = excluded.failed_at`,
+      )
+      .run(message, new Date().toISOString());
+  }
+
+  markLowDiskNotified() {
+    this.#db
+      .prepare("UPDATE housekeeping SET low_disk_notified_at = ? WHERE id = 1")
+      .run(new Date().toISOString());
   }
 
   workflows(repository?: string): Workflow[] {

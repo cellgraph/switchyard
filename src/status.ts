@@ -9,6 +9,8 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
   return {
     rateLimit: store.rateLimit(),
     agentDisk,
+    retentionDays: config.retentionDays,
+    housekeeping: store.housekeeping(),
     repositories: config.repositories.map((name) => ({
       ...store.repository(name),
       plans: store.plans(name).map((plan) => ({
@@ -69,6 +71,18 @@ export function statusText(report: ReturnType<typeof status>): string {
     "freeBytes" in report.agentDisk
       ? `Agent VM: ${(report.agentDisk.freeBytes / 1024 ** 3).toFixed(1)} GiB free`
       : `Agent VM: free disk unknown: ${report.agentDisk.error}`,
+  );
+  const housekeeping = report.housekeeping;
+  const removed =
+    housekeeping?.ranAt == null
+      ? "not run yet"
+      : `${localTime(housekeeping.ranAt)} removed ${housekeeping.directories} turn directories ` +
+        `and ${housekeeping.sessionRecords} session records`;
+  lines.push(
+    `Retention (${report.retentionDays} days): ${removed}` +
+      (housekeeping?.error == null
+        ? ""
+        : ` — failed ${localTime(housekeeping.failedAt!)}: ${housekeeping.error}`),
   );
   for (const repo of report.repositories) {
     const swept = repo.sweptAt === null ? "never swept" : `swept ${localTime(repo.sweptAt)}`;

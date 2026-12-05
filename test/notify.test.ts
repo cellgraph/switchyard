@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { notification } from "../src/notify.ts";
+import { lowDiskNotification, notification } from "../src/notify.ts";
 
 const pr = {
   repository: "cellgraph/switchyard",
@@ -24,6 +24,17 @@ describe("notification", () => {
       title,
       body: `${time}\ncellgraph/switchyard #56\n${pr.url}`,
       url: pr.url,
+    });
+  });
+});
+
+describe("lowDiskNotification", () => {
+  it("says how much is free against the threshold, at the local time", () => {
+    expect(
+      lowDiskNotification("2026-12-05T14:00:00Z", "America/Chicago", 3.25 * 1024 ** 3, 10),
+    ).toEqual({
+      title: "Agent VM disk space low",
+      body: "Dec 5, 8:00 AM CST\n3.3 GiB free, below 10 GiB",
     });
   });
 });
