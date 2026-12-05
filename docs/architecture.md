@@ -63,7 +63,7 @@ The file at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.json`) sets:
 - `agentRexServer`: the agent VM's Rex server, as `rex -S` takes it
 - `agentLogin`: the GitHub login agent reviews appear under
 - `timeZone`: for notification times
-- `reviewer` and `implementer`: each `{"provider": "claude" | "codex", "model": "..."}`
+- `reviewer` and `implementer`: each `{"provider": "claude" | "codex", "model": "...", "effort": "..."}`. `effort` is optional and goes to Claude as `--effort` and to Codex as `model_reasoning_effort`. Without it, the model's default applies.
 - optional limits, with defaults: `maxConcurrentTurns` (2), `turnTimeoutMinutes` (45), `maxAttempts` (3), `maxReviews` (6), `maxRevisions` (5)
 - `mergeMethod`: how increment PRs merge into plan branches, `squash` (default), `merge` or `rebase`
 

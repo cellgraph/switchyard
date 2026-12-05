@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 
 export type Provider = "claude" | "codex";
-export type Agent = { provider: Provider; model: string };
+/** `effort` is passed through to the CLI. Without it, the model's default applies. */
+export type Agent = { provider: Provider; model: string; effort?: string };
 export type MergeMethod = "squash" | "merge" | "rebase";
 
 export type Config = {
@@ -46,14 +47,24 @@ export function loadConfig(path: string): Config {
       : fail(`${key} must be an integer of at least ${min}`);
   };
   const agent = (key: string): Agent => {
-    const field = value[key] as { provider?: unknown; model?: unknown } | undefined;
+    const field = value[key] as
+      { provider?: unknown; model?: unknown; effort?: unknown } | undefined;
     const provider = field?.provider;
     const model = field?.model;
-    return (provider === "claude" || provider === "codex") &&
-      typeof model === "string" &&
-      model !== ""
-      ? { provider, model }
-      : fail(`${key} must be {"provider": "claude" | "codex", "model": "..."}`);
+    const effort = field?.effort;
+    if (
+      !(provider === "claude" || provider === "codex") ||
+      typeof model !== "string" ||
+      model === ""
+    ) {
+      fail(`${key} must be {"provider": "claude" | "codex", "model": "...", "effort"?: "..."}`);
+    }
+    if (effort !== undefined && !(typeof effort === "string" && /^[a-z]+$/.test(effort))) {
+      fail(`${key}.effort must be a level such as "high"`);
+    }
+    const parsed: Agent = { provider: provider as Provider, model: model as string };
+    if (typeof effort === "string") parsed.effort = effort;
+    return parsed;
   };
   const mergeMethod = value.mergeMethod ?? "squash";
   if (mergeMethod !== "squash" && mergeMethod !== "merge" && mergeMethod !== "rebase") {
