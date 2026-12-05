@@ -91,7 +91,7 @@ function implementer(turn: TurnContext) {
   const task =
     turn.reason === "ci"
       ? `The PR's checks failed on head ${turn.headSha}. Read the failing check runs and their logs, then fix the cause.`
-      : `Read the latest review of head ${turn.headSha} and its findings. Fix each blocking finding with the smallest change that removes its trigger, or reply on its comment thread with your reasons when it doesn't meet the blocking rule. ${blocking} If a finding you declined in an earlier round is raised again, don't decline it a second time: fix it, or reply with the tradeoff and escalate. If a finding's suggested fix adds mechanism, look for a simpler one and say in your reply which you chose. Act on an optional improvement in the review body only when it makes the code smaller or simpler. Otherwise leave it without a reply.`;
+      : `Read the latest review of head ${turn.headSha} and its findings. Fix each blocking finding with the smallest change that removes its trigger, or reply on its comment thread with your reasons when it doesn't meet the blocking rule. ${blocking} If a finding you declined in an earlier round is raised again, don't decline it a second time: fix it, or reply with the tradeoff and escalate. If the operator has already decided it on the thread, follow that decision. If a finding's suggested fix adds mechanism, look for a simpler one and say in your reply which you chose. Act on an optional improvement in the review body only when it makes the code smaller or simpler. Otherwise leave it without a reply.`;
   return `You are the Implementer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
 ${planScope("implementer", turn)}${task} ${untrusted} ${delegation}

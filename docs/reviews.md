@@ -58,7 +58,7 @@ Unneeded mechanism is a blocking finding. This includes new states, flags, table
 
 ### Implementer responsibilities
 
-Fix each blocking finding with the smallest change that removes its trigger, or reply on its thread with reasons when it doesn't meet the blocking rule. If a finding you declined is raised again, fix it or escalate: don't decline it a second time. If the suggested fix adds mechanism, look for a simpler one and say which you chose. Act on an optional improvement only when it makes the code smaller or simpler. Otherwise leave it without a reply. Escalate tradeoffs that need the operator's judgment.
+Fix each blocking finding with the smallest change that removes its trigger, or reply on its thread with reasons when it doesn't meet the blocking rule. If a finding you declined is raised again, fix it or escalate: don't decline it a second time. If the operator has already decided it on the thread, follow that decision. If the suggested fix adds mechanism, look for a simpler one and say which you chose. Act on an optional improvement only when it makes the code smaller or simpler. Otherwise leave it without a reply. Escalate tradeoffs that need the operator's judgment.
 
 ### Review progression
 
