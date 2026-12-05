@@ -216,8 +216,9 @@ const freeKiB = "df -Pk ~ | awk 'NR == 2 { print $4 }'";
 /**
  * The script housekeeping runs on the agent VM. It prints the turn directories and session
  * records it removed, and the free KiB in the agent's home. Turns ask the CLIs not to persist
- * sessions, but other use of the CLIs on the agent VM still writes them. Claude Code's project
- * memory sits beside its sessions and stays. Codex also indexes its sessions in SQLite, so
+ * sessions, but other use of the CLIs on the agent VM still writes them. A Claude Code session's
+ * transcript decides its age, because resuming it leaves the files in its directory, such as
+ * tool results, untouched. Codex also indexes its sessions in SQLite, so
  * `codex delete` removes them. It deletes every rollout of a session, so a session with a recent
  * rollout, such as a revert of an old one, stays whole. Codex refuses to delete a session that a
  * fork still references. The run continues, and once the fork is gone a later run deletes it.
@@ -230,7 +231,8 @@ export function housekeeping(minutes: number, keep: string[]) {
     `find ~ -mindepth 1 -maxdepth 1 -type d -name 'switchyard-turn-*' -mmin +${minutes} ` +
     `${skip} -print0); ` +
     `r=~/.claude/projects; if [ -d "$r" ]; then ` +
-    `records=$(find "$r" -type f -mmin +${minutes} ! -path '*/memory/*' -print -delete | wc -l); ` +
+    `while IFS= read -r -d '' f; do rm -rf "$f" "\${f%.jsonl}"; records=$((records + 1)); ` +
+    `done < <(find "$r" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -mmin +${minutes} -print0); ` +
     `find "$r" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
     `c=(); for r in ~/.codex/sessions ~/.codex/archived_sessions; do [ -d "$r" ] && c+=("$r"); done; ` +
     `if ((\${#c[@]})); then seen=$(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin -${minutes}); ` +
