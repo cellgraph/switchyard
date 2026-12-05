@@ -1,6 +1,6 @@
 # Switchyard architecture
 
-[ADR-0008](adr/0008-run-plans-unattended.md) and [ADR-0009](adr/0009-controller-writes-and-repository-rules.md) record the current decisions. [Plan 007](plans/007-unattended-plan-execution.md) rebuilds the controller in increments. Other operating docs describe the previous controller until the plan's cutover.
+[ADR-0008](adr/0008-run-plans-unattended.md) and [ADR-0009](adr/0009-controller-writes-and-repository-rules.md) record the current decisions.
 
 ## Controller
 

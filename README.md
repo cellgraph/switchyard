@@ -1,24 +1,10 @@
 # Switchyard
 
-Switchyard coordinates coding agents through the lifecycle of a software change. Its first workflow is GitHub PR review and revision. Its second runs implementation plans unattended on a plan branch. Switchyard never merges into the default branch.
+Switchyard runs coding agents through the lifecycle of a software change. It reviews and revises GitHub PRs, and runs multi-increment implementation plans unattended on a plan branch, ending in one PR for the operator to review and test. Switchyard never merges into the default branch.
 
-## First milestone
+A controller on one VM sweeps the enabled repositories over GitHub REST and records workflows in SQLite. It runs Codex and Claude Code turns on a separate agent VM through Rex. It notifies the operator only when their judgment is needed.
 
-The accepted design dispatches independent review for eligible PRs in enabled repositories. Agents adjudicate findings and revise the PR when findings or failed required CI need action. Switchyard hands off for human acceptance when review is complete, no blocking findings remain, and required CI passes for the current PR head.
-
-A persistent VM controller uses SQLite and reads GitHub state. Authenticated webhooks and periodic reconciliation keep it current. Agents run through native Codex and Claude Code interfaces on configured, trusted hosts. The operator manages the environments, and agents handle worktrees, validation, commits, pushes and review publication.
-
-## Status and setup
-
-Phase B2 automatically discovers open, non-draft, same-repository PRs in enabled GitHub repositories. A read-only GitHub App observes lifecycle and exact-head CI through startup, periodic sweeps, authenticated webhook signals and operator requests. SQLite retains workflows and evidence references. See the [GitHub App guide](docs/github-app.md), [operating guide](docs/unattended.md) and [review evidence guide](docs/reviews.md).
-
-The [agent CLI](docs/agent-sessions.md) supports explicit local and Rex-placed Codex and Claude Code assignments. The controller owns execution state on its Linux VM and runs remote native turns on a dedicated Linux agent VM. Phase D coordinates autonomous review, adjudication, revisions and human handoff. Use the [approved-plan workflow](docs/approved-plan-workflow.md) to coordinate sequential increments from an operator-approved repository revision.
-
-[ADR-0006](docs/adr/0006-orchestrate-through-native-tools.md) records the accepted architecture, [Plan 003](docs/plans/003-architectural-simplification.md) sequences implementation, and the [architecture overview](docs/architecture.md#current-implementation) describes current behavior.
-
-Development and testing use a separate SQLite database. See the [state model](docs/state-model.md#sqlite-baseline) for database compatibility.
-
-See the [CLI operating guide](docs/cli.md) for local inspection, JSON output, operator actions and Telegram delivery.
+The [architecture overview](docs/architecture.md) describes the controller, its commands, configuration and deployment scripts. [ADR-0008](docs/adr/0008-run-plans-unattended.md) and [ADR-0009](docs/adr/0009-controller-writes-and-repository-rules.md) record the current decisions.
 
 ## Development environment
 
@@ -30,8 +16,6 @@ Install dependencies with `pnpm install`. Run `pnpm format:check`, `pnpm lint`, 
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes. Use semantic commit messages, work on feature branches, and submit pull requests to `main`. Implementation PRs need independent automated agent review and passing required CI on the exact handoff head.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes. Use semantic commit messages, work on feature branches, and submit pull requests to `main`.
 
 Switchyard is licensed under the [MIT License](LICENSE).
-
-See [autonomous PR workflow operation](docs/autonomous-pr-workflow.md) for named roles, CLI inspection and controller cutover.
