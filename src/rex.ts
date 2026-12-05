@@ -18,6 +18,15 @@ export class Rex {
     this.#server = server;
   }
 
+  /**
+   * Creates a session and returns its ID. Labels are fixed because Rex limits them to 128
+   * characters, and turn directories hold a repository name of up to 100.
+   */
+  async #new(label: string) {
+    return (JSON.parse(await this.#rex("new", label, "--json")) as { session_id: string })
+      .session_id;
+  }
+
   async #rex(...args: string[]): Promise<string> {
     const { stdout } = await run(
       "rex",
@@ -31,26 +40,23 @@ export class Rex {
   }
 
   /**
-   * Starts a turn and returns its session and block. Files land in ~/switchyard-turn-ID.
-   * `created` receives the session as soon as it exists, so the caller can record it before
-   * anything else can fail.
+   * Starts a turn and returns its session and block. Files land in ~/DIRECTORY, a name from
+   * turnDirectory. `created` receives the session as soon as it exists, so the caller can
+   * record it before anything else can fail.
    */
   async start(
-    id: number,
+    directory: string,
     files: Record<string, string>,
     command: string,
     created: (session: string) => void,
   ) {
-    const directory = `switchyard-turn-${id}`;
     const local = await mkdtemp(join(tmpdir(), "switchyard-"));
     try {
       await mkdir(join(local, directory));
       for (const [name, content] of Object.entries(files)) {
         await writeFile(join(local, directory, name), content);
       }
-      const session = (
-        JSON.parse(await this.#rex("new", directory, "--json")) as { session_id: string }
-      ).session_id;
+      const session = await this.#new("switchyard-turn");
       created(session);
       // rex cp needs an existing parent, so turn directories live in the agent's home.
       await this.#rex("cp", "-s", session, "-r", join(local, directory), ":");
@@ -94,8 +100,7 @@ export class Rex {
    * Copies the turn's files back through its session. A file the turn didn't write is null. If
    * Rex lost the session, every file is null and the turn is retried. (ADR-0008)
    */
-  async collect(id: number, session: string, names: string[]) {
-    const directory = `switchyard-turn-${id}`;
+  async collect(directory: string, session: string, names: string[]) {
     const local = await mkdtemp(join(tmpdir(), "switchyard-"));
     try {
       try {
@@ -110,6 +115,61 @@ export class Rex {
       return files;
     } finally {
       await rm(local, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Removes everything in a turn's directory except the files the controller wrote or reads,
+   * so the agent's clones don't fill the disk. It runs in a session of its own, because the
+   * turn's may be gone.
+   */
+  async clean(directory: string) {
+    const session = await this.#new("switchyard-clean");
+    try {
+      const keep = kept.map((name) => `! -name ${name}`).join(" ");
+      await this.#rex(
+        "run",
+        "-s",
+        session,
+        "--focus=false",
+        "--wait",
+        "--",
+        "bash",
+        "-c",
+        `set -e; d=~/${directory}; [ -d "$d" ] || exit 0; ` +
+          `find "$d" -mindepth 1 -maxdepth 1 ${keep} -exec rm -rf {} +`,
+      );
+    } finally {
+      await this.kill(session);
+    }
+  }
+
+  /** Measures the free disk space in the agent's home, in bytes. */
+  async freeDisk(): Promise<number> {
+    const session = await this.#new("switchyard-disk");
+    try {
+      const run = JSON.parse(
+        await this.#rex(
+          "run",
+          "-s",
+          session,
+          "--focus=false",
+          "--keep-open",
+          "--wait",
+          "--json",
+          "--",
+          "bash",
+          "-c",
+          "df -Pk ~ | awk 'NR == 2 { print $4 }'",
+        ),
+      ) as { block_ids: string[] };
+      const block = run.block_ids[0];
+      if (block === undefined) throw new Error("Rex created no block for df");
+      const kib = (await this.#rex("capture", "-s", session, "-b", block, "--trim")).trim();
+      if (!/^\d+$/.test(kib)) throw new Error(`df reported ${JSON.stringify(kib)} KiB free`);
+      return Number(kib) * 1024;
+    } finally {
+      await this.kill(session);
     }
   }
 
@@ -129,6 +189,19 @@ export class Rex {
     };
     return listing.sessions.map((session) => session.label);
   }
+}
+
+/** The files a turn's directory keeps after cleaning. */
+const kept = ["prompt.md", "schema.json", "output", "stderr", "exit"];
+
+/**
+ * A turn's directory on the agent VM. Its start time keeps the name unused even when turn IDs
+ * start again with a rebuilt database.
+ */
+export function turnDirectory(turn: { repository: string; id: number; startedAt: string }) {
+  const name = turn.repository.split("/")[1];
+  const stamp = turn.startedAt.replace(/[-:]|\.\d+/g, "");
+  return `switchyard-turn-${name}-${turn.id}-${stamp}`;
 }
 
 function notFound(error: unknown) {

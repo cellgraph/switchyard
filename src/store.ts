@@ -53,6 +53,7 @@ export type TurnRecord = Turn & {
   number: number | null;
   plan: string | null;
   increment: number | null;
+  startedAt: string;
   session: string | null;
   block: string | null;
   error: string | null;
@@ -403,6 +404,7 @@ export class Store {
     reason: Reason;
     attempt: number;
     headSha: string | null;
+    startedAt: string;
     deadline: string;
   }): number {
     const { lastInsertRowid } = this.#db
@@ -420,7 +422,7 @@ export class Store {
         turn.reason,
         turn.attempt,
         turn.headSha,
-        new Date().toISOString(),
+        turn.startedAt,
         turn.deadline,
       );
     return Number(lastInsertRowid);
@@ -459,6 +461,7 @@ export class Store {
       number: row.number as number | null,
       plan: row.plan as string | null,
       increment: row.increment as number | null,
+      startedAt: row.started_at as string,
       role: row.role as Role,
       reason: row.reason as Reason,
       attempt: row.attempt as number,

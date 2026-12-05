@@ -37,7 +37,7 @@ The controller only merges into plan branches, and never merges the default bran
 
 ### Turns
 
-A turn runs `claude -p` or `codex exec` with JSON output on the agent VM through Rex, as configured for each role. The controller creates a Rex session, copies the prompt and result schema into `~/switchyard-turn-ID`, runs the CLI in a block, and copies the directory back once the block has closed. Then it kills the session. Turn directories stay on the agent VM until [Plan 008](plans/008-agent-vm-housekeeping.md) adds retention. A turn past `turnTimeoutMinutes` is killed and counts as unknown. At most `maxConcurrentTurns` run at once.
+A turn runs `claude -p` or `codex exec` with JSON output on the agent VM through Rex, as configured for each role. The controller creates a Rex session, copies the prompt and result schema into `~/switchyard-turn-REPO-ID-TIME`, runs the CLI in a block, and copies the directory back once the block has closed. Then it kills the session. The start time in the name keeps it unused after a rebuilt database starts turn IDs again. The prompts tell agents to clone inside that directory. When a turn ends, in a session of its own, the controller removes everything in the directory except `prompt.md`, `schema.json`, `output`, `stderr` and `exit`. Those files stay on the agent VM until [Plan 008](plans/008-agent-vm-housekeeping.md) adds retention. `status` measures the agent VM's free disk space through Rex each time it runs. A turn past `turnTimeoutMinutes` is killed and counts as unknown. At most `maxConcurrentTurns` run at once.
 
 ### GitHub rate limit
 
@@ -45,15 +45,15 @@ The controller's integration and the agents' integrations act as one GitHub App 
 
 ## Commands
 
-| Command                                  | Effect                                                                               |
-| ---------------------------------------- | ------------------------------------------------------------------------------------ |
-| `switchyard serve`                       | Sweep repeatedly                                                                     |
-| `switchyard reconcile`                   | Read the enabled repositories once and print status, without turns                   |
-| `switchyard status [--json]`             | Rate limit, last sweep, each plan's progress, and each PR's workflow state and turns |
-| `switchyard resume OWNER/REPO#N`         | Continue a paused workflow with fresh review, revision and retry counts              |
-| `switchyard plan start OWNER/REPO PATH`  | Create the plan branch from the default branch and run the plan at PATH              |
-| `switchyard plan resume OWNER/REPO PATH` | Continue a paused plan with fresh retry counts                                       |
-| `switchyard plan stop OWNER/REPO PATH`   | Stop running a plan, leaving its branches and PRs on GitHub                          |
+| Command                                  | Effect                                                                                                   |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `switchyard serve`                       | Sweep repeatedly                                                                                         |
+| `switchyard reconcile`                   | Read the enabled repositories once and print status, without turns                                       |
+| `switchyard status [--json]`             | Rate limit, agent VM free disk, last sweep, each plan's progress, and each PR's workflow state and turns |
+| `switchyard resume OWNER/REPO#N`         | Continue a paused workflow with fresh review, revision and retry counts                                  |
+| `switchyard plan start OWNER/REPO PATH`  | Create the plan branch from the default branch and run the plan at PATH                                  |
+| `switchyard plan resume OWNER/REPO PATH` | Continue a paused plan with fresh retry counts                                                           |
+| `switchyard plan stop OWNER/REPO PATH`   | Stop running a plan, leaving its branches and PRs on GitHub                                              |
 
 ## Configuration
 
@@ -78,9 +78,9 @@ These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH w
 - `scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO` needs the two-increment plan `docs/plans/001-statistics.md` on the fixture's default branch:
   1. An agent opens a PR with a planted defect, sees the fixture's CI pass on its commit, and is refused on the default branch.
   2. The controller reports the PR at its head.
-  3. Review and revision bring it to a new, ready head, where the defect is fixed and no check failed. GitHub shows an agent review of that head, and no turn sessions are left in Rex.
+  3. Review and revision bring it to a new, ready head, where the defect is fixed and no check failed. GitHub shows an agent review of that head, no turn sessions are left in Rex, the fixture's turn directories hold no clones, and `status` shows the agent VM's free disk.
   4. After the PR closes, the controller stops reporting it.
   5. `plan start` runs the plan to a plan-branch PR, and the controller records the plan-ready notification as sent. Each increment's PR from this run merged into the plan branch after an agent review of its merged head. The plan branch's code does what the plan asks and passes `node --test`.
-  6. The plan-branch PR reaches a ready head with an agent review, and stays open. No turn sessions are left in Rex.
+  6. The plan-branch PR reaches a ready head with an agent review, and stays open. No turn sessions are left in Rex, and the turn directories hold no clones.
   7. The test closes the plan's PRs and deletes its branches, and the controller stops reporting the plan. If the test fails, it stops the plan and cleans up the same way.
 - `node scripts/rex-soak.ts REX_SERVER [COUNT]` runs 100 no-op turns through the controller's Rex runner and checks that the agent's Rex server ends with the sessions it started with.
