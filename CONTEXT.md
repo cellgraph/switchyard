@@ -14,6 +14,10 @@ Switchyard enrolls every open, same-repository PR in an enabled repository, whoe
 
 An agent Reviewer reviews each new head. An agent Implementer fixes blocking findings or replies with reasons, and fixes failed checks. Agents publish reviews and replies on GitHub and do all implementation, validation, commits and pushes. A PR is ready when the latest agent review of its head is clean and no check on that head failed. Review and revision are bounded. Switchyard merges increment PRs into plan branches and never merges into the default branch.
 
+## Delegation
+
+Within a turn, an agent may use its provider's native subagents. An agent doesn't start other agents itself, such as by running `codex` or `claude` from the shell. Independent reviews and specialist work are separate Switchyard assignments.
+
 ## Engineering principles
 
 - Prefer the simplest solution that satisfies a demonstrated orchestration requirement. Use native tools and concrete software development workflows.
