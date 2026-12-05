@@ -18,6 +18,7 @@ describe("housekeeping", () => {
     write("switchyard-turn-running/output");
     write(".claude/projects/p/session.jsonl");
     write(".claude/projects/p/session/tool-results/old.txt");
+    write(".claude/projects/p/moved.jsonl.superseded-1700000000000");
     write(".claude/projects/p/resumed/tool-results/old.txt");
     writeFileSync(join(home, ".claude/projects/p/resumed.jsonl"), "");
     write(".claude/projects/p/memory/MEMORY.md");
@@ -31,12 +32,15 @@ describe("housekeeping", () => {
       encoding: "utf8",
     });
 
-    expect(output).toMatch(/^1 1 \d+\n$/);
+    expect(output).toMatch(/^1 2 \d+\n$/);
     expect(existsSync(join(home, "switchyard-turn-old"))).toBe(false);
     expect(existsSync(join(home, "switchyard-turn-running"))).toBe(true);
     expect(existsSync(join(home, "switchyard-turn-new"))).toBe(true);
     expect(existsSync(join(home, ".claude/projects/p/session.jsonl"))).toBe(false);
     expect(existsSync(join(home, ".claude/projects/p/session"))).toBe(false);
+    expect(existsSync(join(home, ".claude/projects/p/moved.jsonl.superseded-1700000000000"))).toBe(
+      false,
+    );
     expect(existsSync(join(home, ".claude/projects/p/resumed/tool-results/old.txt"))).toBe(true);
     expect(existsSync(join(home, ".claude/projects/p/memory/MEMORY.md"))).toBe(true);
   });

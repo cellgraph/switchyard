@@ -232,7 +232,7 @@ export function housekeeping(minutes: number, keep: string[]) {
     `${skip} -print0); ` +
     `r=~/.claude/projects; if [ -d "$r" ]; then ` +
     `while IFS= read -r -d '' f; do rm -rf "$f" "\${f%.jsonl}"; records=$((records + 1)); ` +
-    `done < <(find "$r" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -mmin +${minutes} -print0); ` +
+    `done < <(find "$r" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl*' -mmin +${minutes} -print0); ` +
     `find "$r" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
     `c=(); for r in ~/.codex/sessions ~/.codex/archived_sessions; do [ -d "$r" ] && c+=("$r"); done; ` +
     `if ((\${#c[@]})); then seen=$(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin -${minutes}); ` +
