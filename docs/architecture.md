@@ -1,58 +1,86 @@
 # Switchyard architecture
 
-[ADR-0006](adr/0006-orchestrate-through-native-tools.md) records the accepted architecture. [Plan 003](plans/003-architectural-simplification.md) sequences the replacement. Phase B2 implements repository discovery and shared reconciliation. Phase C2 adds explicit remote native execution and recovery. Phase D coordinates the autonomous PR loop through those paths.
+[ADR-0008](adr/0008-run-plans-unattended.md) and [ADR-0009](adr/0009-controller-writes-and-repository-rules.md) record the current decisions.
 
-## Accepted direction
+## Controller
 
-A persistent TypeScript controller on a VM uses SQLite for workflow state, execution records and operator decisions. Execution and session management, explicit placement, history and operator operations are reusable by software development workflows that may have no PR. The first workflow applies concrete PR review and revision policy.
+One Node.js process on the controller VM, run by systemd as `switchyard serve`. It needs no build step: Node.js runs the TypeScript sources directly.
 
-- **GitHub observation.** Authenticated webhooks signal that state may have changed. Startup, notifications, periodic sweeps and explicit operator requests share one read-only reconciler. GitHub owns PR state, review content and CI results. Durable initiation and execution records prevent duplicate work. Webhook deliveries are transient.
-- **Native execution.** The Codex SDK and Claude Code CLI use a narrow start and resume contract in persistent, trusted environments configured by the operator. Workflows own assignments and result validation. The shared execution subsystem accepts assignment identifiers, prompts and optional response schemas, and reports results and cancellation outcomes independently of workflow policy. Native runtimes retain conversation history. Agents and hosts manage worktrees, Git, permissions, credentials and external identity.
-- **PR workflow.** Enabled repositories automatically enroll open, non-draft, same-repository PRs, including those created by people and independent agents. Switchyard dispatches the Reviewer, Adjudicator and Implementer as needed. Agents publish reviews and dispositions, create issues for deferred findings, and implement, validate, commit and push revisions. The controller verifies structured metadata against GitHub. Required CI failures and accepted findings use the same bounded revision path.
-- **Handoff and recovery.** Require completed review and passing required CI at the current head, with no unresolved blocking findings. Rejected or deferred findings can satisfy the review gate on unchanged code. A new head invalidates earlier readiness evidence. Reconcile established outcomes, retry known non-execution within limits, and pause on uncertainty. The CLI exposes durable attention requests and operator controls. Merge remains a human decision.
-- **Placement.** Named agents specify their provider, invocation context and local or Rex placement. The controller on `switchyard-controller.exe.xyz` reaches the Rex Unix socket on `switchyard-agent.exe.xyz` through SSH. A host unavailable before dispatch leaves a known non-execution that can be retried explicitly. Fixtures and standalone local execution support local development.
+Every `sweepIntervalSeconds`, a sweep:
 
-## Current implementation
+1. Lists open PRs in each enabled repository with one GitHub REST request. Each open, same-repository PR has a workflow, including a plan-branch PR. The workflow ends when its PR closes or its repository is no longer enabled. The sweep also matches each plan to its increment PR.
+2. Stops the running turns of ended workflows and plans, and settles turns whose Rex block has closed. It copies the turn's output back, parses it, and for a Reviewer checks that GitHub shows the named review by `agentLogin` on the commit it names.
+3. Takes each workflow's next step, then each plan's. Two pure functions in `src/decide.ts` choose them: `decide` for a PR and `decidePlan` for a plan.
+4. Sends notifications for newly paused workflows and plans, and for plans ready for review.
 
-| Area                      | Available behavior                                                                                                                                                                                  |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub observation        | The read-only App lists open PRs in explicitly enabled repositories. Individual PR reads determine lifecycle and eligibility. Startup, webhook, periodic and operator requests use the same worker. |
-| Workflow state            | SQLite retains workflow IDs, history and exact-head checks. Durable generations guard overlapping observations. A final PR read confirms eligibility and head before evidence is applied.           |
-| Operator visibility       | Status shows process state, pass results, PR heads, GitHub lifecycle and durable holds. A hold prevents active coordination while lifecycle observation can continue.                               |
-| Review evidence           | SQLite records exact-head review and finding metadata with GitHub references. The autonomous workflow verifies review and disposition references against GitHub before advancing.                   |
-| Explicit native execution | The Codex SDK and Claude Code CLI start or continue sessions locally or through a Rex-launched executor.                                                                                            |
+Every step commits as it goes. SIGTERM ends the process, and the next start continues from GitHub and the recorded turns.
 
-```mermaid
-flowchart LR
-    Start[Startup] --> Observe[Reconciliation pass]
-    Timer[Periodic sweep] --> Observe
-    Operator[Operator sweep] --> Observe
-    Webhook[Authenticated webhook] --> Hints[Coalesced repository and PR hints]
-    Hints --> Observe
-    Observe --> Discovery[Open PR discovery]
-    Discovery --> Detail[Individual PR and exact-head CI reads]
-    Observe --> Detail
-    Detail --> Apply[Guarded SQLite workflow update]
-    Apply --> Coordinate[Corroborate and coordinate roles]
-    Coordinate --> Observe
-```
+### PR workflow
 
-An open listing supplies candidates. A full sweep also reads tracked PRs individually, so an absent entry does not establish closure. A PR-specific hint can go straight to the individual read. A repository hint requests discovery and tracked PR observation. Signals arriving during an active pass can request another pass. Startup and periodic sweeps recover lost signals. The SQLite delivery inbox, claims and replay machinery were removed. [GitHub App setup](github-app.md) · [Operating guide](unattended.md) · [Workflow state](state-model.md)
+A PR is ready when the latest agent review of its head is clean and no check run on that head has failed. Pending or absent checks don't hold it back. The repository's own rules decide whether a merge waits for them. The Reviewer reviews each new head, and again after every Implementer turn. The Implementer fixes findings or replies with reasons, and fixes failed checks. Only the Reviewer clears a finding. Drafts wait. The turn prompts carry the blocking rule from the [review guide](reviews.md) in their own text, because a target repository may not have that guide: the Reviewer posts only findings whose trigger occurs in normal operation and that reconciliation, retry or a rerun doesn't recover from, plus at most three optional improvements in the review body. The Implementer fixes each blocking finding with the smallest change that removes its trigger.
 
-### Execution and persistence
+A failed, unknown or timed-out turn on an unchanged head is retried as a fresh attempt, whose prompt asks the agent to check for earlier partial work. A workflow pauses, and the operator is notified, when an Implementer escalates a finding, an agent reports it is blocked, the review or revision allowance is used up, or a turn's attempts are used up. `switchyard resume` continues it with fresh counts.
 
-A session records its optional logical agent name, provider, placement, working directory, optional model and native config directory, and native ID once available. Continuation reuses the stored placement and invocation context. Each execution attempt records its own ID and assignment ID, refers to one session, and records its claim, terminal status and diagnostic when applicable. A session can serve several assignments. Independent sessions can run in the same database, including without any PR records.
+### Plans
 
-Logical agent identity, native session identity, execution identity and external attribution serve different purposes. The execution tables track native session references and individual execution attempts. Concrete workflows own assignment lifecycle. The five execution states support dispatch, known non-execution, completion, failure and uncertainty.
+`switchyard plan start OWNER/REPO docs/plans/NAME.md` reads the plan from the default branch and creates `plan/NAME` from the default branch's head. If `plan/NAME` already exists, from an earlier run or a start that failed after creating it, the command refuses and says to delete the branch with `git push origin --delete` and run it again. Then each sweep runs the plan's increments in order:
 
-Switchyard commits an execution's intent and claim in one SQLite transaction before invoking an adapter or contacting Rex. A new attempt for the same assignment requires known non-execution of earlier attempts. A running or uncertain execution holds its session. Local runs execute in the standalone CLI process. Their results return to the requesting caller.
+1. When an increment starts, the controller reads the plan file from the default branch again and finds the increment's `### N. Title` section. An Implementer turn gets that text and opens a PR from `increment/NAME/N` against the plan branch. A retry reuses that branch and its open PR.
+2. The open same-repository PR from `increment/NAME/N` against the plan branch is the increment's PR. A PR from any other branch, such as a leftover duplicate from an earlier increment, is an ordinary PR and never merges. It goes through the PR workflow above. The Reviewer's and Implementer's prompts name the plan file on the default branch and the increment, whose Goal and Done-when checks are the requirements. The Implementer replies that a finding asking for more is out of scope.
+3. When it's ready, the controller merges it into the plan branch with `mergeMethod`, pinned to the reviewed head. If GitHub refuses, for example because the repository requires checks that haven't passed, the next sweep tries again.
+4. Once the increment PR has merged, the next increment starts. An increment PR closed without merging starts its increment again.
+5. When the plan file has no next increment, the controller opens a PR from the plan branch to the default branch and notifies the operator. That PR goes through the PR workflow too, reviewed against the whole plan, and becomes ready but never merges. The plan ends when it closes.
 
-For Rex placement, the claim includes a unique attempt key independent of the execution ID. The controller transfers a private request into the attempt directory with `rex cp` and uses `rex run` to start a fresh Node process. The executor claims the directory once, then publishes the Rex block ID, the native session reference when available and the final result through atomic file replacement. The controller reconciles those files with the claim. SQLite stores their correlation and a final digest for repeat reads. Native conversation history stays in the native profile. The agent VM has no Switchyard SQLite state.
+An increment's start turn is retried like any other turn. The plan pauses, and the operator is notified, when the turn's attempts are used up or the Implementer reports it is blocked. A start turn that succeeds without an open increment PR counts as a failed attempt. `switchyard plan resume` continues a paused plan. `switchyard plan stop` forgets a plan and stops its running turn, and leaves its branches and PRs on GitHub. An open increment PR then continues as an ordinary PR: it's reviewed and revised, but never merged. Close it to stop that.
 
-A live Rex block is evidence of a running process. Its exit status or a missing acknowledgement can leave the native outcome unknown. After controller restart, explicit recovery and inspection reconcile existing attempts without launching them. Controller shutdown drains coordination under a deadline and leaves native turns running. An explicit interrupt targets the correlated Rex block, and later evidence may establish process exit and a native outcome separately. [Execution operating guide](agent-sessions.md) · [C1 spike](rex-execution-spike.md)
+The controller only merges into plan branches, and never merges the default branch into a plan branch. A ruleset keeps apps off the default branch. The controller checks an increment PR's base before it asks GitHub to merge, but GitHub merges into the PR's base at the time of the request. If someone retargets the PR to the default branch in between, only the ruleset refuses the merge, so the ruleset is part of this guarantee. The next sweep sees the new base and stops treating the PR as an increment PR.
 
-[Phase A3 verification](native-execution-verification.md) identified an uncaught SDK error that can kill the Node process hosting a Codex turn. The C2 executor confines that crash to the Rex child on the agent VM. The controller's claim remains durable and held when the child exits without a result. [Autonomous role dispatch](autonomous-pr-workflow.md) requires Rex to preserve that process boundary.
+### Turns
 
-### Review evidence
+A turn runs `claude -p` or `codex exec` with JSON output on the agent VM through Rex, as configured for each role. The controller creates a Rex session, copies the prompt and result schema into `~/switchyard-turn-ID`, runs the CLI in a block, and copies the directory back once the block has closed. Then it kills the session. Turn directories stay on the agent VM until [Plan 008](plans/008-agent-vm-housekeeping.md) adds retention. A turn past `turnTimeoutMinutes` is killed and counts as unknown. At most `maxConcurrentTurns` run at once.
 
-A review row associates a workflow and exact commit with a native GitHub review ID and completion metadata. Finding rows reference native review comments and can record an accept, reject, defer or escalate disposition, a reference to the published reasoning, an issue reference for deferral and a claimed resolving SHA for an accepted finding. Substantive content lives on GitHub. Phase D keeps assignment reservations and normalized claims alongside those references. GitHub evidence is refreshed before handoff and after restart. [Review evidence and inspection](reviews.md)
+### GitHub rate limit
+
+The controller's integration and the agents' integrations act as one GitHub App installation, so they share its hourly limit. The controller records the remaining count from every response and shows it in `status`. A whole smoke run, with three turns, used 22 requests, so nothing holds work back for the limit. A failed request is retried on the next sweep, and a turn that keeps failing pauses its workflow. A sweep reads checks only for PRs whose head has a clean review, once each sweep, because a rerun job can change a head's result. A plan reads its plan file when an increment starts, and reads a PR when its increment PR leaves the open list.
+
+## Commands
+
+| Command                                  | Effect                                                                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ |
+| `switchyard serve`                       | Sweep repeatedly                                                                     |
+| `switchyard reconcile`                   | Read the enabled repositories once and print status, without turns                   |
+| `switchyard status [--json]`             | Rate limit, last sweep, each plan's progress, and each PR's workflow state and turns |
+| `switchyard resume OWNER/REPO#N`         | Continue a paused workflow with fresh review, revision and retry counts              |
+| `switchyard plan start OWNER/REPO PATH`  | Create the plan branch from the default branch and run the plan at PATH              |
+| `switchyard plan resume OWNER/REPO PATH` | Continue a paused plan with fresh retry counts                                       |
+| `switchyard plan stop OWNER/REPO PATH`   | Stop running a plan, leaving its branches and PRs on GitHub                          |
+
+## Configuration
+
+The file at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.json`) sets:
+
+- `githubApiUrl`, `notifyUrl`, `repositories`, `sweepIntervalSeconds`, `databasePath`
+- `agentRexServer`: the agent VM's Rex server, as `rex -S` takes it
+- `agentLogin`: the GitHub login agent reviews appear under
+- `timeZone`: for notification times
+- `reviewer` and `implementer`: each `{"provider": "claude" | "codex", "model": "..."}`
+- optional limits, with defaults: `maxConcurrentTurns` (2), `turnTimeoutMinutes` (45), `maxAttempts` (3), `maxReviews` (6), `maxRevisions` (5)
+- `mergeMethod`: how increment PRs merge into plan branches, `squash` (default), `merge` or `rebase`
+
+The controller holds no GitHub credential. It reaches GitHub through `githubApiUrl`, with write access for creating plan branches, merging increment PRs and opening plan-branch PRs.
+
+## Scripts
+
+These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH with passwordless sudo. Values for a particular environment, and the script that creates its VMs, live in `switchyard-infra`.
+
+- `scripts/deploy HOST COMMIT CONFIG_JSON` installs the pinned Node.js and pnpm, and the Rex command without starting a Rex server. It copies the commit with `git archive`, installs its dependencies from a store shared by all releases, and restarts the service. It prints the SSH key the controller uses to reach the agent VM, which the environment must authorize. It fails unless a read of the repositories succeeds afterwards.
+- `scripts/provision-agent HOST ENV_FILE` installs Node.js, pnpm, pinned Claude Code and Codex CLIs, and Rex. It points `git` and `gh` at the configured GitHub host and installs the environment's global agent instructions as `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`. Provider logins are a one-time interactive step.
+- `scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO` needs the two-increment plan `docs/plans/001-statistics.md` on the fixture's default branch:
+  1. An agent opens a PR with a planted defect, sees the fixture's CI pass on its commit, and is refused on the default branch.
+  2. The controller reports the PR at its head.
+  3. Review and revision bring it to a new, ready head, where the defect is fixed and no check failed. GitHub shows an agent review of that head, and no turn sessions are left in Rex.
+  4. After the PR closes, the controller stops reporting it.
+  5. `plan start` runs the plan to a plan-branch PR, and the controller records the plan-ready notification as sent. Each increment's PR from this run merged into the plan branch after an agent review of its merged head. The plan branch's code does what the plan asks and passes `node --test`.
+  6. The plan-branch PR reaches a ready head with an agent review, and stays open. No turn sessions are left in Rex.
+  7. The test closes the plan's PRs and deletes its branches, and the controller stops reporting the plan. If the test fails, it stops the plan and cleans up the same way.
+- `node scripts/rex-soak.ts REX_SERVER [COUNT]` runs 100 no-op turns through the controller's Rex runner and checks that the agent's Rex server ends with the sessions it started with.

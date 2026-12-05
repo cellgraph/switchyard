@@ -1,0 +1,332 @@
+import { describe, expect, it } from "vitest";
+import {
+  type Action,
+  decide,
+  decidePlan,
+  type PlanAction,
+  type PlanSituation,
+  type Situation,
+  type Turn,
+} from "../src/decide.ts";
+
+const head = "b".repeat(40);
+const older = "a".repeat(40);
+const now = "2026-12-03T12:00:00.000Z";
+const later = "2026-12-03T12:30:00.000Z";
+const earlier = "2026-12-03T11:30:00.000Z";
+
+const base: Situation = {
+  now,
+  pr: { headSha: head, draft: false },
+  increment: false,
+  paused: false,
+  turns: [],
+  review: null,
+  checksFailed: null,
+  runningTurns: 0,
+  limits: {
+    maxConcurrentTurns: 2,
+    maxAttempts: 3,
+    maxReviews: 3,
+    maxRevisions: 2,
+  },
+};
+
+let nextId = 1;
+function turn(fields: Partial<Turn>): Turn {
+  return {
+    id: nextId++,
+    role: "reviewer",
+    reason: "review",
+    attempt: 1,
+    headSha: head,
+    state: "succeeded",
+    deadline: later,
+    outcome: "findings",
+    ...fields,
+  };
+}
+
+const reviewed = turn({ outcome: "findings" });
+const revised = turn({ role: "implementer", reason: "findings", outcome: "done" });
+const reviewedAgain = turn({ outcome: "clean" });
+const dispatch = (role: Turn["role"], reason: Turn["reason"], attempt = 1): Action => ({
+  kind: "dispatch",
+  role,
+  reason,
+  attempt,
+});
+
+const cases: [string, Partial<Situation>, Action][] = [
+  // Starting out
+  ["a new PR gets a review", {}, dispatch("reviewer", "review")],
+  ["a draft waits", { pr: { headSha: head, draft: true } }, { kind: "wait", why: "draft" }],
+  ["a paused workflow waits", { paused: true }, { kind: "wait", why: "paused" }],
+
+  // Running turns
+  [
+    "a running turn is left alone before its deadline",
+    { turns: [turn({ state: "running", outcome: null })] },
+    { kind: "wait", why: "reviewer running" },
+  ],
+  [
+    "a running turn past its deadline is interrupted",
+    { turns: [turn({ id: 50, state: "running", outcome: null, deadline: earlier })] },
+    { kind: "interrupt", turnId: 50 },
+  ],
+  [
+    "a running turn past its deadline is interrupted after the PR becomes a draft",
+    {
+      pr: { headSha: head, draft: true },
+      turns: [turn({ id: 51, state: "running", outcome: null, deadline: earlier })],
+    },
+    { kind: "interrupt", turnId: 51 },
+  ],
+
+  // Retries
+  [
+    "an unknown turn is retried as a fresh attempt",
+    { turns: [turn({ state: "unknown", outcome: null })] },
+    dispatch("reviewer", "review", 2),
+  ],
+  [
+    "a failed Implementer turn is retried with its reason",
+    {
+      turns: [
+        reviewed,
+        turn({ role: "implementer", reason: "ci", state: "failed", outcome: null }),
+      ],
+    },
+    dispatch("implementer", "ci", 2),
+  ],
+  [
+    "the last allowed attempt failing pauses for retries",
+    { turns: [turn({ state: "failed", outcome: null, attempt: 3 })] },
+    { kind: "pause", pause: "retries" },
+  ],
+  [
+    "a failed turn on an older head isn't retried; the new head gets a review",
+    { turns: [turn({ state: "failed", outcome: null, attempt: 3, headSha: older })] },
+    dispatch("reviewer", "review"),
+  ],
+
+  // Agent reports
+  [
+    "a blocked agent pauses the workflow",
+    { turns: [turn({ outcome: "blocked" })] },
+    { kind: "pause", pause: "blocked" },
+  ],
+  [
+    "an escalated finding pauses the workflow",
+    { turns: [reviewed, turn({ role: "implementer", outcome: "escalated" })] },
+    { kind: "pause", pause: "escalated" },
+  ],
+
+  // Review gate
+  [
+    "findings on the head go to the Implementer",
+    { turns: [reviewed], review: { outcome: "findings", turnId: reviewed.id } },
+    dispatch("implementer", "findings"),
+  ],
+  [
+    "a review after an Implementer turn is needed even when the head didn't change",
+    { turns: [reviewed, revised], review: { outcome: "findings", turnId: reviewed.id } },
+    dispatch("reviewer", "review"),
+  ],
+  [
+    "a new head with no review of its own gets one, even after a review of an older head",
+    { turns: [turn({ headSha: older })], review: null },
+    dispatch("reviewer", "review"),
+  ],
+  [
+    "used-up reviews pause for allowance",
+    { turns: [turn({}), turn({}), turn({}), revised], review: null },
+    { kind: "pause", pause: "allowance" },
+  ],
+  [
+    "retries don't count against the review allowance",
+    { turns: [turn({}), turn({ attempt: 2 }), turn({ attempt: 3 })], review: null },
+    dispatch("reviewer", "review"),
+  ],
+  [
+    "used-up revisions pause for allowance",
+    {
+      turns: [
+        turn({ id: 101, role: "implementer", outcome: "done" }),
+        turn({ id: 102, role: "implementer", outcome: "done" }),
+        turn({ id: 103, outcome: "findings" }),
+      ],
+      review: { outcome: "findings", turnId: 103 },
+    },
+    { kind: "pause", pause: "allowance" },
+  ],
+
+  // CI and the ready head (ADR-0009)
+  [
+    "a clean review leads to reading checks",
+    { turns: [reviewedAgain], review: { outcome: "clean", turnId: reviewedAgain.id } },
+    { kind: "read-checks" },
+  ],
+  [
+    "failed checks go to the Implementer",
+    {
+      turns: [reviewedAgain],
+      review: { outcome: "clean", turnId: reviewedAgain.id },
+      checksFailed: true,
+    },
+    dispatch("implementer", "ci"),
+  ],
+  [
+    "a clean review with no failed checks is ready, whether checks are pending, passed or absent",
+    {
+      turns: [reviewedAgain],
+      review: { outcome: "clean", turnId: reviewedAgain.id },
+      checksFailed: false,
+    },
+    { kind: "ready" },
+  ],
+
+  // Increment PRs
+  [
+    "an increment PR with a clean review and no failed checks is merged",
+    {
+      increment: true,
+      turns: [reviewedAgain],
+      review: { outcome: "clean", turnId: reviewedAgain.id },
+      checksFailed: false,
+    },
+    { kind: "merge" },
+  ],
+  [
+    "an increment PR with failed checks goes to the Implementer instead of merging",
+    {
+      increment: true,
+      turns: [reviewedAgain],
+      review: { outcome: "clean", turnId: reviewedAgain.id },
+      checksFailed: true,
+    },
+    dispatch("implementer", "ci"),
+  ],
+  [
+    "an increment PR with findings goes to the Implementer instead of merging",
+    { increment: true, turns: [reviewed], review: { outcome: "findings", turnId: reviewed.id } },
+    dispatch("implementer", "findings"),
+  ],
+  [
+    "an increment PR whose newest head has no review gets one before merging",
+    { increment: true, turns: [turn({ headSha: older, outcome: "clean" })], review: null },
+    dispatch("reviewer", "review"),
+  ],
+
+  // Capacity
+  [
+    "full turn slots hold back a dispatch",
+    { runningTurns: 2 },
+    { kind: "wait", why: "turn slots full" },
+  ],
+];
+
+describe("decide", () => {
+  it.each(cases)("%s", (_name, situation, expected) => {
+    expect(decide({ ...base, ...situation })).toEqual(expected);
+  });
+});
+
+const plan: PlanSituation = {
+  now,
+  paused: false,
+  finished: false,
+  incrementPr: false,
+  turns: [],
+  hasIncrement: null,
+  runningTurns: 0,
+  limits: base.limits,
+};
+
+const start = (fields: Partial<Turn>) =>
+  turn({ role: "implementer", reason: "increment", headSha: null, outcome: "done", ...fields });
+const startIncrement = (attempt = 1): PlanAction => ({
+  kind: "dispatch",
+  role: "implementer",
+  reason: "increment",
+  attempt,
+});
+
+const planCases: [string, Partial<PlanSituation>, PlanAction][] = [
+  // Starting an increment
+  [
+    "an increment without a PR or turns reads the plan before it dispatches",
+    {},
+    { kind: "read-plan" },
+  ],
+  [
+    "an increment in the plan starts with an Implementer turn",
+    { hasIncrement: true },
+    startIncrement(),
+  ],
+  [
+    "full turn slots hold back the start",
+    { hasIncrement: true, runningTurns: 2 },
+    { kind: "wait", why: "turn slots full" },
+  ],
+  ["after the last increment, the plan finishes", { hasIncrement: false }, { kind: "finish" }],
+  [
+    "a finished plan waits for the operator",
+    { finished: true, hasIncrement: false },
+    { kind: "wait", why: "plan PR open" },
+  ],
+  ["a paused plan waits", { paused: true }, { kind: "wait", why: "paused" }],
+
+  // The increment's turn
+  [
+    "a running start is left alone before its deadline",
+    { turns: [start({ state: "running", outcome: null })] },
+    { kind: "wait", why: "implementer running" },
+  ],
+  [
+    "a running start past its deadline is interrupted",
+    { turns: [start({ id: 60, state: "running", outcome: null, deadline: earlier })] },
+    { kind: "interrupt", turnId: 60 },
+  ],
+  [
+    "an open increment PR waits for its own workflow to merge it",
+    { incrementPr: true, turns: [start({})] },
+    { kind: "wait", why: "increment PR open" },
+  ],
+  [
+    "a failed start is retried, after reading the plan again",
+    { turns: [start({ state: "failed", outcome: null })] },
+    { kind: "read-plan" },
+  ],
+  [
+    "a failed start is retried as a fresh attempt",
+    { hasIncrement: true, turns: [start({ state: "unknown", outcome: null })] },
+    startIncrement(2),
+  ],
+  [
+    "a start that finished without an open PR is retried",
+    { hasIncrement: true, turns: [start({ outcome: "done" })] },
+    startIncrement(2),
+  ],
+  [
+    "the last allowed attempt failing pauses for retries",
+    { turns: [start({ state: "failed", outcome: null, attempt: 3 })] },
+    { kind: "pause", pause: "retries" },
+  ],
+  [
+    "a blocked Implementer pauses the plan",
+    { turns: [start({ outcome: "blocked" })] },
+    { kind: "pause", pause: "blocked" },
+  ],
+  [
+    "an escalating Implementer pauses the plan",
+    { turns: [start({ outcome: "escalated" })] },
+    { kind: "pause", pause: "escalated" },
+  ],
+];
+
+describe("decidePlan", () => {
+  it.each(planCases)("%s", (_name, situation, expected) => {
+    expect(decidePlan({ ...plan, ...situation })).toEqual(expected);
+  });
+});

@@ -1,299 +1,167 @@
-import { once } from "node:events";
-import { readFileSync } from "node:fs";
-import { parseArgs } from "node:util";
-import { createAgentController } from "./agent-controller.ts";
-import { runAgentCommand } from "./agent-command.ts";
-import {
-  createController,
-  createGitHubRetryOwnerCheck,
-  describeError,
-  runController,
-  workerStatus,
-} from "./controller.ts";
+#!/usr/bin/env node
+import { setTimeout as sleep } from "node:timers/promises";
 import { loadConfig } from "./config.ts";
-import { createGitHubReader } from "./github-api.ts";
-import {
-  createGitHubAppClient,
-  resumeGitHubAfterSecondaryLimit,
-  type GitHubRepository,
-} from "./github-app.ts";
-import { positiveInteger } from "./github-data.ts";
-import { runPlanCommand } from "./plan-command.ts";
-import { createPlanCoordinator, planBlockingExecutions } from "./plan-execution.ts";
-import { canReadPullRequestChecks, createReconciler } from "./reconcile.ts";
-import { runPrCommand } from "./pr-command.ts";
-import { createPrCoordinator } from "./pr-workflow.ts";
-import { createRexExecution } from "./rex-execution.ts";
-import { operationalStatus, statusText } from "./status.ts";
-import { telegramFromEnvironment } from "./telegram.ts";
-import { WorkflowStore } from "./store.ts";
-import { createWebhookServer } from "./webhook.ts";
+import { GitHub } from "./github.ts";
+import { planBranch, planIncrement } from "./plan.ts";
+import { Rex } from "./rex.ts";
+import { status, statusText } from "./status.ts";
+import { Store } from "./store.ts";
+import { Controller, log } from "./sweep.ts";
 
-function makeAppClient(
-  store: WorkflowStore,
-  repositories: GitHubRepository[],
-  checkApps: ReadonlyMap<string, ReadonlyMap<string, number>>,
-) {
-  const clientId = process.env.GITHUB_APP_CLIENT_ID;
-  const keyPath = process.env.GITHUB_APP_PRIVATE_KEY_PATH;
-  if (!clientId || !keyPath)
-    throw new Error("Set GITHUB_APP_CLIENT_ID and GITHUB_APP_PRIVATE_KEY_PATH.");
-  return createGitHubAppClient({
-    clientId,
-    workflowEvidence: (target) => checkApps.has(target.repository),
-    privateKey: readFileSync(keyPath, "utf8"),
-    rateLimits: store.githubRateLimits(),
-    retryDeadlines: store.reconciliationRetries(),
-    isRetryOwnerActive: createGitHubRetryOwnerCheck(store, repositories),
-    canReadPullRequestChecks: (target, pullRequest) =>
-      canReadPullRequestChecks(store, target.repository, pullRequest),
-  });
-}
+const usage = `Usage: switchyard <command>
 
-function makeReader(
-  store: WorkflowStore,
-  repositories: GitHubRepository[],
-  checkApps: ReadonlyMap<string, ReadonlyMap<string, number>>,
-) {
-  return createGitHubReader(makeAppClient(store, repositories, checkApps), checkApps);
-}
+Commands:
+  serve                  Reconcile enabled repositories every sweep interval
+  reconcile              Read enabled repositories from GitHub once, without starting turns
+  status [--json]        Show repositories, PR workflows and the GitHub rate limit
+  resume OWNER/REPO#N    Continue a paused workflow, with fresh review, revision and retry counts
+  plan start OWNER/REPO PATH
+                         Create plan/NAME from the default branch for the plan file at PATH
+                         there, such as docs/plans/NAME.md, and run its increments
+  plan resume OWNER/REPO PATH
+                         Continue a paused plan, with fresh retry counts
+  plan stop OWNER/REPO PATH
+                         Stop running a plan. Its branch and PRs stay on GitHub.
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const dbPath = process.env.SWITCHYARD_DB_PATH ?? "switchyard.sqlite";
-  process.umask(0o077);
-  if (args[0] === "--help" || args[0] === "-h") {
-    console.info(`Usage: switchyard COMMAND (from a checkout, npm start -- COMMAND)
-  status [--json]                        Read-only, text by default
-  --guide                                Read-only, operating guide in Markdown
-  plan --help                            Approved plans and operator actions
-  workflow --help                        PR workflows and operator actions
-  agent --help                           Native executions and recovery
-  --worker-status                        Read-only, JSON
-  --review-status WORKFLOW_ID            Read-only, JSON
-  --resume-github                        Changes state, clears the GitHub retry pause
-  [--once] [--closed-admission] CONFIG.json  Runs the controller
-  --closed-admission                     Reconcile and recover without dispatching for this process
-Use SWITCHYARD_DB_PATH to select the SQLite database.
-Operating guide: https://github.com/cellgraph/switchyard/blob/main/docs/cli.md (docs/cli.md)`);
-    return;
-  }
-  if (args.length === 1 && args[0] === "--guide") {
-    process.stdout.write(readFileSync(new URL("../docs/cli.md", import.meta.url), "utf8"));
-    return;
-  }
-  if (args[0] === "status") {
-    if (args.length > 2 || (args.length === 2 && args[1] !== "--json"))
-      throw new Error("Usage: status [--json]");
-    const store = new WorkflowStore(dbPath, true);
-    try {
-      const status = operationalStatus(store);
-      console.info(args[1] === "--json" ? JSON.stringify(status, null, 2) : statusText(status));
-    } finally {
-      store.close();
-    }
-    return;
-  }
-  if (
-    runPrCommand(args, dbPath) ||
-    (await runPlanCommand(args, dbPath, makeReader)) ||
-    (await runAgentCommand(args, dbPath))
-  )
-    return;
-  if (args[0] === "--review-status") {
-    const workflowId = args[1];
-    if (args.length !== 2 || !workflowId) throw new Error("Usage: --review-status WORKFLOW_ID");
-    const store = new WorkflowStore(dbPath, true);
-    try {
-      const workflow = store.getWorkflow(workflowId);
-      if (!workflow) throw new Error(`Workflow ${workflowId} does not exist.`);
-      console.info(
-        JSON.stringify({
-          workflowId,
-          headSha: workflow.headSha,
-          reviews: store.reviews().list(workflowId),
-        }),
-      );
-    } finally {
-      store.close();
-    }
-    return;
-  }
-  if (args[0] === "--worker-status") {
-    if (args.length !== 1) throw new Error("Usage: --worker-status");
-    const store = new WorkflowStore(dbPath, true);
-    try {
-      console.info(JSON.stringify(workerStatus(store)));
-    } finally {
-      store.close();
-    }
-    return;
-  }
-  if (args.length === 1 && args[0] === "--resume-github") {
-    const store = new WorkflowStore(dbPath);
-    try {
-      const resumed = resumeGitHubAfterSecondaryLimit(store.githubRateLimits());
-      console.info(
-        resumed
-          ? "GitHub retry pause cleared. The last recorded retry deadline still applies."
-          : "GitHub retries are already enabled.",
-      );
-    } finally {
-      store.close();
-    }
-    return;
-  }
-  const { values, positionals } = parseArgs({
-    args,
-    options: {
-      once: { type: "boolean" },
-      "closed-admission": { type: "boolean" },
-    },
-    allowPositionals: true,
-  });
-  const [configPath] = positionals;
-  if (!configPath || positionals.length !== 1)
-    throw new Error("Usage: npm start -- [--once] [--closed-admission] CONFIG.json");
-  const onceOnly = values.once ?? false;
-  const closedAdmission = values["closed-admission"] ?? false;
+Reads its configuration from SWITCHYARD_CONFIG (default /etc/switchyard/config.json).`;
 
-  const telegram = telegramFromEnvironment(process.env, console.error);
+const [command, ...args] = process.argv.slice(2);
+const configPath = process.env.SWITCHYARD_CONFIG ?? "/etc/switchyard/config.json";
+
+function controller() {
   const config = loadConfig(configPath);
-  const store = new WorkflowStore(dbPath);
-  const secret = process.env.GITHUB_WEBHOOK_SECRET;
-  const reportError = (message: string) => console.error(message);
-  const admission = new AbortController();
-  const canAdmit = () => !closedAdmission && !admission.signal.aborted;
-  const deadline = new AbortController();
-  let drainTimer: NodeJS.Timeout | undefined;
-  let exitTimer: NodeJS.Timeout | undefined;
-  let server: ReturnType<typeof createWebhookServer> | undefined;
-  let listenerClosed: Promise<void> | undefined;
-  function closeListener() {
-    if (!server || listenerClosed) return;
-    const listener = server;
-    listenerClosed = new Promise<void>((resolve) => listener.close(() => resolve()));
-    listener.closeAllConnections();
-  }
-  const stop = () => {
-    if (admission.signal.aborted) return;
-    admission.abort();
-    closeListener();
-    drainTimer = setTimeout(() => {
-      reportError("Controller shutdown deadline expired.");
-      deadline.abort();
-      // Dependencies can ignore cancellation. The OS closes SQLite on process exit.
-      exitTimer = setTimeout(() => process.exit(1), 1000);
-      process.exitCode = 1;
-    }, 90_000);
+  const store = new Store(config.databasePath);
+  return {
+    config,
+    store,
+    controller: new Controller(
+      config,
+      store,
+      new GitHub(config.githubApiUrl),
+      new Rex(config.agentRexServer),
+    ),
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
-
-  try {
-    const app = makeAppClient(store, config.repositories, config.checkApps);
-    const github = createGitHubReader(app, config.checkApps);
-    const executions = store.agentExecutions();
-    const rex = createRexExecution(
-      executions,
-      undefined,
-      deadline.signal,
-      async (scope, signal) => {
-        const bot = config.githubAppBot;
-        const target = config.repositories.find(
-          (entry) =>
-            entry.repository === scope.target.repository &&
-            entry.installationId === scope.target.installationId,
-        );
-        if (!target || !bot || bot.id !== scope.producerId)
-          throw new Error("Publication is outside configured App scope.");
-        const { value } = await app.issuePublicationToken({ ...scope, target }, signal);
-        return { value, repository: target.repository, bot };
-      },
-    );
-    const execute = createAgentController(executions, undefined, rex).execute;
-    const reconcile = createReconciler(
-      store,
-      github,
-      (target) => config.requiredChecks.get(target.repository) ?? null,
-    );
-    const coordinator = createPrCoordinator({
-      store,
-      github,
-      reconcile,
-      execute,
-      inspect: rex.inspect,
-      canAdmit,
-      otherExecutions: () => planBlockingExecutions(store),
-    });
-    const planCoordinator = createPlanCoordinator({
-      store,
-      github,
-      execute,
-      inspect: rex.inspect,
-      canAdmit,
-    });
-    const controller = createController({
-      store,
-      repositories: config.repositories,
-      github,
-      reconcile,
-      coordinate: async (target, signal) =>
-        coordinator(
-          target,
-          config.workflows.get(target.repository),
-          signal,
-          await planCoordinator.pullGate(target, signal),
-        ),
-      coordinatePlans: (target, signal) =>
-        planCoordinator.coordinate(target, config.workflows.get(target.repository), signal),
-      reportError,
-      signal: deadline.signal,
-      admission: admission.signal,
-    });
-
-    console.info(JSON.stringify({ event: "controller_admission", open: canAdmit() }));
-    if (!onceOnly && secret) {
-      const port = Number(process.env.SWITCHYARD_WEBHOOK_PORT ?? "3000");
-      if (!positiveInteger(port) || port > 65_535) throw new Error("Invalid webhook port.");
-      server = createWebhookServer({ secret, notify: controller.notify, reportError });
-      server.listen(port, "127.0.0.1");
-      try {
-        await once(server, "listening", { signal: admission.signal });
-      } catch (error) {
-        if (admission.signal.aborted) return;
-        throw error;
-      }
-      console.info(`GitHub webhook receiver listening on 127.0.0.1:${port}.`);
-    }
-    const succeeded = await runController({
-      controller,
-      store,
-      repositories: config.repositories,
-      reconcileIntervalMs: config.reconcileIntervalMs,
-      onceOnly,
-      signal: admission.signal,
-      deadline: deadline.signal,
-      telegram,
-      log: (entry) => console.info(JSON.stringify(entry)),
-    });
-    if (onceOnly && !succeeded) process.exitCode = 1;
-  } finally {
-    try {
-      closeListener();
-      await listenerClosed;
-    } finally {
-      // Detached discovery I/O can still hold an event-loop handle if it ignores abort.
-      drainTimer?.unref();
-      exitTimer?.unref();
-      store.close();
-      process.removeListener("SIGINT", stop);
-      process.removeListener("SIGTERM", stop);
-    }
-  }
 }
 
-await main().catch((error: unknown) => {
-  console.error(describeError(error));
-  process.exitCode = 1;
-});
+switch (command) {
+  case "serve": {
+    const { config, controller: sweeper } = controller();
+    log({ event: "started", repositories: config.repositories });
+    // SIGTERM ends the process with its default action. Each step commits as it goes, and the
+    // next start reconciles from GitHub and the recorded turns. (ADR-0008)
+    for (;;) {
+      await sweeper.sweep();
+      await sleep(config.sweepIntervalSeconds * 1000);
+    }
+  }
+  case "reconcile": {
+    const { config, store, controller: sweeper } = controller();
+    await sweeper.readRepositories();
+    const report = status(config, store);
+    console.log(statusText(report));
+    if (report.repositories.some((repo) => repo.error !== null)) process.exitCode = 1;
+    break;
+  }
+  case "status": {
+    const config = loadConfig(configPath);
+    const report = status(config, new Store(config.databasePath));
+    console.log(args.includes("--json") ? JSON.stringify(report, null, 2) : statusText(report));
+    break;
+  }
+  case "resume": {
+    const match = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(args[0] ?? "");
+    if (match === null) {
+      console.error(usage);
+      process.exitCode = 2;
+      break;
+    }
+    const config = loadConfig(configPath);
+    if (new Store(config.databasePath).resume(match[1]!, Number(match[2]))) {
+      console.log(`Resumed ${match[1]}#${match[2]}. The next sweep continues it.`);
+    } else {
+      console.error(`${match[1]}#${match[2]} isn't an open PR in an enabled repository`);
+      process.exitCode = 1;
+    }
+    break;
+  }
+  case "plan": {
+    const [action, name, path] = args;
+    const config = loadConfig(configPath);
+    const repository = config.repositories.find(
+      (entry) => entry.toLowerCase() === name?.toLowerCase(),
+    );
+    const branch = path === undefined ? null : planBranch(path);
+    if (!["start", "resume", "stop"].includes(action ?? "") || branch === null) {
+      console.error(usage);
+      process.exitCode = 2;
+      break;
+    }
+    if (repository === undefined) {
+      console.error(`${name} isn't an enabled repository`);
+      process.exitCode = 1;
+      break;
+    }
+    const store = new Store(config.databasePath);
+    if (action === "resume" || action === "stop") {
+      const done =
+        action === "resume"
+          ? store.resumePlan(repository, path!)
+          : store.endPlan(repository, branch);
+      if (done) {
+        console.log(
+          action === "resume"
+            ? `Resumed ${path}. The next sweep continues it.`
+            : `Stopped ${path}. ${branch} and its PRs stay on GitHub. An open increment PR ` +
+                `continues as an ordinary PR: it's reviewed and revised, but never merged. Close it ` +
+                `to stop that.`,
+        );
+      } else {
+        console.error(
+          `${path} isn't ${action === "resume" ? "a paused" : "a running"} plan in ${repository}`,
+        );
+        process.exitCode = 1;
+      }
+      break;
+    }
+    if (store.plans(repository).some((plan) => plan.branch === branch)) {
+      console.error(`${path} is already running in ${repository}`);
+      process.exitCode = 1;
+      break;
+    }
+    const github = new GitHub(config.githubApiUrl);
+    try {
+      const { defaultBranch, url } = await github.repository(repository);
+      // Increment 1 reads the plan again when it starts. Reading it now catches a wrong path.
+      const text = await github.file(repository, path!, defaultBranch);
+      if (planIncrement(text, 1) === null) {
+        throw new Error(`${path} on ${defaultBranch} has no "### 1. Title" increment`);
+      }
+      // A branch left by an earlier run, or by a start that failed after creating it, is never
+      // adopted: it may hold that run's merged increments.
+      await github.createBranch(repository, branch, defaultBranch).catch((error: unknown) => {
+        if (!/Reference already exists/.test(String(error))) throw error;
+        throw new Error(
+          `${branch} already exists on GitHub. Delete it with ` +
+            `\`git push origin --delete ${branch}\` and run plan start again`,
+        );
+      });
+      store.startPlan({
+        repository,
+        branch,
+        path: path!,
+        url: `${url}/blob/${defaultBranch}/${path}`,
+        defaultBranch,
+      });
+      console.log(`Created ${branch} from ${defaultBranch}. The next sweep starts increment 1.`);
+    } catch (error) {
+      console.error(`Couldn't start ${path}: ${error instanceof Error ? error.message : error}`);
+      process.exitCode = 1;
+    } finally {
+      if (github.rateLimit !== null) store.recordRateLimit(github.rateLimit);
+    }
+    break;
+  }
+  default:
+    console.error(usage);
+    process.exitCode = command === undefined || command === "help" ? 0 : 2;
+}
