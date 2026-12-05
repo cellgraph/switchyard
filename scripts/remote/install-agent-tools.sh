@@ -6,17 +6,23 @@
 set -euo pipefail
 config=~/.config/mise/config.toml
 mkdir -p "$(dirname "$config")"
+# Group versions by tool, since enabled repositories may need different versions of one tool.
+declare -A versions
+names=()
+for tool in "$@"; do
+  [[ $tool == ?*@?* ]] || { echo "Not TOOL@VERSION: $tool" >&2; exit 1; }
+  [[ -v versions[${tool%@*}] ]] || names+=("${tool%@*}")
+  versions[${tool%@*}]+="\"${tool##*@}\", "
+done
 {
   echo '[tools]'
-  for tool in "$@"; do
-    [[ $tool == ?*@?* ]] || { echo "Not TOOL@VERSION: $tool" >&2; exit 1; }
-    printf '"%s" = "%s"\n' "${tool%@*}" "${tool##*@}"
+  for name in "${names[@]}"; do
+    printf '"%s" = [%s]\n' "$name" "${versions[$name]%, }"
   done
 } >"$config.new"
 mv "$config.new" "$config"
 mise install --yes
 mise prune --yes
-mise reshim
 # A version like 3.13 or latest resolves to whatever is newest, so a later provisioning could
 # install something else.
 mise ls --current --json | node -e '
