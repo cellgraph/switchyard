@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -28,13 +36,10 @@ describe("housekeeping", () => {
       utimesSync(join(home, directory), old, old);
     }
     mkdirSync(join(home, "switchyard-turn-new"));
-    // Stands in for `codex delete --force ID`, which removes the session's rollouts.
+    // Records the Codex calls; deleting the session is Codex's own work.
     const bin = join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(
-      join(bin, "codex"),
-      '#!/usr/bin/env bash\nfind ~/.codex -name "rollout-*-$3.jsonl" -delete\n',
-    );
+    writeFileSync(join(bin, "codex"), '#!/usr/bin/env bash\necho "$*" >> ~/codex-calls\n');
     chmodSync(join(bin, "codex"), 0o755);
 
     const output = execFileSync("bash", ["-c", housekeeping(60, ["switchyard-turn-running"])], {
@@ -47,15 +52,6 @@ describe("housekeeping", () => {
     expect(existsSync(join(home, "switchyard-turn-running"))).toBe(true);
     expect(existsSync(join(home, "switchyard-turn-new"))).toBe(true);
     expect(existsSync(join(home, ".claude/projects/p/session.jsonl"))).toBe(true);
-    expect(
-      existsSync(
-        join(home, `.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-${oldId}.jsonl`),
-      ),
-    ).toBe(false);
-    expect(
-      existsSync(
-        join(home, `.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-${newId}.jsonl`),
-      ),
-    ).toBe(true);
+    expect(readFileSync(join(home, "codex-calls"), "utf8")).toBe(`delete --force ${oldId}\n`);
   });
 });
