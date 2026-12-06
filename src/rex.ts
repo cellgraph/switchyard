@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { cliVersion, type Versions } from "./release.ts";
 
 const run = promisify(execFile);
 
@@ -149,6 +150,22 @@ export class Rex {
     const kib = await this.#output("switchyard-disk", "df -Pk ~ | awk 'NR == 2 { print $4 }'");
     if (!/^\d+$/.test(kib)) throw new Error(`df reported ${JSON.stringify(kib)} KiB free`);
     return Number(kib) * 1024;
+  }
+
+  /**
+   * The versions turns run with: the agent's running Rex server, which keeps its version until
+   * it restarts, and the provider CLIs on its path.
+   */
+  async versions(): Promise<Versions> {
+    const server = JSON.parse(await this.#rex("whoami", "--json")) as { rex_version?: unknown };
+    if (typeof server.rex_version !== "string") throw new Error("Rex reported no server version");
+    const [claude = "", codex = ""] = (
+      await this.#output(
+        "switchyard-versions",
+        `for cli in claude codex; do echo "$($cli --version 2>&1 | head -n 1)"; done`,
+      )
+    ).split("\n");
+    return { rex: server.rex_version, claudeCode: cliVersion(claude), codex: cliVersion(codex) };
   }
 
   /**

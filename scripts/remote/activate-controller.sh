@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs as root on the controller VM after the release and config are copied.
-# Usage: activate-controller.sh COMMIT_SHA
+# Usage: activate-controller.sh COMMIT_SHA RELEASE
 set -euo pipefail
-sha=$1
+sha=$1 name=$2
 root=/opt/switchyard
 release=$root/releases/$sha
 export PATH=$root/node/bin:$PATH CI=true
@@ -14,6 +14,8 @@ if [[ -d $release.staged ]]; then
   mv "$release.staged" "$release"
 fi
 [[ -f $release/src/main.ts ]] || { echo "Release $sha is not staged" >&2; exit 1; }
+# status and check report the release the controller runs from this file.
+printf '{"release": "%s", "commit": "%s"}\n' "$name" "$sha" >"$release/release.json"
 
 id switchyard >/dev/null 2>&1 ||
   useradd --system --home-dir /var/lib/switchyard --shell /usr/sbin/nologin switchyard
