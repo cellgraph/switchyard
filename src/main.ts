@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadConfig } from "./config.ts";
 import { optInLabel } from "./decide.ts";
@@ -12,6 +13,9 @@ import { Controller, log } from "./sweep.ts";
 const usage = `Usage: switchyard <command>
 
 Commands:
+  guide                  Print the operating guide: each command, reading status, and what to do
+                         when a plan or workflow pauses
+  help                   Print this list
   serve                  Reconcile enabled repositories every sweep interval
   reconcile              Read enabled repositories from GitHub once, without starting turns
   status [--json]        Show repositories, PR workflows and the GitHub rate limit
@@ -24,7 +28,8 @@ Commands:
   plan stop OWNER/REPO PATH
                          Stop running a plan. Its branch and PRs stay on GitHub.
 
-Reads its configuration from SWITCHYARD_CONFIG (default /etc/switchyard/config.json).`;
+Reads its configuration from SWITCHYARD_CONFIG (default /etc/switchyard/config.json).
+Run \`switchyard guide\` to learn how to operate Switchyard.`;
 
 const [command, ...args] = process.argv.slice(2);
 const configPath = process.env.SWITCHYARD_CONFIG ?? "/etc/switchyard/config.json";
@@ -53,6 +58,13 @@ function controller() {
 }
 
 switch (command) {
+  // guide and help need no configuration, database or credentials.
+  case "guide":
+    process.stdout.write(readFileSync(new URL("../docs/guide.md", import.meta.url), "utf8"));
+    break;
+  case "help":
+    console.log(usage);
+    break;
   case "serve": {
     const { config, controller: sweeper } = controller();
     log({ event: "started", repositories: config.repositories });
@@ -171,5 +183,5 @@ switch (command) {
   }
   default:
     console.error(usage);
-    process.exitCode = command === undefined || command === "help" ? 0 : 2;
+    process.exitCode = command === undefined ? 0 : 2;
 }

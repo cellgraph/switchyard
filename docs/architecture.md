@@ -48,6 +48,8 @@ The controller's integration and the agents' integrations act as one GitHub App 
 
 | Command                                  | Effect                                                                                                                                               |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `switchyard guide`                       | Print the [operating guide](guide.md), without configuration, database or credentials                                                                |
+| `switchyard help`                        | Print the commands and point to the guide                                                                                                            |
 | `switchyard serve`                       | Sweep repeatedly                                                                                                                                     |
 | `switchyard reconcile`                   | Read the enabled repositories once and print status, without turns                                                                                   |
 | `switchyard status [--json]`             | Rate limit, agent VM free disk, last housekeeping, last sweep, each plan's progress, and the workflow state and turns of each PR Switchyard works on |

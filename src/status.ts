@@ -27,13 +27,14 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
         commentedAt: plan.commentedAt,
         turns: store
           .planTurns(plan)
-          .map(({ id, role, reason, attempt, state, outcome, error }) => ({
+          .map(({ id, role, reason, attempt, state, outcome, summary, error }) => ({
             id,
             role,
             reason,
             attempt,
             state,
             outcome,
+            summary,
             error,
           })),
       })),
@@ -48,7 +49,7 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
         commentedAt: workflow.commentedAt,
         turns: store
           .turns(workflow)
-          .map(({ id, role, reason, attempt, headSha, state, outcome, error }) => ({
+          .map(({ id, role, reason, attempt, headSha, state, outcome, summary, error }) => ({
             id,
             role,
             reason,
@@ -56,6 +57,7 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
             headSha,
             state,
             outcome,
+            summary,
             error,
           })),
         running: running
