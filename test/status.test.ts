@@ -30,7 +30,7 @@ describe("statusText", () => {
       ],
     });
     expect(text).toContain("requests left until Dec 5, 3:00 PM CST");
-    expect(text).toContain("Jul 3, 9:05 PM CDT removed 3 turn directories");
+    expect(text).toContain("Jul 3, 9:05 PM CDT removed 3 turn directories and 2 Codex sessions");
     expect(text).toContain("cellgraph/switchyard: swept Dec 5, 2:15 PM CST");
     expect(text).toContain("Release: v0.2.0 at 0123456789ab");
     expect(text).toContain(

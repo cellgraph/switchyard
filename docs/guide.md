@@ -82,7 +82,7 @@ Release: v0.2.0 at 3f2a9c1e7b4d
 GitHub API: 4870 of 5000 requests left until Dec 5, 3:00 PM CST
 Agent VM: 41.2 GiB free
 Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0
-Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 session records
+Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex sessions
 cellgraph/switchyard: swept Dec 5, 2:15 PM CST
   plan docs/plans/010-guide.md on plan/010-guide: increment 2: increment PR open, #51
   #51 at 3f2a9c1: reviewer running, 3 turns
@@ -94,7 +94,7 @@ cellgraph/switchyard: swept Dec 5, 2:15 PM CST
 - **GitHub API** is the shared rate limit of the controller and the agents.
 - **Agent VM** is its free disk, measured when `status` runs. `free disk unknown` means the controller couldn't reach the agent VM through Rex.
 - **Agent VM versions** are those of the agent's running Rex server and its Claude Code and Codex CLIs. `differ from the release's pins` names each one that isn't the version pinned in the release's `scripts/versions`: re-provision the agent VM from a checkout of the release. `unknown` means the controller couldn't reach the agent VM through Rex.
-- **Retention** is the last housekeeping run on the agent VM, and its failure, if any. The next sweep retries a failure.
+- **Retention** is the last housekeeping run on the agent VM: the turn directories and Codex sessions it removed, and its failure, if any. Claude Code removes its own sessions after `CLAUDE_RETENTION_DAYS`, set when the agent VM is provisioned. The next sweep retries a failure.
 - Each **repository** line shows its last sweep. `never swept` means `serve` hasn't read it since it was enabled. `failed:` gives the error of the last read.
 - Each **plan** line shows the plan file, its branch, its state, and its current PR.
 - Each **PR** line shows its number, `(draft)` for a draft, its head commit, its state, and how many turns it has had.
