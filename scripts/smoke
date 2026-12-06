@@ -118,7 +118,7 @@ turn_sessions() {
 # controller's files or lacks the prompt or error file, or if status doesn't show the deployed
 # release, the agent VM's free disk and pinned versions, and a housekeeping run that didn't fail.
 turns_cleaned() {
-  local left
+  local left status
   left=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "
     set -- ~/switchyard-turn-${repo#*/}-*/
     [ -d \"\$1\" ] || echo 'no turn directories'
@@ -128,13 +128,14 @@ turns_cleaned() {
     find \"\$@\" -mindepth 1 -maxdepth 1 ! -name prompt.md ! -name schema.json ! -name output \\
       ! -name stderr ! -name exit")
   [[ -z $left ]] || { echo "Turn directories aren't clean: $left" >&2; return 1; }
-  on_controller switchyard status | grep -q '^Agent VM: .* GiB free' ||
+  status=$(on_controller switchyard status) || return 1
+  echo "$status" | grep -q '^Agent VM: .* GiB free' ||
     { echo "status doesn't show the agent VM's free disk" >&2; return 1; }
-  on_controller switchyard status | grep '^Release: ' | grep -qv 'none recorded' ||
+  echo "$status" | grep '^Release: ' | grep -qv 'none recorded' ||
     { echo "status doesn't show the deployed release" >&2; return 1; }
-  on_controller switchyard status | grep '^Agent VM versions: Rex ' | grep -qv 'differ' ||
+  echo "$status" | grep '^Agent VM versions: Rex ' | grep -qv 'differ' ||
     { echo "status doesn't show the agent VM running the release's pinned versions" >&2; return 1; }
-  on_controller switchyard status | grep '^Retention (' | grep -v 'failed' | grep -q ' removed ' ||
+  echo "$status" | grep '^Retention (' | grep -v 'failed' | grep -q ' removed ' ||
     { echo "status doesn't show a housekeeping run without failure" >&2; return 1; }
 }
 
