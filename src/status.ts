@@ -1,13 +1,31 @@
 import type { Config } from "./config.ts";
 import { localTime } from "./notify.ts";
+import {
+  type AgentVersions,
+  type Release,
+  type Versions,
+  versionDifferences,
+  versionsText,
+} from "./release.ts";
 import type { Store } from "./store.ts";
 
 /** The agent VM's free disk, or why it couldn't be measured. */
 export type AgentDisk = { freeBytes: number } | { error: string };
 
-export function status(config: Config, store: Store, agentDisk: AgentDisk) {
+/** The deployed release, its pins, and the versions the agent VM runs. */
+export type Deployment = { release: Release | null; pins: Versions; agentVersions: AgentVersions };
+
+export function status(
+  config: Config,
+  store: Store,
+  agentDisk: AgentDisk,
+  { release, pins, agentVersions }: Deployment,
+) {
   const running = store.runningTurns();
   return {
+    release,
+    pins,
+    agentVersions,
     timeZone: config.timeZone,
     rateLimit: store.rateLimit(),
     agentDisk,
@@ -27,13 +45,14 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
         commentedAt: plan.commentedAt,
         turns: store
           .planTurns(plan)
-          .map(({ id, role, reason, attempt, state, outcome, error }) => ({
+          .map(({ id, role, reason, attempt, state, outcome, summary, error }) => ({
             id,
             role,
             reason,
             attempt,
             state,
             outcome,
+            summary,
             error,
           })),
       })),
@@ -48,7 +67,7 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
         commentedAt: workflow.commentedAt,
         turns: store
           .turns(workflow)
-          .map(({ id, role, reason, attempt, headSha, state, outcome, error }) => ({
+          .map(({ id, role, reason, attempt, headSha, state, outcome, summary, error }) => ({
             id,
             role,
             reason,
@@ -56,6 +75,7 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
             headSha,
             state,
             outcome,
+            summary,
             error,
           })),
         running: running
@@ -69,6 +89,11 @@ export function status(config: Config, store: Store, agentDisk: AgentDisk) {
 export function statusText(report: ReturnType<typeof status>): string {
   const lines: string[] = [];
   const at = (iso: string) => localTime(iso, report.timeZone);
+  lines.push(
+    report.release === null
+      ? "Release: none recorded, so not deployed by scripts/deploy"
+      : `Release: ${report.release.release} at ${report.release.commit.slice(0, 12)}`,
+  );
   if (report.rateLimit !== null) {
     const { remaining, limit, resetAt } = report.rateLimit;
     lines.push(`GitHub API: ${remaining} of ${limit} requests left until ${at(resetAt)}`);
@@ -78,12 +103,23 @@ export function statusText(report: ReturnType<typeof status>): string {
       ? `Agent VM: ${(report.agentDisk.freeBytes / 1024 ** 3).toFixed(1)} GiB free`
       : `Agent VM: free disk unknown: ${report.agentDisk.error}`,
   );
+  if ("error" in report.agentVersions) {
+    lines.push(`Agent VM versions unknown: ${report.agentVersions.error}`);
+  } else {
+    const differences = versionDifferences(report.agentVersions, report.pins);
+    lines.push(
+      `Agent VM versions: ${versionsText(report.agentVersions)}` +
+        (differences.length === 0
+          ? ""
+          : ` — differ from the release's pins: ${differences.join(", ")}. Re-provision it`),
+    );
+  }
   const housekeeping = report.housekeeping;
   const removed =
     housekeeping?.ranAt == null
       ? "not run yet"
       : `${at(housekeeping.ranAt)} removed ${housekeeping.directories} turn directories ` +
-        `and ${housekeeping.sessionRecords} session records`;
+        `and ${housekeeping.sessionRecords} Codex sessions`;
   lines.push(
     `Retention (${report.retentionDays} days): ${removed}` +
       (housekeeping?.error == null

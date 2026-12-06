@@ -4,6 +4,9 @@ import { statusText } from "../src/status.ts";
 describe("statusText", () => {
   it("shows times in the configured time zone, with its abbreviation", () => {
     const text = statusText({
+      release: { release: "v0.2.0", commit: "0123456789abcdef0123456789abcdef01234567" },
+      pins: { rex: "1.0.1-preview.1", claudeCode: "2.1.335", codex: "0.173.0" },
+      agentVersions: { rex: "1.0.1-preview.1", claudeCode: "2.1.300", codex: "0.173.0" },
       timeZone: "America/Chicago",
       rateLimit: { limit: 5000, remaining: 4900, resetAt: "2026-12-05T21:00:00Z" },
       agentDisk: { freeBytes: 20 * 1024 ** 3 },
@@ -27,7 +30,12 @@ describe("statusText", () => {
       ],
     });
     expect(text).toContain("requests left until Dec 5, 3:00 PM CST");
-    expect(text).toContain("Jul 3, 9:05 PM CDT removed 3 turn directories");
+    expect(text).toContain("Jul 3, 9:05 PM CDT removed 3 turn directories and 2 Codex sessions");
     expect(text).toContain("cellgraph/switchyard: swept Dec 5, 2:15 PM CST");
+    expect(text).toContain("Release: v0.2.0 at 0123456789ab");
+    expect(text).toContain(
+      "Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.300, Codex 0.173.0 — differ " +
+        "from the release's pins: Claude Code 2.1.300 (pinned 2.1.335). Re-provision it",
+    );
   });
 });

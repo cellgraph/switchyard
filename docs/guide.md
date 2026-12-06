@@ -1,0 +1,148 @@
+# Operating Switchyard
+
+This guide is for an operator, or an agent working for one, who runs Switchyard from its command line. `switchyard guide` prints it. The [architecture overview](architecture.md) explains how the controller works.
+
+Switchyard reviews and revises GitHub PRs with coding agents, and runs implementation plans unattended on a plan branch. It never merges into a repository's default branch. The operator reviews and merges that last PR.
+
+## Where it runs
+
+Run `switchyard` on the controller VM. The deploy installs it there as `/usr/local/bin/switchyard`, which runs as the `switchyard` user with the configuration at `/etc/switchyard/config.json`. Set `SWITCHYARD_CONFIG` to use another file. systemd runs `switchyard serve` as the `switchyard` service. The other commands work alongside it, through the same database.
+
+`switchyard guide` and `switchyard help` need no configuration, database or credentials. Every other command reads the configuration and opens the database.
+
+## Commands
+
+| Command                                  | Reads or changes                                                        |
+| ---------------------------------------- | ----------------------------------------------------------------------- |
+| `switchyard guide`                       | Reads nothing                                                           |
+| `switchyard help`                        | Reads nothing                                                           |
+| `switchyard status [--json]`             | Reads the database and the agent VM's free disk and versions            |
+| `switchyard reconcile`                   | Reads GitHub, and records what it read in the database                  |
+| `switchyard check RELEASE`               | Reads GitHub and the agent VM, and records what it read in the database |
+| `switchyard resume OWNER/REPO#N`         | Changes the database only                                               |
+| `switchyard plan resume OWNER/REPO PATH` | Changes the database only                                               |
+| `switchyard plan stop OWNER/REPO PATH`   | Changes the database only                                               |
+| `switchyard plan start OWNER/REPO PATH`  | Changes GitHub: creates a branch                                        |
+| `switchyard serve`                       | Changes GitHub: runs agent turns, merges and comments                   |
+
+Commands that change only the database take effect on GitHub through the next sweep of `serve`.
+
+### `switchyard guide`
+
+Prints this guide in Markdown.
+
+### `switchyard help`
+
+Prints the list of commands and points to this guide.
+
+### `switchyard status [--json]`
+
+Shows the deployed release, the GitHub rate limit, the agent VM's free disk and the versions it runs, the last housekeeping run, when each enabled repository was last swept, each plan's progress, and the state and turns of each PR Switchyard works on. `--json` prints the full report, including every turn, for scripts. See [Reading status](#reading-status).
+
+### `switchyard reconcile`
+
+Reads the open PRs of each enabled repository from GitHub once, records them as a sweep would, and prints `status`. It starts no turns, merges nothing and writes nothing to GitHub. It exits with status 1 if a repository couldn't be read, so it checks that the controller reaches GitHub. The deploy runs it last.
+
+### `switchyard check RELEASE`
+
+Checks a deployed controller against `RELEASE`, a version tag such as `v0.2.0`. It reads the enabled repositories as `reconcile` does, prints `status`, and exits with status 1, naming each problem, if the controller doesn't run `RELEASE`, a repository couldn't be read, the agent VM couldn't be reached through Rex, or the agent VM's Rex, Claude Code or Codex version differs from the release's pins. Re-provision the agent VM with `scripts/provision-agent` from a checkout of the release to fix the last. `scripts/check HOST RELEASE` runs it over SSH after a deploy. [Releases](releases.md) says how to cut and deploy one.
+
+### `switchyard resume OWNER/REPO#N`
+
+Continues a paused PR workflow, with fresh review, revision and retry counts. `N` is the PR number, such as `cellgraph/switchyard#42`. It fails unless the PR is open in an enabled repository and Switchyard works on it. The next sweep takes the PR's next step.
+
+### `switchyard plan start OWNER/REPO PATH`
+
+Starts a plan. `PATH` is the plan file on the default branch, such as `docs/plans/010-guide.md`, written in the [planning guide](planning.md) format. The command checks that the file has a `### 1. Title` increment, then creates `plan/NAME` from the default branch's head, where `NAME` is the file name without `.md`. The next sweep starts increment 1.
+
+It refuses if the plan is already running. Leave its branch alone then: the running plan uses it. It also refuses if `plan/NAME` exists on GitHub while the plan isn't running, left by an earlier run or a failed start. Only in that case, delete the branch with `git push origin --delete plan/NAME` and run the command again.
+
+### `switchyard plan resume OWNER/REPO PATH`
+
+Continues a paused plan, with fresh retry counts. `PATH` is the same path `plan start` took.
+
+### `switchyard plan stop OWNER/REPO PATH`
+
+Stops running a plan and its running turn. The plan branch and its PRs stay on GitHub. They become ordinary PRs: labeled `switchyard`, they're reviewed and revised but never merged; unlabeled, they get no turns.
+
+### `switchyard serve`
+
+Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads the open PRs, runs Reviewer and Implementer turns on the agent VM, merges ready increment PRs into their plan branches, starts the next increment, opens a plan's PR to the default branch when its last increment has merged, comments on PRs that need the operator, and sends notifications. The `switchyard` service runs it. Don't run a second one. `serve` reads the configuration only at startup, so restart the service after changing it.
+
+## What Switchyard works on
+
+In each enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other PRs from the same repository that carry the `switchyard` label. Other PRs get no turns and don't appear in `status`. Drafts wait until they're marked ready. Closing an opt-in PR, or removing its label, ends its workflow. A plan's PRs belong to the plan: see [When work pauses](#when-work-pauses) for how to end them. [Enabling a repository](repositories.md) says what a repository needs first.
+
+For each PR, a Reviewer agent reviews every new head. When the review has findings, an Implementer agent fixes them or replies with reasons, and the Reviewer reviews again. The Implementer also fixes failed checks. A PR is ready when the latest agent review of its head is clean and no check on that head failed. A ready increment PR merges into its plan branch. A ready opt-in PR or plan PR waits for the operator, who is notified.
+
+## Reading status
+
+```
+Release: v0.2.0 at 3f2a9c1e7b4d
+GitHub API: 4870 of 5000 requests left until Dec 5, 3:00 PM CST
+Agent VM: 41.2 GiB free
+Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0
+Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex sessions
+cellgraph/switchyard: swept Dec 5, 2:15 PM CST
+  plan docs/plans/010-guide.md on plan/010-guide: increment 2: increment PR open, #51
+  #51 at 3f2a9c1: reviewer running, 3 turns
+  #48 at 9b07d2e: paused: allowance, 12 turns
+    last turn: Timed out after 45 minutes
+```
+
+- **Release** is the version tag, or for an untagged commit how far it is from the last tag, and the commit that the controller runs. `none recorded` means `scripts/deploy` didn't install this copy.
+- **GitHub API** is the shared rate limit of the controller and the agents.
+- **Agent VM** is its free disk, measured when `status` runs. `free disk unknown` means the controller couldn't reach the agent VM through Rex.
+- **Agent VM versions** are those of the agent's running Rex server and its Claude Code and Codex CLIs. `differ from the release's pins` names each one that isn't the version pinned in the release's `scripts/versions`: re-provision the agent VM from a checkout of the release. `unknown` means the controller couldn't reach the agent VM through Rex.
+- **Retention** is the last housekeeping run on the agent VM: the turn directories and Codex sessions it removed, and its failure, if any. Claude Code removes its own sessions after `CLAUDE_RETENTION_DAYS`, set when the agent VM is provisioned. The next sweep retries a failure.
+- Each **repository** line shows its last sweep. `never swept` means `serve` hasn't read it since it was enabled. `failed:` gives the error of the last read.
+- Each **plan** line shows the plan file, its branch, its state, and its current PR.
+- Each **PR** line shows its number, `(draft)` for a draft, its head commit, its state, and how many turns it has had.
+- **last turn** gives the error of the latest turn, if it had one.
+
+A plan's state is `increment N:` followed by what it's doing:
+
+| Plan state                                  | Meaning                                                                     |
+| ------------------------------------------- | --------------------------------------------------------------------------- |
+| `started` or `resumed`                      | Waiting for the next sweep                                                  |
+| `increment N: implementer running`          | An Implementer is opening increment N's PR                                  |
+| `increment N: increment PR open`            | Increment N's PR is going through review. Its line below shows its progress |
+| `increment N: turn slots full`              | Waiting for a free turn slot (`maxConcurrentTurns`)                         |
+| `ready for review`                          | Every increment merged. The plan PR is open for the operator                |
+| `paused: escalated`, `blocked` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses)         |
+
+A PR's state is one of:
+
+| PR state                                                 | Meaning                                                                         |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `new` or `resumed`                                       | Waiting for the next sweep                                                      |
+| `reviewer running` or `implementer running`              | A turn is running                                                               |
+| `turn slots full`                                        | Waiting for a free turn slot                                                    |
+| `draft`                                                  | Waiting until the PR is marked ready                                            |
+| `ready`                                                  | Clean review and no failed checks. Waiting for the operator to merge            |
+| `merged`                                                 | An increment PR merged into its plan branch                                     |
+| `merge refused: …`                                       | GitHub refused the merge, often for required checks. The next sweep tries again |
+| `paused: escalated`, `allowance`, `blocked` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses)             |
+
+A failed or timed-out turn is retried on the next sweep, up to `maxAttempts` times. The state and last turn show the latest attempt. Use `status --json` to see every turn, with its role, reason, attempt, outcome, the agent's summary and error.
+
+## When work pauses
+
+Switchyard pauses a PR workflow or a plan when it needs the operator's judgment, and notifies the operator. For a PR, it also comments on the PR, mentioning `operatorLogin` and saying what the PR needs. A paused plan has no PR to comment on, so read its last turn in `status --json`: its `summary` says why the agent stopped. Nothing happens on a paused PR or plan until it's resumed or ended.
+
+| Pause       | What happened                                                                                          | What to do                                                                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `escalated` | The Implementer escalated a review finding instead of fixing it, or a plan turn escalated              | Decide the finding on the PR, or update the plan on the default branch, then resume                                                                                      |
+| `blocked`   | An agent reported it can't go on. The PR comment, or a plan's last turn `summary`, gives its reason    | Resolve what blocks it, such as a missing decision, an access problem or a plan to change, then resume                                                                   |
+| `retries`   | A turn failed, timed out or ended without its result on every attempt                                  | Read the error in `status` or `status --json`. Fix its cause, such as the agent VM, a provider login or GitHub access, then resume                                       |
+| `allowance` | Review and revision used up `maxReviews` or `maxRevisions` before a clean review with no failed checks | Read the latest review and the checks on the PR's head. Push a fix or answer the findings, then resume to continue with fresh counts. To end the work instead, see below |
+
+Resume a PR with `switchyard resume OWNER/REPO#N`, and a plan with `switchyard plan resume OWNER/REPO PATH`. A plan reads its plan file from the default branch each time an increment starts, so a change merged there applies when the increment starts again.
+
+To end work instead of resuming it, close an opt-in PR or remove its `switchyard` label. For a plan, run `switchyard plan stop OWNER/REPO PATH` first, then close its PRs if you don't want them. Closing a plan's increment PR while the plan runs starts that increment again with a new PR, and removing its label doesn't stop it. To run a plan again from the start, stop it, close its PRs, delete its branch with `git push origin --delete plan/NAME`, and run `plan start` again.
+
+## Other notices
+
+- **Plan ready for review:** every increment merged into the plan branch, and Switchyard opened a PR from it to the default branch. That PR is reviewed like any other and gathers the agents' notes for the operator in its description. Review and test the plan, and merge it when you're satisfied. Switchyard never merges it. The plan ends when that PR closes.
+- **Ready to merge:** an opt-in PR has a clean agent review and no failed checks. Review it and merge it when you're satisfied.
+- **Agent VM disk space low:** free disk on the agent VM fell below `minFreeDiskGiB`. Free space there, or lower `retentionDays`.

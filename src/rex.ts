@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { cliVersion, type Versions } from "./release.ts";
 
 const run = promisify(execFile);
 
@@ -152,8 +153,24 @@ export class Rex {
   }
 
   /**
-   * Removes turn directories and provider session records last changed more than `minutes` ago,
-   * except the turn directories in `keep`.
+   * The versions turns run with: the agent's running Rex server, which keeps its version until
+   * it restarts, and the provider CLIs on its path.
+   */
+  async versions(): Promise<Versions> {
+    const server = JSON.parse(await this.#rex("whoami", "--json")) as { rex_version?: unknown };
+    if (typeof server.rex_version !== "string") throw new Error("Rex reported no server version");
+    const [claude = "", codex = ""] = (
+      await this.#output(
+        "switchyard-versions",
+        `for cli in claude codex; do echo "$($cli --version 2>&1 | head -n 1)"; done`,
+      )
+    ).split("\n");
+    return { rex: server.rex_version, claudeCode: cliVersion(claude), codex: cliVersion(codex) };
+  }
+
+  /**
+   * Removes turn directories and Codex sessions last changed more than `minutes` ago, except the
+   * turn directories in `keep`.
    */
   async housekeep(minutes: number, keep: string[]) {
     const output = await this.#output("switchyard-housekeeping", housekeeping(minutes, keep));
@@ -208,11 +225,10 @@ export class Rex {
 }
 
 /**
- * The script housekeeping runs on the agent VM. It prints the turn directories and session
- * records it removed. Turns ask the CLIs not to persist
- * sessions, but other use of the CLIs on the agent VM still writes them. A Claude Code session's
- * transcript decides its age, because resuming it leaves the files in its directory, such as
- * tool results, untouched. Codex also indexes its sessions in SQLite, so
+ * The script housekeeping runs on the agent VM. It prints the turn directories and Codex
+ * sessions it removed. Turns ask the CLIs not to persist sessions, but other use of the CLIs on
+ * the agent VM still writes them. Claude Code removes its own through `cleanupPeriodDays`, which
+ * provisioning sets, but Codex has no retention setting. Codex indexes its sessions in SQLite, so
  * `codex delete` removes them. It deletes every rollout of a session, so a session with a recent
  * rollout, such as a revert of an old one, stays whole. Codex refuses to delete a session that a
  * fork still references. The run continues, and once the fork is gone a later run deletes it.
@@ -220,21 +236,17 @@ export class Rex {
 export function housekeeping(minutes: number, keep: string[]) {
   const skip = keep.map((name) => `! -name ${quote(name)}`).join(" ");
   return (
-    `set -eo pipefail; dirs=0; records=0; ` +
+    `set -eo pipefail; dirs=0; sessions=0; ` +
     `while IFS= read -r -d '' d; do rm -rf "$d"; dirs=$((dirs + 1)); done < <(` +
     `find ~ -mindepth 1 -maxdepth 1 -type d -name 'switchyard-turn-*' -mmin +${minutes} ` +
     `${skip} -print0); ` +
-    `r=~/.claude/projects; if [ -d "$r" ]; then ` +
-    `while IFS= read -r -d '' f; do rm -rf "$f" "\${f%.jsonl}"; records=$((records + 1)); ` +
-    `done < <(find "$r" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl*' -mmin +${minutes} -print0); ` +
-    `find "$r" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
     `c=(); for r in ~/.codex/sessions ~/.codex/archived_sessions; do [ -d "$r" ] && c+=("$r"); done; ` +
     `if ((\${#c[@]})); then seen=$(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin -${minutes}); ` +
     `while IFS= read -r -d '' f; do f=\${f%.jsonl}; id=\${f: -36}; [[ $seen == *"$id"* ]] && continue; ` +
-    `seen+=" $id"; if codex delete --force "$id" >/dev/null 2>&1; then records=$((records + 1)); fi; ` +
+    `seen+=" $id"; if codex delete --force "$id" >/dev/null 2>&1; then sessions=$((sessions + 1)); fi; ` +
     `done < <(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin +${minutes} -print0); ` +
     `find "\${c[@]}" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
-    `echo "$dirs $records"`
+    `echo "$dirs $sessions"`
   );
 }
 

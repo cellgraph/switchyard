@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import { checkProblems, cliVersion, parsePins, readPins } from "../src/release.ts";
+
+const pins = { rex: "1.0.1-preview.1", claudeCode: "2.1.335", codex: "0.173.0" };
+const deployed = { release: "v0.2.0", commit: "0123456789abcdef0123456789abcdef01234567" };
+const read = { repository: "cellgraph/switchyard", error: null };
+
+describe("pins", () => {
+  it("reads the pins that the deploy and provisioning scripts source", () => {
+    expect(readPins()).toEqual({
+      rex: expect.stringMatching(/^\d+\.\d+\.\d+/),
+      claudeCode: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      codex: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+    });
+  });
+
+  it("fails when a pin is missing", () => {
+    expect(() => parsePins("REX=1.0.0\nCODEX=0.1.0\n")).toThrow("no CLAUDE_CODE");
+  });
+});
+
+describe("cliVersion", () => {
+  it.each([
+    ["2.1.335 (Claude Code)", "2.1.335"],
+    ["codex-cli 0.173.0", "0.173.0"],
+    ["bash: line 1: codex: command not found", "bash: line 1: codex: command not found"],
+  ])("reads %j as %j", (line, version) => {
+    expect(cliVersion(line)).toBe(version);
+  });
+});
+
+describe("checkProblems", () => {
+  it.each([
+    {
+      name: "passes when everything matches",
+      report: { release: deployed, agentVersions: pins, repositories: [read] },
+      problems: [],
+    },
+    {
+      name: "fails on another release",
+      report: {
+        release: { ...deployed, release: "v0.1.0" },
+        agentVersions: pins,
+        repositories: [read],
+      },
+      problems: ["The controller runs v0.1.0 (0123456789ab), not v0.2.0"],
+    },
+    {
+      name: "fails without a release record",
+      report: { release: null, agentVersions: pins, repositories: [read] },
+      problems: ["The controller has no release record. Deploy v0.2.0 with scripts/deploy"],
+    },
+    {
+      name: "fails when a repository can't be read",
+      report: {
+        release: deployed,
+        agentVersions: pins,
+        repositories: [read, { repository: "cellgraph/other", error: "GitHub returned 404" }],
+      },
+      problems: ["Couldn't read cellgraph/other: GitHub returned 404"],
+    },
+    {
+      name: "fails when the agent VM can't be reached",
+      report: { release: deployed, agentVersions: { error: "timeout" }, repositories: [read] },
+      problems: ["Couldn't reach the agent VM through Rex: timeout"],
+    },
+    {
+      name: "fails and says to re-provision when the agent VM's versions differ",
+      report: {
+        release: deployed,
+        agentVersions: { ...pins, rex: "1.0.0-preview.3", codex: "" },
+        repositories: [read],
+      },
+      problems: [
+        "The agent VM's versions differ from the release's pins: Rex 1.0.0-preview.3 " +
+          "(pinned 1.0.1-preview.1), Codex missing (pinned 0.173.0). Re-provision it with " +
+          "scripts/provision-agent from a checkout of v0.2.0",
+      ],
+    },
+  ])("$name", ({ report, problems }) => {
+    expect(checkProblems({ ...report, pins }, "v0.2.0")).toEqual(problems);
+  });
+});

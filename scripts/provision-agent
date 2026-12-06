@@ -1,33 +1,40 @@
 #!/usr/bin/env bash
-# Provision an agent VM over SSH with Rex, and pinned provider CLIs on Node.js.
+# Provision an agent VM over SSH with the Rex and provider CLI versions pinned in
+# scripts/versions, on Node.js.
 # Agents set up each repository's own tools as its agent instructions say.
 # Usage: scripts/provision-agent HOST ENV_FILE
 #   HOST      SSH destination with passwordless sudo, running Ubuntu with systemd
-#   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME and GIT_USER_EMAIL
-#             (see scripts/remote/configure-agent.sh), and AGENT_INSTRUCTIONS: a Markdown
-#             file, relative to ENV_FILE, installed as both providers' global instructions
+#   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME, GIT_USER_EMAIL and
+#             CLAUDE_RETENTION_DAYS (see scripts/remote/configure-agent.sh), and
+#             AGENT_INSTRUCTIONS: a Markdown file, relative to ENV_FILE, installed as both
+#             providers' global instructions
 # Provider logins are interactive and stay with the operator: run `claude` and `codex login`
 # on the VM once after the first provisioning.
 set -euo pipefail
-[[ $# == 2 ]] || { sed -n 2,10p "$0" >&2; exit 2; }
+[[ $# == 2 ]] || { sed -n 2,12p "$0" >&2; exit 2; }
 host=$1
 # shellcheck source=/dev/null
 source "$2"
+[[ ${CLAUDE_RETENTION_DAYS:-} =~ ^[1-9][0-9]*$ ]] ||
+  { echo "CLAUDE_RETENTION_DAYS must be a whole number of days, at least 1" >&2; exit 1; }
 instructions=$(dirname "$2")/$AGENT_INSTRUCTIONS
 [[ -f $instructions ]] || { echo "AGENT_INSTRUCTIONS not found: $instructions" >&2; exit 1; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
-# Turn parsers depend on these CLIs' output, so their versions change with the code.
-packages=(
-  @anthropic-ai/claude-code@2.1.335
-  @openai/codex@0.173.0
-)
+# shellcheck source=scripts/versions
+source "$repo/scripts/versions"
+packages=("@anthropic-ai/claude-code@$CLAUDE_CODE" "@openai/codex@$CODEX")
 remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"; }
 
 remote "sudo bash -s -- $(cat "$repo/.node-version") ${packages[*]}" <"$repo/scripts/remote/install-toolchain.sh"
-remote "bash -s -- $(printf '%q ' "$GIT_URL" "$GH_HOST" "$GIT_USER_NAME" "$GIT_USER_EMAIL")" \
+remote "sudo bash -s -- $REX_CHANNEL $REX" <"$repo/scripts/remote/install-rex.sh"
+remote "bash -s -- $(printf '%q ' "$GIT_URL" "$GH_HOST" "$GIT_USER_NAME" "$GIT_USER_EMAIL" \
+  "$CLAUDE_RETENTION_DAYS")" \
   <"$repo/scripts/remote/configure-agent.sh"
 remote 'mkdir -p ~/.codex ~/.claude && tee ~/.codex/AGENTS.md >~/.claude/CLAUDE.md' <"$instructions"
-# Installs Rex system-wide, starts the agent account's server at boot, and adds the host to
-# this workstation's Rex hosts. Safe to repeat.
-rex server install --package --yes --label "${host%%.*}" "ssh://$host"
+# Starts the agent account's server at boot, and adds the host to this workstation's Rex hosts.
+# Safe to repeat. A running server keeps its version until it restarts, so restart one that runs
+# another version. That ends its running turns, which the controller retries.
+rex server install --yes --label "${host%%.*}" "ssh://$host"
+remote "rex --autostart=false whoami --json | grep -qF '\"rex_version\": \"$REX\"' ||
+  systemctl --user restart rex.service"
 remote 'rex version && claude --version && codex --version'

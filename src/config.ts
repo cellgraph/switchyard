@@ -29,7 +29,7 @@ export type Config = {
   maxRevisions: number;
   /** How increment PRs merge into their plan branch. */
   mergeMethod: MergeMethod;
-  /** Days that finished turn directories and provider session records stay on the agent VM. */
+  /** Days that finished turn directories and Codex sessions stay on the agent VM. */
   retentionDays: number;
   /** The operator is notified when the agent VM's free disk falls below this. */
   minFreeDiskGiB: number;

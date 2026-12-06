@@ -1,20 +1,28 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { loadConfig } from "./config.ts";
+import { type Config, loadConfig } from "./config.ts";
 import { optInLabel } from "./decide.ts";
 import { GitHub } from "./github.ts";
 import { planBranch, planIncrement } from "./plan.ts";
+import { checkProblems, readPins, readRelease } from "./release.ts";
 import { Rex } from "./rex.ts";
-import { type AgentDisk, status, statusText } from "./status.ts";
+import { type AgentDisk, type Deployment, status, statusText } from "./status.ts";
 import { Store } from "./store.ts";
 import { Controller, log } from "./sweep.ts";
 
 const usage = `Usage: switchyard <command>
 
 Commands:
+  guide                  Print the operating guide: each command, reading status, and what to do
+                         when a plan or workflow pauses
+  help                   Print this list
   serve                  Reconcile enabled repositories every sweep interval
   reconcile              Read enabled repositories from GitHub once, without starting turns
-  status [--json]        Show repositories, PR workflows and the GitHub rate limit
+  status [--json]        Show the release, the agent VM, repositories, PR workflows and the
+                         GitHub rate limit
+  check RELEASE          Fail unless this controller runs RELEASE, reads every enabled
+                         repository, and reaches an agent VM with the release's pinned versions
   resume OWNER/REPO#N    Continue a paused workflow, with fresh review, revision and retry counts
   plan start OWNER/REPO PATH
                          Create plan/NAME from the default branch for the plan file at PATH
@@ -24,17 +32,36 @@ Commands:
   plan stop OWNER/REPO PATH
                          Stop running a plan. Its branch and PRs stay on GitHub.
 
-Reads its configuration from SWITCHYARD_CONFIG (default /etc/switchyard/config.json).`;
+Reads its configuration from SWITCHYARD_CONFIG (default /etc/switchyard/config.json).
+Run \`switchyard guide\` to learn how to operate Switchyard.`;
 
 const [command, ...args] = process.argv.slice(2);
 const configPath = process.env.SWITCHYARD_CONFIG ?? "/etc/switchyard/config.json";
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 async function agentDisk(config: { agentRexServer: string }): Promise<AgentDisk> {
   try {
     return { freeBytes: await new Rex(config.agentRexServer).freeDisk() };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: message(error) };
   }
+}
+
+async function deployment(config: { agentRexServer: string }): Promise<Deployment> {
+  return {
+    release: readRelease(),
+    pins: readPins(),
+    agentVersions: await new Rex(config.agentRexServer)
+      .versions()
+      .catch((error: unknown) => ({ error: message(error) })),
+  };
+}
+
+/** The status report, with what it measures on the agent VM. */
+async function report(config: Config, store: Store) {
+  const [disk, deployed] = await Promise.all([agentDisk(config), deployment(config)]);
+  return status(config, store, disk, deployed);
 }
 
 function controller() {
@@ -53,6 +80,13 @@ function controller() {
 }
 
 switch (command) {
+  // guide and help need no configuration, database or credentials.
+  case "guide":
+    process.stdout.write(readFileSync(new URL("../docs/guide.md", import.meta.url), "utf8"));
+    break;
+  case "help":
+    console.log(usage);
+    break;
   case "serve": {
     const { config, controller: sweeper } = controller();
     log({ event: "started", repositories: config.repositories });
@@ -66,15 +100,32 @@ switch (command) {
   case "reconcile": {
     const { config, store, controller: sweeper } = controller();
     await sweeper.readRepositories();
-    const report = status(config, store, await agentDisk(config));
-    console.log(statusText(report));
-    if (report.repositories.some((repo) => repo.error !== null)) process.exitCode = 1;
+    const read = await report(config, store);
+    console.log(statusText(read));
+    if (read.repositories.some((repo) => repo.error !== null)) process.exitCode = 1;
     break;
   }
   case "status": {
     const config = loadConfig(configPath);
-    const report = status(config, new Store(config.databasePath), await agentDisk(config));
-    console.log(args.includes("--json") ? JSON.stringify(report, null, 2) : statusText(report));
+    const read = await report(config, new Store(config.databasePath));
+    console.log(args.includes("--json") ? JSON.stringify(read, null, 2) : statusText(read));
+    break;
+  }
+  case "check": {
+    const expected = args[0];
+    if (expected === undefined) {
+      console.error(usage);
+      process.exitCode = 2;
+      break;
+    }
+    const { config, store, controller: sweeper } = controller();
+    await sweeper.readRepositories();
+    const read = await report(config, store);
+    console.log(statusText(read));
+    const problems = checkProblems(read, expected);
+    for (const problem of problems) console.error(`Check failed: ${problem}`);
+    if (problems.length > 0) process.exitCode = 1;
+    else console.log(`Check passed: the controller runs ${expected}.`);
     break;
   }
   case "resume": {
@@ -171,5 +222,5 @@ switch (command) {
   }
   default:
     console.error(usage);
-    process.exitCode = command === undefined || command === "help" ? 0 : 2;
+    process.exitCode = command === undefined ? 0 : 2;
 }
