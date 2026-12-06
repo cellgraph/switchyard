@@ -18,7 +18,7 @@ apt-get update -qq
 # The install script adds the Rex package repository for the channel, and makes apt prefer it
 # to Ubuntu's unrelated rex package. It installs the channel's newest version, which the pinned
 # one then replaces.
-if ! apt-cache madison rex | grep -qF "| $package |"; then
+if ! apt-cache madison rex | grep -F "| $package |" >/dev/null; then
   curl -fsSL https://pkgs.superlogical.com/rex/install.sh -o /tmp/rex-install.sh
   sh /tmp/rex-install.sh --channel "$channel"
   rm -f /tmp/rex-install.sh
