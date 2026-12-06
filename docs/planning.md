@@ -31,6 +31,7 @@ One or two sentences: what the operator can do or see when the plan is done.
 
 - **The operator owns Goal and Done when.** An agent may draft them. Only the operator's edits make them requirements.
 - **Agents propose, not impose.** An agent that thinks a requirement is missing adds it to Open questions. It doesn't write it into scope.
+- **Avoid absolute words.** "Exactly", "any" and "all" invite reviews of inputs nobody uses. Name the cases that matter.
 - **Describe what, not how.** Implementation design belongs to the Implementer and the PR description. Reference ADRs instead of restating them.
 - **Aim for about 150 words per increment.** If an increment needs more, split it or move background into an ADR.
 - **Keep operating procedures out.** Deployment steps, operator command sequences, execution IDs and SHAs don't belong in plans. A procedure that runs more than once belongs in a script.
