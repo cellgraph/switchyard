@@ -66,7 +66,7 @@ Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads t
 
 ## What Switchyard works on
 
-In each enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other PRs from the same repository that carry the `switchyard` label. Other PRs get no turns and don't appear in `status`. Drafts wait until they're marked ready. Closing a PR, or removing its label, ends its workflow. [Enabling a repository](repositories.md) says what a repository needs first.
+In each enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other PRs from the same repository that carry the `switchyard` label. Other PRs get no turns and don't appear in `status`. Drafts wait until they're marked ready. Closing an opt-in PR, or removing its label, ends its workflow. A plan's PRs belong to the plan: see [When work pauses](#when-work-pauses) for how to end them. [Enabling a repository](repositories.md) says what a repository needs first.
 
 For each PR, a Reviewer agent reviews every new head. When the review has findings, an Implementer agent fixes them or replies with reasons, and the Reviewer reviews again. The Implementer also fixes failed checks. A PR is ready when the latest agent review of its head is clean and no check on that head failed. A ready increment PR merges into its plan branch. A ready opt-in PR or plan PR waits for the operator, who is notified.
 
@@ -115,22 +115,22 @@ A PR's state is one of:
 | `merge refused: …`                                       | GitHub refused the merge, often for required checks. The next sweep tries again |
 | `paused: escalated`, `allowance`, `blocked` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses)             |
 
-A failed or timed-out turn is retried on the next sweep, up to `maxAttempts` times. The state and last turn show the latest attempt. Use `status --json` to see every turn, with its role, reason, attempt, outcome and error.
+A failed or timed-out turn is retried on the next sweep, up to `maxAttempts` times. The state and last turn show the latest attempt. Use `status --json` to see every turn, with its role, reason, attempt, outcome, the agent's summary and error.
 
 ## When work pauses
 
-Switchyard pauses a PR workflow or a plan when it needs the operator's judgment, and notifies the operator. For a PR, it also comments on the PR, mentioning `operatorLogin` and saying what the PR needs. A paused plan has no PR to comment on, so look at its last turn in `status`. Nothing happens on a paused PR or plan until it's resumed or ended.
+Switchyard pauses a PR workflow or a plan when it needs the operator's judgment, and notifies the operator. For a PR, it also comments on the PR, mentioning `operatorLogin` and saying what the PR needs. A paused plan has no PR to comment on, so read its last turn in `status --json`: its `summary` says why the agent stopped. Nothing happens on a paused PR or plan until it's resumed or ended.
 
 | Pause       | What happened                                                                                          | What to do                                                                                                                                          |
 | ----------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `escalated` | The Implementer escalated a review finding instead of fixing it, or a plan turn escalated              | Decide the finding on the PR, or update the plan on the default branch, then resume                                                                 |
-| `blocked`   | An agent reported it can't go on. The PR comment quotes its reason                                     | Resolve what blocks it, such as a missing decision, an access problem or a plan to change, then resume                                              |
+| `blocked`   | An agent reported it can't go on. The PR comment, or a plan's last turn `summary`, gives its reason    | Resolve what blocks it, such as a missing decision, an access problem or a plan to change, then resume                                              |
 | `retries`   | A turn failed, timed out or ended without its result on every attempt                                  | Read the error in `status` or `status --json`. Fix its cause, such as the agent VM, a provider login or GitHub access, then resume                  |
 | `allowance` | Review and revision used up `maxReviews` or `maxRevisions` before a clean review with no failed checks | Read the latest review and the checks on the PR's head. Push a fix, answer the findings, or close the PR, then resume to continue with fresh counts |
 
 Resume a PR with `switchyard resume OWNER/REPO#N`, and a plan with `switchyard plan resume OWNER/REPO PATH`. A plan reads its plan file from the default branch each time an increment starts, so a change merged there applies when the increment starts again.
 
-To end work instead of resuming it, close the PR or remove its `switchyard` label. For a plan, run `switchyard plan stop OWNER/REPO PATH`. To run a plan again from the start, stop it, close its PRs, delete its branch with `git push origin --delete plan/NAME`, and run `plan start` again.
+To end work instead of resuming it, close an opt-in PR or remove its `switchyard` label. For a plan, run `switchyard plan stop OWNER/REPO PATH` first, then close its PRs if you don't want them. Closing a plan's increment PR while the plan runs starts that increment again with a new PR, and removing its label doesn't stop it. To run a plan again from the start, stop it, close its PRs, delete its branch with `git push origin --delete plan/NAME`, and run `plan start` again.
 
 ## Other notices
 
