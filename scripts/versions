@@ -1,0 +1,9 @@
+# Versions that scripts/deploy and scripts/provision-agent install, and that `switchyard check`
+# expects on the agent VM. Bash sources this file and the controller parses it, so keep it to
+# KEY=VALUE lines. Turn parsers depend on the provider CLIs' output, and the controller drives
+# Rex, so these versions change with the code. Node.js is pinned in .node-version.
+REX=1.0.1-preview.1
+# The Rex release channel that publishes REX: stable, preview or snapshot.
+REX_CHANNEL=preview
+CLAUDE_CODE=2.1.335
+CODEX=0.173.0

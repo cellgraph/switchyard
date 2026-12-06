@@ -12,17 +12,18 @@ Run `switchyard` on the controller VM. The deploy installs it there as `/usr/loc
 
 ## Commands
 
-| Command                                  | Reads or changes                                       |
-| ---------------------------------------- | ------------------------------------------------------ |
-| `switchyard guide`                       | Reads nothing                                          |
-| `switchyard help`                        | Reads nothing                                          |
-| `switchyard status [--json]`             | Reads the database and the agent VM's free disk        |
-| `switchyard reconcile`                   | Reads GitHub, and records what it read in the database |
-| `switchyard resume OWNER/REPO#N`         | Changes the database only                              |
-| `switchyard plan resume OWNER/REPO PATH` | Changes the database only                              |
-| `switchyard plan stop OWNER/REPO PATH`   | Changes the database only                              |
-| `switchyard plan start OWNER/REPO PATH`  | Changes GitHub: creates a branch                       |
-| `switchyard serve`                       | Changes GitHub: runs agent turns, merges and comments  |
+| Command                                  | Reads or changes                                                        |
+| ---------------------------------------- | ----------------------------------------------------------------------- |
+| `switchyard guide`                       | Reads nothing                                                           |
+| `switchyard help`                        | Reads nothing                                                           |
+| `switchyard status [--json]`             | Reads the database and the agent VM's free disk and versions            |
+| `switchyard reconcile`                   | Reads GitHub, and records what it read in the database                  |
+| `switchyard check RELEASE`               | Reads GitHub and the agent VM, and records what it read in the database |
+| `switchyard resume OWNER/REPO#N`         | Changes the database only                                               |
+| `switchyard plan resume OWNER/REPO PATH` | Changes the database only                                               |
+| `switchyard plan stop OWNER/REPO PATH`   | Changes the database only                                               |
+| `switchyard plan start OWNER/REPO PATH`  | Changes GitHub: creates a branch                                        |
+| `switchyard serve`                       | Changes GitHub: runs agent turns, merges and comments                   |
 
 Commands that change only the database take effect on GitHub through the next sweep of `serve`.
 
@@ -36,11 +37,15 @@ Prints the list of commands and points to this guide.
 
 ### `switchyard status [--json]`
 
-Shows the GitHub rate limit, the agent VM's free disk, the last housekeeping run, when each enabled repository was last swept, each plan's progress, and the state and turns of each PR Switchyard works on. `--json` prints the full report, including every turn, for scripts. See [Reading status](#reading-status).
+Shows the deployed release, the GitHub rate limit, the agent VM's free disk and the versions it runs, the last housekeeping run, when each enabled repository was last swept, each plan's progress, and the state and turns of each PR Switchyard works on. `--json` prints the full report, including every turn, for scripts. See [Reading status](#reading-status).
 
 ### `switchyard reconcile`
 
 Reads the open PRs of each enabled repository from GitHub once, records them as a sweep would, and prints `status`. It starts no turns, merges nothing and writes nothing to GitHub. It exits with status 1 if a repository couldn't be read, so it checks that the controller reaches GitHub. The deploy runs it last.
+
+### `switchyard check RELEASE`
+
+Checks a deployed controller against `RELEASE`, a version tag such as `v0.2.0`. It reads the enabled repositories as `reconcile` does, prints `status`, and exits with status 1, naming each problem, if the controller doesn't run `RELEASE`, a repository couldn't be read, the agent VM couldn't be reached through Rex, or the agent VM's Rex, Claude Code or Codex version differs from the release's pins. Re-provision the agent VM with `scripts/provision-agent` from a checkout of the release to fix the last. `scripts/check HOST RELEASE` runs it over SSH after a deploy. [Releases](releases.md) says how to cut and deploy one.
 
 ### `switchyard resume OWNER/REPO#N`
 
@@ -73,8 +78,10 @@ For each PR, a Reviewer agent reviews every new head. When the review has findin
 ## Reading status
 
 ```
+Release: v0.2.0 at 3f2a9c1e7b4d
 GitHub API: 4870 of 5000 requests left until Dec 5, 3:00 PM CST
 Agent VM: 41.2 GiB free
+Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0
 Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 session records
 cellgraph/switchyard: swept Dec 5, 2:15 PM CST
   plan docs/plans/010-guide.md on plan/010-guide: increment 2: increment PR open, #51
@@ -83,8 +90,10 @@ cellgraph/switchyard: swept Dec 5, 2:15 PM CST
     last turn: Timed out after 45 minutes
 ```
 
+- **Release** is the version tag, or for an untagged commit how far it is from the last tag, and the commit that the controller runs. `none recorded` means `scripts/deploy` didn't install this copy.
 - **GitHub API** is the shared rate limit of the controller and the agents.
 - **Agent VM** is its free disk, measured when `status` runs. `free disk unknown` means the controller couldn't reach the agent VM through Rex.
+- **Agent VM versions** are those of the agent's running Rex server and its Claude Code and Codex CLIs. `differ from the release's pins` names each one that isn't the version pinned in the release's `scripts/versions`: re-provision the agent VM from a checkout of the release. `unknown` means the controller couldn't reach the agent VM through Rex.
 - **Retention** is the last housekeeping run on the agent VM, and its failure, if any. The next sweep retries a failure.
 - Each **repository** line shows its last sweep. `never swept` means `serve` hasn't read it since it was enabled. `failed:` gives the error of the last read.
 - Each **plan** line shows the plan file, its branch, its state, and its current PR.
