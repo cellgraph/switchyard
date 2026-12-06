@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 
 /** Versions of the agent VM's tools: the release's pins, or what the agent VM runs. */
 export type Versions = { rex: string; claudeCode: string; codex: string };
@@ -15,13 +16,9 @@ const names: Record<keyof Versions, string> = {
 
 /** Parses scripts/versions, the KEY=VALUE file the deploy and provisioning scripts source. */
 export function parsePins(text: string): Versions {
-  const values = new Map<string, string>();
-  for (const line of text.split("\n")) {
-    const match = /^([A-Z_]+)=(\S+)$/.exec(line.trim());
-    if (match !== null) values.set(match[1]!, match[2]!);
-  }
+  const values = parseEnv(text);
   const value = (key: string) => {
-    const found = values.get(key);
+    const found = values[key];
     if (found === undefined) throw new Error(`scripts/versions has no ${key}`);
     return found;
   };
