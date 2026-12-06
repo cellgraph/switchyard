@@ -119,7 +119,7 @@ export function statusText(report: ReturnType<typeof status>): string {
     housekeeping?.ranAt == null
       ? "not run yet"
       : `${at(housekeeping.ranAt)} removed ${housekeeping.directories} turn directories ` +
-        `and ${housekeeping.sessionRecords} session records`;
+        `and ${housekeeping.sessionRecords} Codex sessions`;
   lines.push(
     `Retention (${report.retentionDays} days): ${removed}` +
       (housekeeping?.error == null

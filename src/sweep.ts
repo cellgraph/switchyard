@@ -62,7 +62,7 @@ export class Controller {
   }
 
   /**
-   * Removes turn directories and provider session records past the retention period from the
+   * Removes turn directories and Codex sessions past the retention period from the
    * agent VM, at most once an hour. A failed run is tried again on the next sweep.
    */
   async #housekeep() {

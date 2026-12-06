@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Runs as the agent account on the agent VM, which needs passwordless sudo.
-# Usage: configure-agent.sh GIT_URL GH_HOST GIT_USER_NAME GIT_USER_EMAIL
-#   GIT_URL  base URL that replaces https://github.com/ for git, e.g. a credential-adding proxy
-#   GH_HOST  host the gh CLI talks to
+# Usage: configure-agent.sh GIT_URL GH_HOST GIT_USER_NAME GIT_USER_EMAIL CLAUDE_RETENTION_DAYS
+#   GIT_URL                base URL that replaces https://github.com/ for git, e.g. a
+#                          credential-adding proxy
+#   GH_HOST                host the gh CLI talks to
+#   CLAUDE_RETENTION_DAYS  days Claude Code keeps its sessions before removing them itself
 set -euo pipefail
-git_url=$1 gh_host=$2 git_name=$3 git_email=$4
+git_url=$1 gh_host=$2 git_name=$3 git_email=$4 claude_days=$5
 
 command -v git >/dev/null && command -v gh >/dev/null ||
   { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gh; }
@@ -25,3 +27,13 @@ git config --global --replace-all url."$git_url".insteadOf https://github.com/
 git config --global user.name "$git_name"
 git config --global user.email "$git_email"
 sudo loginctl enable-linger "$(id -un)"
+
+# Claude Code removes sessions older than cleanupPeriodDays when it starts. Keep other settings.
+mkdir -p ~/.claude
+node -e '
+  const fs = require("node:fs");
+  const [path, days] = process.argv.slice(1);
+  const settings = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+  settings.cleanupPeriodDays = Number(days);
+  fs.writeFileSync(path, JSON.stringify(settings, null, 2) + "\n");
+' ~/.claude/settings.json "$claude_days"
