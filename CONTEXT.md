@@ -28,7 +28,7 @@ Within a turn, an agent may use its provider's native subagents. An agent doesn'
 
 ## Deployment direction
 
-A persistent TypeScript and Node.js controller runs on a VM with SQLite. Agents run the native Codex and Claude Code CLIs on a separate agent VM through Rex. The agent VM is the sandbox and holds no controller secrets. Scripts in this repository deploy and provision fresh VMs. Values for a particular environment live in `switchyard-infra`.
+A persistent TypeScript and Node.js controller runs on a VM with SQLite. Agents run the native Codex and Claude Code CLIs on a separate agent VM through Rex. The agent VM is the sandbox and holds no controller secrets. Scripts in this repository deploy and provision fresh VMs. Switchyard is developed as an independent open source project: it knows nothing about any particular deployment. An operator's environment, its values and its deploy automation live outside this repository and consume Switchyard's releases.
 
 [ADR-0008](docs/adr/0008-run-plans-unattended.md) and [ADR-0009](docs/adr/0009-controller-writes-and-repository-rules.md) record the current decisions. The [architecture overview](docs/architecture.md) describes the current implementation.
 

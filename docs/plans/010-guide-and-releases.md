@@ -1,8 +1,6 @@
-# Plan 010 — Operating guide and release deploys
+# Plan 010 — Operating guide and releases
 
-When this plan is done, an agent can learn to operate Switchyard from the installed CLI, and a tagged release can be deployed to the controller without a workstation and checked afterwards. Covers [#107](https://github.com/cellgraph/switchyard/issues/107), [#105](https://github.com/cellgraph/switchyard/issues/105) and this repository's part of [switchyard-infra#17](https://github.com/cellgraph/switchyard-infra/issues/17).
-
-The deploy workflow itself, triggered by a release tag in `switchyard-infra` that pins a Switchyard tag, is the operator's work in `switchyard-infra` after this plan.
+When this plan is done, an agent can learn to operate Switchyard from the installed CLI, and an operator can deploy a Switchyard release from automation and check it afterwards. Covers [#107](https://github.com/cellgraph/switchyard/issues/107) and [#105](https://github.com/cellgraph/switchyard/issues/105).
 
 ## Increments
 
@@ -19,18 +17,19 @@ The deploy workflow itself, triggered by a release tag in `switchyard-infra` tha
 
 **Out of scope:** A second copy of the guide, a skill or an MCP server.
 
-### 2. Pinned, checkable releases
+### 2. Releases
 
-**Goal:** A deploy installs the same versions every time, and a check run afterwards says whether the release is working.
+**Goal:** Switchyard publishes versioned releases that deploy the same way every time and can be checked once deployed.
 
 **Done when:**
 
+- A release is a version tag on the default branch. A doc says how to cut one.
 - The Rex version is pinned in this repository, alongside the provider CLIs. Deploy and provisioning install the pinned version.
 - `status` shows the deployed release and commit, and the agent VM's Rex and provider CLI versions.
 - A check run against a deployed controller fails if the controller isn't running the expected release, can't read an enabled repository, or can't reach the agent VM. It also fails if the agent VM's versions differ from the release's pins, and says to re-provision it.
-- The deploy script and the check run without prompts on a fresh Linux machine that has the SSH key and a checkout at the release.
+- The deploy script and the check run without prompts on a fresh Linux machine that has SSH access and a checkout of the release.
 
-**Out of scope:** The GitHub Actions workflow and its credentials. Re-provisioning the agent VM as part of a deploy.
+**Out of scope:** CI workflows, credentials or values for any particular environment. Re-provisioning the agent VM as part of a deploy.
 
 ### 3. Native Claude session retention
 

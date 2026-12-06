@@ -76,7 +76,7 @@ The controller holds no GitHub credential. It reaches GitHub through `githubApiU
 
 ## Scripts
 
-These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH with passwordless sudo. Values for a particular environment, and the script that creates its VMs, live in `switchyard-infra`.
+These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH with passwordless sudo. Values for a particular environment, and the scripts that create its VMs, live with that environment, outside this repository.
 
 - `scripts/deploy HOST COMMIT CONFIG_JSON` installs the pinned Node.js and pnpm, and the Rex command without starting a Rex server. It copies the commit with `git archive`, installs its dependencies from a store shared by all releases, and restarts the service. It prints the SSH key the controller uses to reach the agent VM, which the environment must authorize. It fails unless a read of the repositories succeeds afterwards.
 - `scripts/provision-agent HOST ENV_FILE` installs pinned Claude Code and Codex CLIs, the Node.js they run on, and Rex. It installs no repository's tools: agents set those up as each repository's agent instructions say. It points `git` and `gh` at the configured GitHub host and installs the environment's global agent instructions as `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`. Provider logins are a one-time interactive step.
