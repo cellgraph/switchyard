@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Check a deployed controller over SSH: it fails unless the controller runs RELEASE, reads every
-# enabled repository, and reaches an agent VM that runs the release's pinned versions. Needs
-# only bash and ssh here, and asks nothing.
+# Check a deployed controller over SSH: it fails unless its service is running, it runs RELEASE,
+# reads every enabled repository, and reaches an agent VM that runs the release's pinned
+# versions. Needs only bash and ssh here, and asks nothing.
 # Usage: scripts/check HOST RELEASE
 #   HOST     SSH destination of the controller VM, as scripts/deploy took it
 #   RELEASE  the version tag that was deployed, such as v0.2.0
 set -euo pipefail
 [[ $# == 2 ]] || { sed -n 2,7p "$0" >&2; exit 2; }
-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$1" switchyard check "$(printf '%q' "$2")"
+# The CLI check runs on its own, so it can't tell whether the controller's service is running.
+ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$1" \
+  "systemctl is-active --quiet switchyard || { echo 'Check failed: switchyard.service isn'\''t running' >&2; exit 1; }; switchyard check $(printf '%q' "$2")"

@@ -25,4 +25,4 @@ scripts/deploy CONTROLLER_HOST v0.2.0 config.json
 scripts/check CONTROLLER_HOST v0.2.0
 ```
 
-Neither script asks anything. `scripts/check` fails unless the controller runs the release, reads every enabled repository, and reaches the agent VM with the release's pinned Rex, Claude Code and Codex versions. A deploy doesn't change the agent VM. When the check says the agent VM's versions differ from the release's pins, re-provision it from the same checkout with `scripts/provision-agent`, then run the check again.
+Neither script asks anything. `scripts/check` fails unless the controller's service is running, it runs the release, reads every enabled repository, and reaches the agent VM with the release's pinned Rex, Claude Code and Codex versions. A deploy doesn't change the agent VM. When the check says the agent VM's versions differ from the release's pins, re-provision it from the same checkout with `scripts/provision-agent`, then run the check again.
