@@ -56,7 +56,8 @@ const blocking =
   "unless they've been seen in practice: a crash at one exact moment, a lost or duplicated API " +
   "response, an operator or another tool acting between two reads, a simulated fault, and the " +
   "switch from the previous release (work in flight during the deploy, and old state the " +
-  "operator migrates or cleans up once). A " +
+  "operator migrates or cleans up once). Inputs and configurations that are valid but that " +
+  "the project doesn't use don't count either: judge against what it actually uses. A " +
   "finding blocks only when its trigger occurs in normal operation and the next reconciliation, " +
   "retry or rerun of a command doesn't recover from it. An error the operator sees and fixes by " +
   "running the command again counts as recovered.";

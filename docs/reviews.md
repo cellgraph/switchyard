@@ -31,6 +31,8 @@ Normal operation is the expected path plus ordinary retries and restarts. These 
 - a fault injected or simulated to reproduce a finding
 - the switch from the previous release: work in flight during the deploy, and old state that the operator migrates or cleans up once
 
+An input or configuration that is valid but that the project doesn't use isn't normal operation either. Judge findings against the inputs, data and configuration actually in use.
+
 A state that the next sweep or retry corrects is not a defect. Neither is an error the operator sees and resolves by running the command again.
 
 ### Blocking findings
