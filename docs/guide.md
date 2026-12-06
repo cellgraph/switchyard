@@ -50,7 +50,7 @@ Continues a paused PR workflow, with fresh review, revision and retry counts. `N
 
 Starts a plan. `PATH` is the plan file on the default branch, such as `docs/plans/010-guide.md`, written in the [planning guide](planning.md) format. The command checks that the file has a `### 1. Title` increment, then creates `plan/NAME` from the default branch's head, where `NAME` is the file name without `.md`. The next sweep starts increment 1.
 
-It refuses if the plan is already running, or if `plan/NAME` already exists on GitHub, from an earlier run or a failed start. Delete that branch with `git push origin --delete plan/NAME` and run the command again.
+It refuses if the plan is already running. Leave its branch alone then: the running plan uses it. It also refuses if `plan/NAME` exists on GitHub while the plan isn't running, left by an earlier run or a failed start. Only in that case, delete the branch with `git push origin --delete plan/NAME` and run the command again.
 
 ### `switchyard plan resume OWNER/REPO PATH`
 
