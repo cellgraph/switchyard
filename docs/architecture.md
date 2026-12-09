@@ -64,7 +64,7 @@ The controller's integration and the agents' integrations act as one GitHub App 
 The file at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.json`) sets:
 
 - `githubApiUrl`, `notifyUrl`, `sweepIntervalSeconds`, `databasePath`
-- `repositories`: each `OWNER/REPO` set up as [Enabling a repository](repositories.md) describes
+- `repositories`: each `OWNER/REPO` set up as [Setting up Switchyard](setup.md#4-enable-a-repository) describes
 - `agentRexServer`: the agent VM's Rex server, as `rex -S` takes it
 - `agentLogin`: the GitHub login agent reviews appear under
 - `operatorLogin`: the GitHub login of the operator, which comments mention when a PR needs them
