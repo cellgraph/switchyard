@@ -4,6 +4,8 @@ Switchyard runs coding agents through a software change on GitHub. You give it a
 
 The goal is to run a plan of several increments for an hour or two without the operator, and to ask for the operator only when their judgment is needed. Switchyard never merges into the default branch.
 
+To set it up, follow [Setup](docs/setup.md), or point an agent at it. To run it, read the [operating guide](docs/guide.md).
+
 ## How it works
 
 **Plans.** A plan is a Markdown file of numbered increments, each with a Goal and Done-when checks. `switchyard plan start` creates a `plan/NAME` branch. For each increment, an Implementer agent opens a PR against the plan branch. Once that PR is ready, Switchyard merges it into the plan branch and starts the next increment. After the last one, it opens a PR from the plan branch to the default branch and notifies the operator.
@@ -18,9 +20,9 @@ The goal is to run a plan of several increments for an hour or two without the o
 
 ## Docs
 
+- [Setup](docs/setup.md): the environment, deploying Switchyard and enabling a repository.
 - [Operating guide](docs/guide.md): how to run Switchyard. `switchyard guide` prints it.
 - [Architecture](docs/architecture.md): the controller, commands, configuration and scripts.
-- [Setup](docs/setup.md): the environment, deploying Switchyard and enabling a repository.
 - [Planning guide](docs/planning.md): how to write a plan.
 - [Releases](docs/releases.md): cutting, deploying and checking a release.
 - [CONTEXT.md](CONTEXT.md) and [ADRs](docs/adr/): current direction and decisions.
