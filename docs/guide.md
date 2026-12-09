@@ -71,7 +71,7 @@ Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads t
 
 ## What Switchyard works on
 
-In each enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other PRs from the same repository that carry the `switchyard` label. Other PRs get no turns and don't appear in `status`. Drafts wait until they're marked ready. Closing an opt-in PR, or removing its label, ends its workflow. A plan's PRs belong to the plan: see [When work pauses](#when-work-pauses) for how to end them. [Enabling a repository](repositories.md) says what a repository needs first.
+In each enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other PRs from the same repository that carry the `switchyard` label. Other PRs get no turns and don't appear in `status`. Drafts wait until they're marked ready. Closing an opt-in PR, or removing its label, ends its workflow. A plan's PRs belong to the plan: see [When work pauses](#when-work-pauses) for how to end them. [Setting up Switchyard](setup.md#4-enable-a-repository) says what a repository needs first.
 
 For each PR, a Reviewer agent reviews every new head. When the review has findings, an Implementer agent fixes them or replies with reasons, and the Reviewer reviews again. The Implementer also fixes failed checks. A PR is ready when the latest agent review of its head is clean and no check on that head failed. A ready increment PR merges into its plan branch. A ready opt-in PR or plan PR waits for the operator, who is notified.
 
