@@ -1,21 +1,32 @@
 # Switchyard
 
-Switchyard runs coding agents through the lifecycle of a software change. It reviews and revises GitHub PRs, and runs multi-increment implementation plans unattended on a plan branch, ending in one PR for the operator to review and test. Switchyard never merges into the default branch.
+Switchyard runs coding agents through a software change on GitHub. You give it a plan. Agents implement it one increment at a time on a plan branch, review each other's work and fix what the reviews find. When the plan is done, you get one PR to test and merge.
 
-A controller on one VM sweeps the enabled repositories over GitHub REST and records workflows in SQLite. It runs Codex and Claude Code turns on a separate agent VM through Rex. It notifies the operator only when their judgment is needed.
+The goal is to run a plan of several increments for an hour or two without the operator, and to ask for the operator only when their judgment is needed. Switchyard never merges into the default branch.
 
-The [operating guide](docs/guide.md), which `switchyard guide` prints, says how to run Switchyard. The [architecture overview](docs/architecture.md) describes the controller, its commands, configuration and deployment scripts. [ADR-0008](docs/adr/0008-run-plans-unattended.md) and [ADR-0009](docs/adr/0009-controller-writes-and-repository-rules.md) record the current decisions. [Enabling a repository](docs/repositories.md) lists what a repository needs before Switchyard works in it. [Releases](docs/releases.md) says how to cut, deploy and check a release.
+## How it works
 
-## Development environment
+**Plans.** A plan is a Markdown file of numbered increments, each with a Goal and Done-when checks. `switchyard plan start` creates a `plan/NAME` branch. For each increment, an Implementer agent opens a PR against the plan branch. Once that PR is ready, Switchyard merges it into the plan branch and starts the next increment. After the last one, it opens a PR from the plan branch to the default branch and notifies the operator.
 
-- Node.js 26 LTS (see `.node-version`).
-- pnpm, pinned by `packageManager` in `package.json`.
-- TypeScript 7 with strict checking.
+**Review.** A Reviewer agent reviews every new head of a PR. An Implementer agent fixes the blocking findings or replies with reasons, and fixes failed checks. A PR is ready when the latest review of its head is clean and no check on it failed. Switchyard also reviews and revises any PR labeled `switchyard`, and leaves it for the operator to merge.
 
-Install dependencies with `pnpm install`. Run `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, and `pnpm test`. `pnpm format` applies formatting. CI runs the same checks.
+**Retry, don't pause.** A turn that fails or times out is retried, and duplicate work is fine. Switchyard pauses and notifies the operator only when a finding is escalated, an agent is blocked, or a review or retry allowance runs out.
 
-## Contributing
+**Two VMs.** A controller on one VM sweeps the enabled repositories over GitHub's REST API and records state in SQLite. It runs the native Claude Code and Codex CLIs on a separate agent VM through Rex. The agent VM is the sandbox: agents run without permission prompts, and anything they break is rebuilt by provisioning. Neither VM holds a GitHub token. A ruleset keeps agents off the default branch.
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes. Use semantic commit messages, work on feature branches, and submit pull requests to `main`.
+**Recovery.** GitHub is the source of truth. A restart reconciles from GitHub and the recorded turns, so there is no shutdown protocol.
 
-Switchyard is licensed under the [MIT License](LICENSE).
+## Docs
+
+- [Operating guide](docs/guide.md): how to run Switchyard. `switchyard guide` prints it.
+- [Architecture](docs/architecture.md): the controller, commands, configuration and scripts.
+- [Enabling a repository](docs/repositories.md): what a repository needs first.
+- [Planning guide](docs/planning.md): how to write a plan.
+- [Releases](docs/releases.md): cutting, deploying and checking a release.
+- [CONTEXT.md](CONTEXT.md) and [ADRs](docs/adr/): current direction and decisions.
+
+## Development
+
+Switchyard needs Node.js 26 LTS (`.node-version`) and pnpm (`packageManager`). Node.js runs the TypeScript sources directly. Run `pnpm install`, then `pnpm format:check`, `pnpm lint`, `pnpm typecheck` and `pnpm test`, the same checks CI runs.
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes. Switchyard is licensed under the [MIT License](LICENSE).
