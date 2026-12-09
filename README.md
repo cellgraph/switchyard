@@ -20,7 +20,7 @@ The goal is to run a plan of several increments for an hour or two without the o
 
 - [Operating guide](docs/guide.md): how to run Switchyard. `switchyard guide` prints it.
 - [Architecture](docs/architecture.md): the controller, commands, configuration and scripts.
-- [Enabling a repository](docs/repositories.md): what a repository needs first.
+- [Setup](docs/setup.md): the environment, deploying Switchyard and enabling a repository.
 - [Planning guide](docs/planning.md): how to write a plan.
 - [Releases](docs/releases.md): cutting, deploying and checking a release.
 - [CONTEXT.md](CONTEXT.md) and [ADRs](docs/adr/): current direction and decisions.
