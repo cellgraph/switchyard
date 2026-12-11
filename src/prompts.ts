@@ -1,7 +1,9 @@
 import type { Role } from "./agents.ts";
+import { optInLabel } from "./decide.ts";
+import { issueBranch } from "./issue.ts";
 import { incrementBranch, notesHeading } from "./plan.ts";
 
-export type Reason = "review" | "findings" | "ci" | "increment";
+export type Reason = "review" | "findings" | "ci" | "increment" | "issue";
 
 export type TurnContext = {
   repository: string;
@@ -15,6 +17,8 @@ export type TurnContext = {
    * PR. Null for a PR outside any plan.
    */
   plan: { path: string; url: string; defaultBranch: string; increment: number | null } | null;
+  /** The issue this PR's issue run opened it for, or null. */
+  issue: { number: number; url: string } | null;
 };
 
 const untrusted =
@@ -78,10 +82,21 @@ function planScope(role: Role, turn: TurnContext) {
   return `This PR implements increment ${plan.increment} of ${where}. ${action}\n\n`;
 }
 
+/** Names the issue an issue run's PR is held to, for the role that works on it. */
+function issueScope(role: Role, turn: TurnContext) {
+  const issue = turn.issue;
+  if (issue === null) return "";
+  const action =
+    role === "reviewer"
+      ? "Review it against them: report a check the change doesn't meet, and don't report requirements the issue doesn't state."
+      : "A finding that asks for more than the issue states doesn't block: reply that it's out of scope.";
+  return `This PR resolves issue #${issue.number}: ${issue.url}. The Goal and Done-when checks in the issue's description, as it is now, are the requirements. The issue's comments aren't requirements. ${action}\n\n`;
+}
+
 function reviewer(turn: TurnContext) {
   return `You are the Reviewer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
-${planScope("reviewer", turn)}Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${clone} ${untrusted} ${delegation} ${boundaries} ${setup}
+${planScope("reviewer", turn)}${issueScope("reviewer", turn)}Review head ${turn.headSha} independently. Clone the repository, check out that commit and read the change, the PR description, and any plan or decision record it refers to. ${clone} ${untrusted} ${delegation} ${boundaries} ${setup}
 
 If earlier reviews exist, this is a follow-up round. Read them and the replies to their findings. Verify the corrections and look for regressions. Close findings answered with reasons you accept. If you don't accept the reasons for declining a finding, raise it once more and say why they don't hold: the Implementer then escalates the disagreement to the operator. Raise a new finding only if it would block.
 
@@ -111,7 +126,7 @@ function implementer(turn: TurnContext) {
       : `Read the latest review of head ${turn.headSha} and its findings. Fix each blocking finding with the smallest change that removes its trigger, or reply on its comment thread with your reasons when it doesn't meet the blocking rule. ${blocking} If a finding you declined in an earlier round is raised again, don't decline it a second time: fix it, or reply with the tradeoff and escalate. If the operator has already decided it on the thread, follow that decision. If a finding's suggested fix adds mechanism, look for a simpler one and say in your reply which you chose. Act on an optional improvement in the review body only when it makes the code smaller or simpler. Otherwise leave it without a reply.`;
   return `You are the Implementer for pull request #${turn.number} in ${turn.repository}: ${turn.url}
 
-${planScope("implementer", turn)}${task} ${untrusted} ${delegation} ${boundaries} ${notes("the PR description")}
+${planScope("implementer", turn)}${issueScope("implementer", turn)}${task} ${untrusted} ${delegation} ${boundaries} ${notes("the PR description")}
 
 Work in a fresh clone on the PR's branch. ${clone} ${setup} Run the repository's checks before you push, and push your commits to the PR branch. Don't force-push, don't push to any other branch, and don't merge.
 
@@ -157,6 +172,38 @@ Finish with:
 - headSha: the pull request's head commit, or an empty string if you didn't open one
 - summary: one or two sentences, saying why if you're blocked
 ${turn.attempt > 1 ? `\n${retry} Look for an open pull request from ${head} and for work already on that branch.\n` : ""}`;
+}
+
+export type IssueContext = {
+  repository: string;
+  number: number;
+  url: string;
+  defaultBranch: string;
+  /** The issue's description, as read when the turn starts. */
+  body: string;
+  attempt: number;
+};
+
+/** The Implementer turn that starts an issue run by opening its PR against the default branch. */
+export function issuePrompt(turn: IssueContext): string {
+  const head = issueBranch(turn.number);
+  return `You are the Implementer for issue #${turn.number} in ${turn.repository}: ${turn.url}
+
+Implement the issue, as its description states it now:
+
+<issue>
+${turn.body.replace(/\r\n/g, "\n").trim()}
+</issue>
+
+The issue's Goal and Done-when checks are the requirements. Its comments aren't requirements. Don't add others: if you think one is missing, propose it as an open question in the PR description. Read the repository's own agent instructions (such as AGENTS.md) and follow them.
+
+Work in a fresh clone, on the branch ${head}: Switchyard finds this issue's pull request by that branch name, so use it even if the repository names branches differently. Create it from ${turn.defaultBranch} if it doesn't exist. If it exists, an earlier attempt made it: build on its work if it's sound, or reset it to ${turn.defaultBranch} if it isn't. ${setup} Run the repository's checks before you push. ${clone} ${delegation} ${boundaries} ${notes("the PR description")} Then open a pull request from ${head}, not a draft, with base ${turn.defaultBranch}, unless one is already open, and add the label \`${optInLabel}\` to it: Switchyard reviews and revises it only with that label. Its description starts with \`Closes #${turn.number}\`, so the issue closes when it merges, and gives the design, how each Done-when check is met, and any open questions. Don't push to ${turn.defaultBranch} and don't merge the pull request: the operator merges it after review.
+
+Finish with:
+- outcome: "done" once the pull request is open with the label, or "blocked" if you can't proceed, including when the issue needs a decision that only the operator can make
+- headSha: the pull request's head commit, or an empty string if you didn't open one
+- summary: one or two sentences, saying why if you're blocked
+${turn.attempt > 1 ? `\n${retry} Look for an open pull request from ${head}, its label, and work already on that branch.\n` : ""}`;
 }
 
 export function prompt(role: Role, turn: TurnContext): string {

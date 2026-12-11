@@ -56,6 +56,29 @@ export function status(
             error,
           })),
       })),
+      // A run whose PR is open shows as that PR's workflow.
+      issues: store
+        .issues(name)
+        .filter((issue) => issue.pr === null)
+        .map((issue) => ({
+          number: issue.number,
+          url: issue.url,
+          state: issue.state,
+          notice: issue.notice,
+          notifiedAt: issue.notifiedAt,
+          turns: store
+            .issueTurns(issue)
+            .map(({ id, role, reason, attempt, state, outcome, summary, error }) => ({
+              id,
+              role,
+              reason,
+              attempt,
+              state,
+              outcome,
+              summary,
+              error,
+            })),
+        })),
       workflows: store.workflows(name).map((workflow) => ({
         number: workflow.number,
         url: workflow.url,
@@ -141,6 +164,12 @@ export function statusText(report: ReturnType<typeof status>): string {
       lines.push(`  plan ${plan.path} on ${plan.branch}: ${plan.state}${pr}`);
       const last = plan.turns.at(-1);
       if (last?.error) lines.push(`    last turn: ${last.error}`);
+    }
+    for (const issue of repo.issues) {
+      lines.push(`  issue #${issue.number}: ${issue.state}`);
+      const last = issue.turns.at(-1);
+      if (issue.notice === "blocked" && last?.summary) lines.push(`    blocked: ${last.summary}`);
+      else if (last?.error) lines.push(`    last turn: ${last.error}`);
     }
     if (repo.workflows.length === 0) lines.push("  no PRs to work on");
     for (const workflow of repo.workflows) {

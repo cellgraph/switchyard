@@ -25,6 +25,27 @@ describe("statusText", () => {
           sweptAt: "2026-12-05T20:15:00Z",
           error: null,
           plans: [],
+          issues: [
+            {
+              number: 120,
+              url: "https://github.com/cellgraph/switchyard/issues/120",
+              state: "paused: blocked",
+              notice: "blocked",
+              notifiedAt: null,
+              turns: [
+                {
+                  id: 9,
+                  role: "implementer",
+                  reason: "issue",
+                  attempt: 1,
+                  state: "succeeded",
+                  outcome: "blocked",
+                  summary: "The issue doesn't say which API version to target.",
+                  error: null,
+                },
+              ],
+            },
+          ],
           workflows: [],
         },
       ],
@@ -33,6 +54,9 @@ describe("statusText", () => {
     expect(text).toContain("Jul 3, 9:05 PM CDT removed 3 turn directories and 2 Codex sessions");
     expect(text).toContain("cellgraph/switchyard: swept Dec 5, 2:15 PM CST");
     expect(text).toContain("Release: v0.2.0 at 0123456789ab");
+    expect(text).toContain(
+      "  issue #120: paused: blocked\n    blocked: The issue doesn't say which API version to target.",
+    );
     expect(text).toContain(
       "Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.300, Codex 0.173.0 — differ " +
         "from the release's pins: Claude Code 2.1.300 (pinned 2.1.335). Re-provision it",

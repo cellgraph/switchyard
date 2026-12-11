@@ -14,6 +14,15 @@ export type OpenPullRequest = {
 
 export type PullRequest = { number: number; url: string; merged: boolean };
 
+/** An issue, or a PR read through the issues API. */
+export type Issue = {
+  number: number;
+  url: string;
+  open: boolean;
+  pullRequest: boolean;
+  body: string;
+};
+
 export type Repository = { defaultBranch: string; url: string };
 
 export type Review = { id: number; author: string; commitId: string; body: string };
@@ -131,6 +140,31 @@ export function parsePullRequest(data: unknown): PullRequest {
   return { number: pr.number, url: pr.html_url, merged: typeof pr.merged_at === "string" };
 }
 
+export function parseIssue(data: unknown): Issue {
+  const issue = data as {
+    number?: unknown;
+    html_url?: unknown;
+    state?: unknown;
+    body?: unknown;
+    pull_request?: unknown;
+  } | null;
+  if (
+    typeof issue?.number !== "number" ||
+    typeof issue.html_url !== "string" ||
+    typeof issue.state !== "string"
+  ) {
+    throw new Error(`Unexpected issue shape`);
+  }
+  return {
+    number: issue.number,
+    url: issue.html_url,
+    open: issue.state === "open",
+    // The issues API returns PRs too, marked with a pull_request object.
+    pullRequest: issue.pull_request != null,
+    body: typeof issue.body === "string" ? issue.body : "",
+  };
+}
+
 export function parseRepository(data: unknown): Repository {
   const repo = data as { default_branch?: unknown; html_url?: unknown } | null;
   if (typeof repo?.default_branch !== "string" || typeof repo.html_url !== "string") {
@@ -230,6 +264,10 @@ export class GitHub {
     return parseChecksFailed(
       await this.#get(`repos/${repository}/commits/${sha}/check-runs?per_page=${pageSize}`),
     );
+  }
+
+  async issue(repository: string, number: number) {
+    return parseIssue(await this.#get(`repos/${repository}/issues/${number}`));
   }
 
   async repository(repository: string) {
