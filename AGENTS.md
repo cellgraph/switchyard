@@ -48,6 +48,14 @@ Apply these principles when planning, implementing, and reviewing changes.
 - Do not change GitHub repository security settings as a workaround for automation.
 - Keep PRs to the default branch open for human approval. Switchyard never merges them.
 
+## Coordinator
+
+This section applies only when the operator names you as the coordinator in your session. Otherwise skip it. Switchyard's Reviewer and Implementer turns never have this role.
+
+- Prepare and hand off work as the guide's [section for the coordinating agent](docs/guide.md#handing-off-code-changes) says.
+- Open doc and plan PRs under the agents' GitHub identity, not the operator's. Leave merges into `main` to the operator.
+- Get the operator's approval before you cut a release or deploy.
+
 ## Git Branch Naming
 
 Use semantic branch names with the following prefixes:
