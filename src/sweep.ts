@@ -649,16 +649,18 @@ export class Controller {
 
   /**
    * Notifies about this sweep's free disk once while it's below the threshold. Free disk that
-   * wasn't measured leaves the notification as it is.
+   * wasn't measured leaves the notification as it is. Then delivers each notice's pending
+   * notification and PR comment. With notifications off, only the comments go out.
    */
   async #notify(freeBytes: number | null) {
+    const { notifyUrl } = this.#config;
     const notified = this.#store.housekeeping()?.lowDiskNotifiedAt != null;
     const low = freeBytes !== null && freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3;
     if (freeBytes !== null && !low && notified) this.#store.markLowDiskNotified(null);
-    if (low && !notified) {
+    if (notifyUrl !== null && low && !notified) {
       await this.#attempt("notify low disk", async () => {
         await send(
-          this.#config.notifyUrl,
+          notifyUrl,
           lowDiskNotification(
             new Date().toISOString(),
             this.#config.timeZone,
@@ -673,14 +675,14 @@ export class Controller {
     for (const plan of this.#store.plans()) {
       if (plan.notice === null || plan.noticeAt === null) continue;
       const { repository, path } = plan;
-      if (plan.notifiedAt === null) {
+      if (notifyUrl !== null && plan.notifiedAt === null) {
         await this.#attempt(`notify ${repository} ${plan.branch}`, async () => {
           const subject =
             plan.pr === null
               ? { repository, name: path, url: plan.url }
               : { repository, name: `#${plan.pr.number}`, url: plan.pr.url };
           await send(
-            this.#config.notifyUrl,
+            notifyUrl,
             notification(plan.notice!, plan.noticeAt!, this.#config.timeZone, subject),
           );
           this.#store.markPlanNotified(plan);
@@ -694,11 +696,12 @@ export class Controller {
       }
     }
     for (const issue of this.#store.issues()) {
+      if (notifyUrl === null) break;
       if (issue.notice === null || issue.noticeAt === null || issue.notifiedAt !== null) continue;
       const { repository, number } = issue;
       await this.#attempt(`notify ${repository} issue #${number}`, async () => {
         await send(
-          this.#config.notifyUrl,
+          notifyUrl,
           notification(issue.notice!, issue.noticeAt!, this.#config.timeZone, {
             repository,
             name: `issue #${number}`,
@@ -712,10 +715,10 @@ export class Controller {
     for (const workflow of this.#store.workflows()) {
       if (workflow.notice === null || workflow.noticeAt === null) continue;
       const { repository, number, notice } = workflow;
-      if (workflow.notifiedAt === null) {
+      if (notifyUrl !== null && workflow.notifiedAt === null) {
         await this.#attempt(`notify ${repository}#${number}`, async () => {
           await send(
-            this.#config.notifyUrl,
+            notifyUrl,
             notification(notice, workflow.noticeAt!, this.#config.timeZone, {
               ...workflow,
               name: `#${number}`,

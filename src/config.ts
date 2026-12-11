@@ -7,7 +7,8 @@ export type MergeMethod = "squash" | "merge" | "rebase";
 
 export type Config = {
   githubApiUrl: string;
-  notifyUrl: string;
+  /** Where direct notifications go, or null when `notifications` turns them off. */
+  notifyUrl: string | null;
   repositories: string[];
   sweepIntervalSeconds: number;
   databasePath: string;
@@ -72,6 +73,8 @@ export function loadConfig(path: string): Config {
     if (typeof effort === "string") parsed.effort = effort;
     return parsed;
   };
+  const notifications = value.notifications ?? true;
+  if (typeof notifications !== "boolean") fail("notifications must be true or false");
   const mergeMethod = value.mergeMethod ?? "squash";
   if (mergeMethod !== "squash" && mergeMethod !== "merge" && mergeMethod !== "rebase") {
     fail(`mergeMethod must be "squash", "merge" or "rebase"`);
@@ -95,7 +98,7 @@ export function loadConfig(path: string): Config {
   }
   return {
     githubApiUrl: text("githubApiUrl").replace(/\/+$/, ""),
-    notifyUrl: text("notifyUrl"),
+    notifyUrl: notifications ? text("notifyUrl") : null,
     repositories: repositories as string[],
     sweepIntervalSeconds: integer("sweepIntervalSeconds", 10),
     databasePath: text("databasePath"),

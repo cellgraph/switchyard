@@ -12,7 +12,7 @@ Every `sweepIntervalSeconds`, a sweep:
 2. Stops the running turns of ended workflows, plans and issue runs, and settles turns whose Rex block has closed. It copies the turn's output back, parses it, and for a Reviewer checks that GitHub shows the named review by `agentLogin` on the commit it names.
 3. Takes each workflow's next step, then each plan's, then each issue run's. Pure functions in `src/decide.ts` choose them: `decide` for a PR, `decidePlan` for a plan and `decideIssue` for an issue run.
 4. At most once an hour, removes old turn directories and Codex sessions from the agent VM, as described under [Turns](#turns). Other sweeps only measure the agent VM's free disk.
-5. Sends notifications for newly paused workflows, plans and issue runs, for plans ready for review, for opt-in PRs that become ready to merge, and when the agent VM's free disk is low. Each notification about a PR is also a comment on it that mentions `operatorLogin` and says what the PR needs, so it shows up in the operator's GitHub notifications. The controller records each notification and comment once it's accepted, so each event gets one of each, and retries a failed one on the next sweep.
+5. Sends notifications for newly paused workflows, plans and issue runs, for plans ready for review, for opt-in PRs that become ready to merge, and when the agent VM's free disk is low. Each notification about a PR is also a comment on it that mentions `operatorLogin` and says what the PR needs, so it shows up in the operator's GitHub notifications. The controller records each notification and comment once it's accepted, so each event gets one of each, and retries a failed one on the next sweep. With `notifications` off, it sends nothing to `notifyUrl` and records no notification. The comments are the same.
 
 Every step commits as it goes. SIGTERM ends the process, and the next start continues from GitHub and the recorded turns.
 
@@ -68,8 +68,10 @@ The controller's integration and the agents' integrations act as one GitHub App 
 
 The file at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.json`) sets:
 
-- `githubApiUrl`, `notifyUrl`, `sweepIntervalSeconds`, `databasePath`
+- `githubApiUrl`, `sweepIntervalSeconds`, `databasePath`
 - `repositories`: each `OWNER/REPO` set up as [Setting up Switchyard](setup.md#4-enable-a-repository) describes
+- `notifications`: whether the controller sends direct notifications, `true` (default) or `false`. Comments on PRs don't depend on it.
+- `notifyUrl`: the endpoint for direct notifications, required unless `notifications` is `false`
 - `agentRexServer`: the agent VM's Rex server, as `rex -S` takes it
 - `agentLogin`: the GitHub login agent reviews appear under
 - `operatorLogin`: the GitHub login of the operator, which comments mention when a PR needs them
@@ -97,7 +99,7 @@ These scripts work on a fresh Ubuntu VM with systemd that's reachable over SSH w
   3. Review and revision bring it to a new, ready head, where the defect is fixed and no check failed. GitHub shows an agent review of that head and one ready-to-merge comment mentioning `operatorLogin`, no turn sessions are left in Rex, the fixture's turn directories hold no clones, and `status` shows the deployed release, the agent VM's free disk and the release's pinned versions on it, and a housekeeping run without failure. The unlabeled PR isn't in `status` and has no agent review, and the test closes it.
   4. After the PR closes, the controller stops reporting it.
   5. An agent opens an issue with a Goal and Done-when checks. `issue start` runs it, and `status` shows the run until an Implementer's PR is open from `issue/N` to the default branch, labeled `switchyard` and closing the issue. That PR reaches a ready head that does what the issue asks, with the same evidence as step 3. The test closes the issue and the PR, and the controller stops reporting the PR.
-  6. `plan start` runs the plan to a plan-branch PR, the controller records the plan-ready notification as sent, and the plan PR has one plan-ready comment mentioning `operatorLogin`. Each increment's PR from this run merged into the plan branch after an agent review of its merged head. The plan branch's code does what the plan asks and passes `node --test`.
+  6. `plan start` runs the plan to a plan-branch PR, the controller records the plan-ready notification as sent, or none if `notifications` is off, and the plan PR has one plan-ready comment mentioning `operatorLogin`. Each increment's PR from this run merged into the plan branch after an agent review of its merged head. The plan branch's code does what the plan asks and passes `node --test`.
   7. The plan-branch PR reaches a ready head with an agent review, and stays open. No turn sessions are left in Rex, and the turn directories hold no clones.
   8. The test closes the plan's PRs and deletes its branches, and the controller stops reporting the plan. If the test fails, it cleans up whatever it opened the same way.
 - `node scripts/rex-soak.ts REX_SERVER [COUNT]` runs 100 no-op turns through the controller's Rex runner and checks that the agent's Rex server ends with the sessions it started with.
