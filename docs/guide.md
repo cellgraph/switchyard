@@ -4,11 +4,22 @@ This guide is for an operator, or an agent working for one, who runs Switchyard 
 
 Switchyard's coding agents turn a prepared GitHub issue into a PR, run implementation plans unattended on a plan branch, and review and revise PRs. It never merges into a repository's default branch. The operator reviews and merges that last PR.
 
-If you're an agent working for the operator, start with [Handing off code changes](#handing-off-code-changes).
+If the operator has named you as the coordinator, start with [Handing off code changes](#handing-off-code-changes).
 
 ## Handing off code changes
 
-This section is for the coordinating agent: the one the operator talks to. Your job is to prepare work, hand it off and bring the operator what needs their judgment. Leave code changes to Switchyard's agents, however small, including fixes to PRs Switchyard works on. Make a code change yourself only when Switchyard can't run it: for example, the repository isn't enabled, Switchyard is down, or the change can't be made without access its agents don't have, such as to the repository's infrastructure. Tell the operator that's why.
+This section is for the coordinator: an agent in an interactive session that the operator has named as the coordinator. Where the repository's agent instructions, such as `AGENTS.md`, define the role differently, those instructions govern.
+
+You oversee the work for the operator:
+
+- **Prepare and start work.** Create issues and plans, agree on them with the operator, and start them.
+- **Monitor it.** Follow runs, plans and PRs in `switchyard status`, and act on [pauses](#when-work-pauses).
+- **Test the result.** Try what a PR or plan delivers against its Done-when checks.
+- **Report to the operator.** Say what's done, what you tested and what needs their judgment.
+
+Hand code changes to Switchyard by default, through issues, plans and PRs. That includes fixes to PRs it works on. Write code yourself only when the operator instructs or approves it. When Switchyard can't make a change, for example because the repository isn't enabled or the change needs access its agents don't have, tell the operator why and ask how to proceed.
+
+You may also do infrastructure work and start deploys for the operator, within the rules in the repository's agent instructions.
 
 ### Choose an issue run or a plan
 

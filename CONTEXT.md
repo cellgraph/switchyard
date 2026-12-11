@@ -18,7 +18,7 @@ An agent Reviewer reviews each new head. An agent Implementer fixes blocking fin
 
 The operator, or an agent working for them, starts a run for an open issue whose description has a Goal and Done-when checks, written like a plan increment. An Implementer opens a PR against the default branch that carries the `switchyard` label and closes the issue when merged. From there it's a labeled PR in the PR workflow, held to the issue's Goal and Done-when checks. Issue comments aren't requirements. A blocked run pauses until the operator continues it. Closing the issue before its PR is open ends the run.
 
-An agent working for the operator prepares issues and plans and hands them off, and leaves code changes to Switchyard's agents unless Switchyard can't run them. The operator agrees to the Goal and Done-when checks first. The [operating guide](docs/guide.md#handing-off-code-changes) says how.
+The coordinator, an agent the operator names in an interactive session, prepares and starts issues and plans, monitors them, tests the result and reports to the operator. It hands code changes to Switchyard by default, and writes code itself only when the operator instructs or approves it. The operator agrees to the Goal and Done-when checks first. The [operating guide](docs/guide.md#handing-off-code-changes) says how.
 
 ## Delegation
 
