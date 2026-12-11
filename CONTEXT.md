@@ -6,13 +6,19 @@ This document records current product direction and scope. Architecture rational
 
 ## Vision
 
-Switchyard is a software development orchestrator. Its first workflow is PR review and revision. Its second workflow runs multi-increment implementation plans unattended on a plan branch, and hands the operator one PR to review and test.
+Switchyard is a software development orchestrator. It reviews and revises PRs. It runs an issue, for work that fits one PR, to a PR that's ready for the operator to merge. It runs multi-increment implementation plans unattended on a plan branch, and hands the operator one PR to review and test.
 
 ## PR workflow
 
-In an enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other same-repository PRs the operator opts in with the `switchyard` label. Other PRs, such as Dependabot's or the operator's own, get no turns. Drafts wait until ready. Closing the PR or removing its label ends its workflow.
+In an enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other same-repository PRs with the `switchyard` label: those the operator opts in, and those its issue runs open. Other PRs, such as Dependabot's or the operator's own, get no turns. Drafts wait until ready. Closing the PR or removing its label ends its workflow.
 
 An agent Reviewer reviews each new head. An agent Implementer fixes blocking findings or replies with reasons, and fixes failed checks. Agents publish reviews and replies on GitHub and do all implementation, validation, commits and pushes. A PR is ready when the latest agent review of its head is clean and no check on that head failed. Review and revision are bounded. Switchyard merges increment PRs into plan branches and never merges into the default branch.
+
+## Issue runs
+
+The operator, or an agent working for them, starts a run for an open issue whose description has a Goal and Done-when checks, written like a plan increment. An Implementer opens a PR against the default branch that carries the `switchyard` label and closes the issue when merged. From there it's a labeled PR in the PR workflow, held to the issue's Goal and Done-when checks. Issue comments aren't requirements. A blocked run pauses until the operator continues it. Closing the issue before its PR is open ends the run.
+
+An agent working for the operator prepares issues and plans and hands them off, and leaves code changes to Switchyard's agents unless Switchyard can't run them. The operator agrees to the Goal and Done-when checks first. The [operating guide](docs/guide.md#handing-off-code-changes) says how.
 
 ## Delegation
 

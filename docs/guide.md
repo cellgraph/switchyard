@@ -2,7 +2,44 @@
 
 This guide is for an operator, or an agent working for one, who runs Switchyard from its command line. `switchyard guide` prints it. The [architecture overview](architecture.md) explains how the controller works.
 
-Switchyard reviews and revises GitHub PRs with coding agents, and runs implementation plans unattended on a plan branch. It never merges into a repository's default branch. The operator reviews and merges that last PR.
+Switchyard's coding agents turn a prepared GitHub issue into a PR, run implementation plans unattended on a plan branch, and review and revise PRs. It never merges into a repository's default branch. The operator reviews and merges that last PR.
+
+If you're an agent working for the operator, start with [Handing off code changes](#handing-off-code-changes).
+
+## Handing off code changes
+
+This section is for the coordinating agent: the one the operator talks to. Your job is to prepare work, hand it off and bring the operator what needs their judgment. Leave code changes to Switchyard's agents, however small, including fixes to PRs Switchyard works on. Make a code change yourself only when Switchyard can't run it: for example, the repository isn't enabled, Switchyard is down, or the change can't be made without access its agents don't have, such as to the repository's infrastructure. Tell the operator that's why.
+
+### Choose an issue run or a plan
+
+- **Issue run:** the work fits one PR that the operator can review and test on its own. Start it with `switchyard issue start`. Give independent changes an issue each.
+- **Plan:** the work needs several PRs that build on each other, or the operator wants to test it as a whole before any of it reaches the default branch. Write it with the [planning guide](planning.md), and start it with `switchyard plan start` once the operator has agreed to it and merged it.
+- **A PR that already exists:** label it `switchyard` to have it reviewed and revised.
+
+If an issue grows past one PR while you prepare it, make it a plan.
+
+### Prepare an issue
+
+An issue is ready when an Implementer can finish it without asking a question, and the operator has agreed to its Goal and Done-when checks. The Implementer gets the issue's description and the repository. It doesn't see your conversation with the operator, and the issue's comments aren't requirements.
+
+1. Read the code the change touches, and find the decisions the work needs. Settle them with the operator now. An Implementer that meets an open decision stops, and the run pauses.
+2. Write the description like a plan increment, with the `**Goal:**` and `**Done when:**` lines as shown. `issue start` looks for them.
+
+   ```markdown
+   **Goal:** One or two sentences about the outcome, not the design.
+
+   **Done when:**
+
+   - An observable check the operator could perform.
+   - Three to six of these.
+
+   **Out of scope:** Only things an agent would plausibly be tempted to do.
+   ```
+
+   Put every decision and fact the Implementer needs in the description, or link to where it is in the repository. The [planning guide's rules](planning.md#rules) apply here too. Keep secrets out.
+
+3. Show the operator the Goal and Done-when checks, and get their agreement. They're the requirements the PR is held to, so don't add or change one without asking, before or after the run starts.
+4. Run `switchyard issue start OWNER/REPO#N`, and follow it in `switchyard status`. When it pauses, see [When work pauses](#when-work-pauses).
 
 ## Where it runs
 
@@ -38,7 +75,7 @@ Prints the list of commands and points to this guide.
 
 ### `switchyard status [--json]`
 
-Shows the deployed release, the GitHub rate limit, the agent VM's free disk and the versions it runs, the last housekeeping run, when each enabled repository was last swept, each plan's progress, and the state and turns of each PR Switchyard works on. `--json` prints the full report, including every turn, for scripts. See [Reading status](#reading-status).
+Shows the deployed release, the GitHub rate limit, the agent VM's free disk and the versions it runs, the last housekeeping run, when each enabled repository was last swept, each plan's progress, each issue run whose PR isn't open yet, and the state and turns of each PR Switchyard works on. `--json` prints the full report, including every turn, for scripts. See [Reading status](#reading-status).
 
 ### `switchyard reconcile`
 
@@ -54,9 +91,9 @@ Continues a paused PR workflow, with fresh review, revision and retry counts. `N
 
 ### `switchyard issue start OWNER/REPO#N`
 
-Runs an open issue: an Implementer opens a PR from `issue/N` against the default branch, labeled `switchyard`, whose description closes the issue when it merges. From then on it's an ordinary opt-in PR, reviewed and revised against the issue's Goal and Done-when checks, and the operator merges it. The issue's comments aren't requirements. The command refuses, and says what's missing, unless the issue's description is written like a plan increment: a `**Goal:**` line, then `**Done when:**` and a list of checks.
+Runs an open issue: an Implementer opens a PR from `issue/N` against the default branch, labeled `switchyard`, whose description closes the issue when it merges. From then on it's an ordinary opt-in PR, reviewed and revised against the issue's Goal and Done-when checks, and the operator merges it. The command refuses, and says what's missing, unless the issue is open and its description has a `**Goal:**` line, then `**Done when:**` and a list of checks. [Prepare an issue](#prepare-an-issue) says how to write one.
 
-`status` shows the run until its PR is open. A failed turn is retried. A run that's blocked or out of retries pauses and notifies the operator, and `status` gives the reason. Run `issue start` again to continue it with fresh retry counts. Closing the issue before its PR is open ends the run.
+`status` shows the run until its PR is open, and then shows the PR. Run `issue start` again to continue a paused run, with fresh retry counts. It refuses if the run isn't paused or its PR is open. Closing the issue before its PR is open ends the run.
 
 ### `switchyard plan start OWNER/REPO PATH`
 
@@ -74,11 +111,11 @@ Stops running a plan and its running turn. The plan branch and its PRs stay on G
 
 ### `switchyard serve`
 
-Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads the open PRs, runs Reviewer and Implementer turns on the agent VM, merges ready increment PRs into their plan branches, starts the next increment, opens a plan's PR to the default branch when its last increment has merged, comments on PRs that need the operator, and sends notifications. The `switchyard` service runs it. Don't run a second one. `serve` reads the configuration only at startup, so restart the service after changing it.
+Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads the open PRs, runs Reviewer and Implementer turns on the agent VM, starts issue runs, merges ready increment PRs into their plan branches, starts the next increment, opens a plan's PR to the default branch when its last increment has merged, comments on PRs that need the operator, and sends notifications. The `switchyard` service runs it. Don't run a second one. `serve` reads the configuration only at startup, so restart the service after changing it.
 
 ## What Switchyard works on
 
-In each enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other PRs from the same repository that carry the `switchyard` label. Other PRs get no turns and don't appear in `status`. Drafts wait until they're marked ready. Closing an opt-in PR, or removing its label, ends its workflow. A plan's PRs belong to the plan: see [When work pauses](#when-work-pauses) for how to end them. [Setting up Switchyard](setup.md#4-enable-a-repository) says what a repository needs first.
+In each enabled repository, Switchyard works on its own plans' increment PRs and plan PRs, and on other PRs from the same repository that carry the `switchyard` label, which include the PRs its issue runs open. Other PRs get no turns and don't appear in `status`. Drafts wait until they're marked ready. Closing an opt-in PR, or removing its label, ends its workflow. A plan's PRs belong to the plan: see [When work pauses](#when-work-pauses) for how to end them. [Setting up Switchyard](setup.md#4-enable-a-repository) says what a repository needs first.
 
 For each PR, a Reviewer agent reviews every new head. When the review has findings, an Implementer agent fixes them or replies with reasons, and the Reviewer reviews again. The Implementer also fixes failed checks. A PR is ready when the latest agent review of its head is clean and no check on that head failed. A ready increment PR merges into its plan branch. A ready opt-in PR or plan PR waits for the operator, who is notified.
 
@@ -92,6 +129,8 @@ Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0
 Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex sessions
 cellgraph/switchyard: swept Dec 5, 2:15 PM CST
   plan docs/plans/010-guide.md on plan/010-guide: increment 2: increment PR open, #51
+  issue #57: paused: blocked
+    blocked: The issue doesn't say which time zone the report uses.
   #51 at 3f2a9c1: reviewer running, 3 turns
   #48 at 9b07d2e: paused: allowance, 12 turns
     last turn: Timed out after 45 minutes
@@ -104,6 +143,7 @@ cellgraph/switchyard: swept Dec 5, 2:15 PM CST
 - **Retention** is the last housekeeping run on the agent VM: the turn directories and Codex sessions it removed, and its failure, if any. Claude Code removes its own sessions after `CLAUDE_RETENTION_DAYS`, set when the agent VM is provisioned. The next sweep retries a failure.
 - Each **repository** line shows its last sweep. `never swept` means `serve` hasn't read it since it was enabled. `failed:` gives the error of the last read.
 - Each **plan** line shows the plan file, its branch, its state, and its current PR.
+- Each **issue** line shows an issue run whose PR isn't open yet, and its state. `blocked:` below it gives the agent's reason.
 - Each **PR** line shows its number, `(draft)` for a draft, its head commit, its state, and how many turns it has had.
 - **last turn** gives the error of the latest turn, if it had one.
 
@@ -117,6 +157,15 @@ A plan's state is `increment N:` followed by what it's doing:
 | `increment N: turn slots full`              | Waiting for a free turn slot (`maxConcurrentTurns`)                         |
 | `ready for review`                          | Every increment merged. The plan PR is open for the operator                |
 | `paused: escalated`, `blocked` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses)         |
+
+An issue run's state is one of these until its PR is open. Then the run leaves the list, and the PR has its own line:
+
+| Issue run state                             | Meaning                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------- |
+| `started` or `resumed`                      | Waiting for the next sweep                                          |
+| `implementer running`                       | An Implementer is opening the issue's PR                            |
+| `turn slots full`                           | Waiting for a free turn slot                                        |
+| `paused: blocked`, `escalated` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses) |
 
 A PR's state is one of:
 
@@ -135,21 +184,21 @@ A failed or timed-out turn is retried on the next sweep, up to `maxAttempts` tim
 
 ## When work pauses
 
-Switchyard pauses a PR workflow or a plan when it needs the operator's judgment, and notifies the operator. For a PR, it also comments on the PR, mentioning `operatorLogin` and saying what the PR needs. A paused plan has no PR to comment on, so read its last turn in `status --json`: its `summary` says why the agent stopped. Nothing happens on a paused PR or plan until it's resumed or ended.
+Switchyard pauses a PR workflow, a plan or an issue run when it needs the operator's judgment, and notifies the operator. For a PR, it also comments on the PR, mentioning `operatorLogin` and saying what the PR needs. A paused plan or issue run has no PR to comment on. Read its last turn in `status --json`: its `summary` says why the agent stopped. `status` also shows that reason for a blocked issue run. Nothing happens on paused work until it's resumed or ended.
 
-| Pause       | What happened                                                                                          | What to do                                                                                                                                                               |
-| ----------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `escalated` | The Implementer escalated a review finding instead of fixing it, or a plan turn escalated              | Decide the finding on the PR, or update the plan on the default branch, then resume                                                                                      |
-| `blocked`   | An agent reported it can't go on. The PR comment, or a plan's last turn `summary`, gives its reason    | Resolve what blocks it, such as a missing decision, an access problem or a plan to change, then resume                                                                   |
-| `retries`   | A turn failed, timed out or ended without its result on every attempt                                  | Read the error in `status` or `status --json`. Fix its cause, such as the agent VM, a provider login or GitHub access, then resume                                       |
-| `allowance` | Review and revision used up `maxReviews` or `maxRevisions` before a clean review with no failed checks | Read the latest review and the checks on the PR's head. Push a fix or answer the findings, then resume to continue with fresh counts. To end the work instead, see below |
+| Pause       | What happened                                                                                                            | What to do                                                                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `escalated` | The Implementer escalated a review finding instead of fixing it, or a plan or issue turn escalated                       | Decide the finding on the PR, or update the plan on the default branch or the issue's description, then resume                                                           |
+| `blocked`   | An agent reported it can't go on. The PR comment, or the last turn's `summary` for a plan or issue run, gives its reason | Resolve what blocks it, such as a missing decision, an access problem, or a plan or issue description to change, then resume                                             |
+| `retries`   | A turn failed, timed out or ended without its result on every attempt                                                    | Read the error in `status` or `status --json`. Fix its cause, such as the agent VM, a provider login or GitHub access, then resume                                       |
+| `allowance` | Review and revision used up `maxReviews` or `maxRevisions` before a clean review with no failed checks                   | Read the latest review and the checks on the PR's head. Push a fix or answer the findings, then resume to continue with fresh counts. To end the work instead, see below |
 
-Resume a PR with `switchyard resume OWNER/REPO#N`, and a plan with `switchyard plan resume OWNER/REPO PATH`. A plan reads its plan file from the default branch each time an increment starts, so a change merged there applies when the increment starts again.
+Resume a PR with `switchyard resume OWNER/REPO#N`, a plan with `switchyard plan resume OWNER/REPO PATH`, and an issue run with `switchyard issue start OWNER/REPO#N`, where `N` is the issue's number. Once an issue run's PR is open, pauses belong to the PR, so resume that with the PR's number. An issue run reads the issue's description each time a turn starts, so put a decision there, not in a comment. A plan reads its plan file from the default branch each time an increment starts, so a change merged there applies when the increment starts again.
 
-To end work instead of resuming it, close an opt-in PR or remove its `switchyard` label. For a plan, run `switchyard plan stop OWNER/REPO PATH` first, then close its PRs if you don't want them. Closing a plan's increment PR while the plan runs starts that increment again with a new PR, and removing its label doesn't stop it. To run a plan again from the start, stop it, close its PRs, delete its branch with `git push origin --delete plan/NAME`, and run `plan start` again.
+To end work instead of resuming it, close an opt-in PR or remove its `switchyard` label. For an issue run whose PR isn't open yet, close the issue. For a plan, run `switchyard plan stop OWNER/REPO PATH` first, then close its PRs if you don't want them. Closing a plan's increment PR while the plan runs starts that increment again with a new PR, and removing its label doesn't stop it. To run a plan again from the start, stop it, close its PRs, delete its branch with `git push origin --delete plan/NAME`, and run `plan start` again.
 
 ## Other notices
 
 - **Plan ready for review:** every increment merged into the plan branch, and Switchyard opened a PR from it to the default branch. That PR is reviewed like any other and gathers the agents' notes for the operator in its description. Review and test the plan, and merge it when you're satisfied. Switchyard never merges it. The plan ends when that PR closes.
-- **Ready to merge:** an opt-in PR has a clean agent review and no failed checks. Review it and merge it when you're satisfied.
+- **Ready to merge:** an opt-in PR, such as one from an issue run, has a clean agent review and no failed checks. Review it and merge it when you're satisfied.
 - **Agent VM disk space low:** free disk on the agent VM fell below `minFreeDiskGiB`. Free space there, or lower `retentionDays`.
