@@ -69,9 +69,33 @@ export type Plan = {
   resumedAfter: number;
 };
 
+/** An issue run: an Implementer turn opens a PR for the issue, which then is an ordinary labeled PR. */
+export type IssueRun = {
+  repository: string;
+  number: number;
+  url: string;
+  defaultBranch: string;
+  /**
+   * The run's open PR against the default branch, once there is one. The run stays recorded
+   * until that PR closes, so its workflow's turns are held to the issue.
+   */
+  pr: number | null;
+  /** The last decision, for status. */
+  state: string;
+  /** A pause, with its time and whether the notification went out. */
+  notice: Pause | null;
+  noticeAt: string | null;
+  notifiedAt: string | null;
+  /** Turns up to this ID belong to before the run was last continued. */
+  resumedAfter: number;
+};
+
 export type TurnRecord = Turn & {
   repository: string;
-  /** The PR the turn works on, or null for a turn that starts a plan's increment. */
+  /**
+   * The PR the turn works on, the issue for a turn that starts an issue run, or null for a turn
+   * that starts a plan's increment.
+   */
   number: number | null;
   plan: string | null;
   increment: number | null;
@@ -148,6 +172,19 @@ export class Store {
         resumed_after INTEGER NOT NULL,
         started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
         PRIMARY KEY (repository, branch)
+      );
+      CREATE TABLE IF NOT EXISTS issues (
+        repository TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        url TEXT NOT NULL,
+        default_branch TEXT NOT NULL,
+        pr INTEGER,
+        state TEXT NOT NULL DEFAULT 'started',
+        notice TEXT,
+        notice_at TEXT,
+        notified_at TEXT,
+        resumed_after INTEGER NOT NULL,
+        PRIMARY KEY (repository, number)
       );
       CREATE TABLE IF NOT EXISTS turns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -525,6 +562,86 @@ export class Store {
     return changes > 0;
   }
 
+  /** Records an issue run as started. False if the issue already has a run. */
+  startIssue(issue: { repository: string; number: number; url: string; defaultBranch: string }) {
+    const { changes } = this.#db
+      .prepare(
+        `INSERT INTO issues (repository, number, url, default_branch, resumed_after)
+         VALUES (?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
+         ON CONFLICT (repository, number) DO NOTHING`,
+      )
+      .run(issue.repository, issue.number, issue.url, issue.defaultBranch);
+    return changes > 0;
+  }
+
+  issues(repository?: string): IssueRun[] {
+    const rows = (
+      repository === undefined
+        ? this.#db.prepare("SELECT * FROM issues ORDER BY repository, number").all()
+        : this.#db
+            .prepare("SELECT * FROM issues WHERE repository = ? ORDER BY number")
+            .all(repository)
+    ) as Record<string, string | number | null>[];
+    return rows.map((row) => ({
+      repository: row.repository as string,
+      number: row.number as number,
+      url: row.url as string,
+      defaultBranch: row.default_branch as string,
+      pr: row.pr as number | null,
+      state: row.state as string,
+      notice: row.notice as Pause | null,
+      noticeAt: row.notice_at as string | null,
+      notifiedAt: row.notified_at as string | null,
+      resumedAfter: row.resumed_after as number,
+    }));
+  }
+
+  setIssueState(issue: IssueRun, state: string) {
+    this.#db
+      .prepare("UPDATE issues SET state = ? WHERE repository = ? AND number = ?")
+      .run(state, issue.repository, issue.number);
+  }
+
+  setIssuePr(issue: IssueRun, pr: number) {
+    this.#db
+      .prepare(`UPDATE issues SET pr = ?, state = 'PR open' WHERE repository = ? AND number = ?`)
+      .run(pr, issue.repository, issue.number);
+  }
+
+  pauseIssue(issue: IssueRun, pause: Pause) {
+    this.#db
+      .prepare(
+        `UPDATE issues SET notice = ?, notice_at = ?, notified_at = NULL, state = ?
+         WHERE repository = ? AND number = ?`,
+      )
+      .run(pause, new Date().toISOString(), `paused: ${pause}`, issue.repository, issue.number);
+  }
+
+  markIssueNotified(issue: IssueRun) {
+    this.#db
+      .prepare("UPDATE issues SET notified_at = ? WHERE repository = ? AND number = ?")
+      .run(new Date().toISOString(), issue.repository, issue.number);
+  }
+
+  /** Clears an issue run's pause and starts its retry count again. False if it isn't paused. */
+  resumeIssue(repository: string, number: number): boolean {
+    const { changes } = this.#db
+      .prepare(
+        `UPDATE issues SET notice = NULL, notice_at = NULL, notified_at = NULL,
+           state = 'resumed', resumed_after = (SELECT coalesce(max(id), 0) FROM turns)
+         WHERE repository = ? AND number = ? AND notice IS NOT NULL AND pr IS NULL`,
+      )
+      .run(repository, number);
+    return changes > 0;
+  }
+
+  /** Forgets an issue run. Settling stops its running turn. */
+  endIssue(issue: { repository: string; number: number }) {
+    this.#db
+      .prepare("DELETE FROM issues WHERE repository = ? AND number = ?")
+      .run(issue.repository, issue.number);
+  }
+
   startTurn(turn: {
     repository: string;
     number: number | null;
@@ -627,6 +744,16 @@ export class Store {
       plan.branch,
       plan.increment,
       plan.resumedAfter,
+    );
+  }
+
+  /** An issue run's turns since it started or was last continued. */
+  issueTurns(issue: IssueRun): TurnRecord[] {
+    return this.#turns(
+      "repository = ? AND number = ? AND reason = 'issue' AND id > ?",
+      issue.repository,
+      issue.number,
+      issue.resumedAfter,
     );
   }
 

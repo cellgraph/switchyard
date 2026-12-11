@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs on the agent VM in a Rex block, as an agent would, with the agent's GitHub access.
 # Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | open-unlabeled REPO BRANCH CLONE RESULT_FILE
-#        | reviewed REPO PR_NUMBER HEAD LOGIN | unreviewed REPO PR_NUMBER LOGIN
-#        | close REPO PR_NUMBER BRANCH CLONE | plan-check REPO PLAN BRANCH
+#        | reviewed REPO PR_NUMBER HEAD LOGIN FUNCTION EXPECTED | unreviewed REPO PR_NUMBER LOGIN
+#        | close REPO PR_NUMBER BRANCH CLONE | issue-open REPO TITLE RESULT_FILE
+#        | issue-pr REPO ISSUE RESULT_FILE | issue-cleanup REPO ISSUE | plan-check REPO PLAN BRANCH
 #        | plan-done REPO BRANCH PR_NUMBER LOGIN SINCE | reviewed-plan REPO PR_NUMBER HEAD LOGIN
 #        | commented REPO PR_NUMBER OPERATOR TEXT | plan-cleanup REPO BRANCH
 set -euo pipefail
@@ -94,8 +95,8 @@ JS
     ;;
   reviewed)
     # The PR is still at HEAD, its checks passed there, an agent review on GitHub covers that
-    # commit, and the planted defect is fixed there.
-    repo=$2 number=$3 head=$4 login=$5
+    # commit, and FUNCTION in FUNCTION.mjs returns EXPECTED for [2, 5] there.
+    repo=$2 number=$3 head=$4 login=$5 function=$6 expected=$7
     current=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
     [[ $current == "$head" ]] || { echo "#$number moved to $current" >&2; exit 1; }
     # Pending checks don't hold a PR back, but failed ones send it to the Implementer. (ADR-0009)
@@ -104,15 +105,56 @@ JS
     reviews=$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
       --jq "[.[] | select(.user.login == \"$login\" and .commit_id == \"$head\")] | length")
     ((reviews > 0)) || { echo "No review by $login on $head" >&2; exit 1; }
-    fixed=$(mktemp -d)
-    gh api "repos/$repo/contents/max.mjs?ref=$head" --jq .content | base64 -d >"$fixed/max.mjs"
-    node -e 'import(process.argv[1]).then((m) => process.exit(m.max([2, 3]) === 3 ? 0 : 1))' \
-      "$fixed/max.mjs" || { echo "max is still wrong at $head" >&2; exit 1; }
-    rm -rf "$fixed"
+    work=$(mktemp -d)
+    gh api "repos/$repo/contents/$function.mjs?ref=$head" --jq .content | base64 -d >"$work/$function.mjs"
+    node -e '
+      const [file, name, expected] = process.argv.slice(1);
+      import(file).then((m) => process.exit(m[name]([2, 5]) === Number(expected) ? 0 : 1))' \
+      "$work/$function.mjs" "$function" "$expected" ||
+      { echo "$function([2, 5]) isn't $expected at $head" >&2; exit 1; }
+    rm -rf "$work"
     ;;
   close)
     gh pr close "$3" -R "$2"
     git -C "$5" push -q origin --delete "$4"
+    ;;
+  issue-open)
+    repo=$2 title=$3 result=$4
+    url=$(gh issue create -R "$repo" --title "$title" --body-file - <<'MD'
+**Goal:** The fixture can tell how far apart a list's values are.
+
+**Done when:**
+
+- `spread.mjs` exports `spread(values)`, which returns the largest value minus the smallest.
+- `spread([2, 5])` returns 3 and `spread([4])` returns 0.
+- `node --test` covers both cases.
+
+**Out of scope:** Handling an empty list. Changes to `totals.mjs`.
+
+Opened by the Switchyard smoke test, which closes it when it finishes.
+MD
+    )
+    echo "${url##*/}" >"$result"
+    ;;
+  issue-pr)
+    # The issue run's open PR goes to the default branch, carries the label and closes the issue.
+    repo=$2 issue=$3 result=$4
+    default=$(gh api "repos/$repo" --jq .default_branch)
+    number=$(gh pr list -R "$repo" --head "issue/$issue" --base "$default" --label switchyard \
+      --state open --json number,closingIssuesReferences \
+      --jq ".[] | select(any(.closingIssuesReferences[]; .number == $issue)) | .number")
+    [[ -n $number ]] ||
+      { echo "No open PR from issue/$issue to $default is labeled switchyard and closes #$issue" >&2; exit 1; }
+    echo "$number" >"$result"
+    ;;
+  issue-cleanup)
+    # Closes the issue, which ends its run if no PR is open yet, then its PR, and deletes its branch.
+    repo=$2 issue=$3
+    gh issue close "$issue" -R "$repo"
+    for number in $(gh pr list -R "$repo" --head "issue/$issue" --state open --json number --jq '.[].number'); do
+      gh pr close "$number" -R "$repo"
+    done
+    delete_branches "$repo" "issue/$issue"
     ;;
   plan-check)
     # The plan is on the default branch, and no earlier run left its branches behind.

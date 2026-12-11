@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   parseChecksFailed,
+  parseIssue,
   parseMergedPullRequests,
   parsePullRequest,
   parsePullRequests,
@@ -22,6 +23,11 @@ const checkRuns = fixture("check-runs.json") as { check_runs: Record<string, unk
 const merged = fixture("pull-merged.json") as Record<string, unknown>;
 // A real GET /repos/cellgraph/switchyard/pulls/56: a labeled Dependabot PR.
 const labeled = fixture("pull-labeled.json");
+// Real GET /repos/cellgraph/switchyard/issues/N responses: an open issue, a closed one, and a
+// PR, which the issues API returns too.
+const openIssue = fixture("issue-open.json");
+const closedIssue = fixture("issue-closed.json");
+const pullAsIssue = fixture("issue-pull.json");
 // A real GET /repos/cellgraph/switchyard-phase-d-fixture.
 const repository = fixture("repository.json");
 
@@ -118,5 +124,25 @@ describe("parseRepository", () => {
       defaultBranch: "main",
       url: "https://github.com/cellgraph/switchyard-phase-d-fixture",
     });
+  });
+});
+
+describe("parseIssue", () => {
+  it("reads an open issue", () => {
+    expect(parseIssue(openIssue)).toEqual({
+      number: 74,
+      url: "https://github.com/cellgraph/switchyard/issues/74",
+      open: true,
+      pullRequest: false,
+      body: expect.stringContaining("engineering chief of staff"),
+    });
+  });
+
+  it("reads a closed issue", () => {
+    expect(parseIssue(closedIssue)).toMatchObject({ number: 113, open: false, pullRequest: false });
+  });
+
+  it("tells a PR from an issue", () => {
+    expect(parseIssue(pullAsIssue)).toMatchObject({ number: 118, pullRequest: true });
   });
 });

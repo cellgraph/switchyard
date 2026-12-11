@@ -4,10 +4,11 @@
 #   The agent VM's Rex server must be in this workstation's Rex hosts under the first label of
 #   AGENT_HOST, as scripts/provision-agent adds it. FIXTURE_REPO must be enabled in the
 #   controller's configuration, run CI on pull requests, have a ruleset that keeps apps off its
-#   default branch, have a switchyard label, and have the two-increment plan docs/plans/001-statistics.md on its default
-#   branch. The controller runs real agent turns on a PR and on the plan, so it takes a while.
+#   default branch, have issues enabled and a switchyard label, and have the two-increment plan
+#   docs/plans/001-statistics.md on its default branch. The controller runs real agent turns on a
+#   PR, an issue and the plan, so it takes a while.
 set -euo pipefail
-[[ $# == 3 ]] || { sed -n 2,8p "$0" >&2; exit 2; }
+[[ $# == 3 ]] || { sed -n 2,9p "$0" >&2; exit 2; }
 controller=$1 agent=$2 repo=$3
 plan=docs/plans/001-statistics.md plan_branch=plan/001-statistics
 label=${agent%%.*}
@@ -110,6 +111,32 @@ plan_reported() {
       process.exit(1);
     }' "$repo" "$plan" "$@" || { (($? == 2)) && exit 1; return 1; }
 }
+# Wait until the controller reports the issue run "running" or "opened", which means it left the
+# run list because its PR is open. Fails after MINUTES, or at once if the run pauses.
+expect_issue() {
+  local number=$1 state=$2 minutes=$3 deadline
+  deadline=$((SECONDS + minutes * 60))
+  until issue_reported "$number" "$state"; do
+    ((SECONDS < deadline)) || { issue_reported "$number" "$state" verbose >&2; return 1; }
+    sleep 15
+  done
+}
+issue_reported() {
+  on_controller switchyard status --json | node -e '
+    const [repo, number, state, verbose] = process.argv.slice(1);
+    const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const entry = status.repositories.find((r) => r.repository === repo);
+    if (!entry) throw new Error(`${repo} is not enabled on the controller`);
+    const run = entry.issues.find((i) => i.number === Number(number));
+    if (run?.state.startsWith("paused")) {
+      console.error(`Issue #${number} paused: ${JSON.stringify(run)}`);
+      process.exit(2);
+    }
+    if (state === "running" ? !run : run) {
+      if (verbose) console.error(`Expected issue #${number} ${state}: ${JSON.stringify(run ?? entry)}`);
+      process.exit(1);
+    }' "$repo" "$@" || { (($? == 2)) && exit 1; return 1; }
+}
 turn_sessions() {
   rex -S "$label" ls --json | node -p '
     JSON.parse(require("fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === "switchyard-turn").length'
@@ -139,17 +166,18 @@ turns_cleaned() {
     { echo "status doesn't show a housekeeping run without failure" >&2; return 1; }
 }
 
-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $result-unlabeled $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
+ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $result-unlabeled $result-issue $result-issue-pr $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
 interval=$(config sweepIntervalSeconds)
 login=$(config agentLogin)
 operator=$(config operatorLogin)
 
 step "Agent clones, pushes, opens a labeled PR and an unlabeled one, reviews the first, sees CI pass on its commit, and is refused on main"
-number= unlabeled= plan_started=
+number= unlabeled= issue= plan_started=
 cleanup() {
   [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" "$clone" || true
   [[ -z $unlabeled ]] ||
     on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$clone" || true
+  [[ -z $issue ]] || on_agent issue-cleanup "$repo" "$issue" || true
   if [[ -n $plan_started ]]; then
     on_controller switchyard plan stop "$repo" "$plan" || true
     on_agent plan-cleanup "$repo" "$plan_branch" || true
@@ -174,7 +202,7 @@ ready=$(expect_status "$number" ready "" 60)
 echo "Ready at $ready after $(((SECONDS - start) / 60)) minutes"
 # The planted defect means a ready PR must have been revised.
 [[ $ready != "$head" ]] || { echo "#$number became ready without a revision" >&2; exit 1; }
-on_agent reviewed "$repo" "$number" "$ready" "$login"
+on_agent reviewed "$repo" "$number" "$ready" "$login" max 5
 commented_once "$number" "Ready to merge."
 on_controller switchyard status
 left=$(turn_sessions)
@@ -193,6 +221,30 @@ step "PR closes and the controller stops reporting it"
 on_agent close "$repo" "$number" "$branch" "$clone"
 closed=$number number=
 expect_status "$closed" closed "" $(((2 * interval + 59) / 60))
+
+step "An issue runs to a ready PR without the operator"
+on_agent issue-open "$repo" "Add spread ($branch)" "$result-issue"
+read -r issue < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result-issue")
+on_controller switchyard issue start "$repo#$issue"
+start=$SECONDS
+expect_issue "$issue" running 1
+expect_issue "$issue" opened 60
+on_agent issue-pr "$repo" "$issue" "$result-issue-pr"
+read -r issue_pr < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result-issue-pr")
+echo "Issue #$issue got PR #$issue_pr after $(((SECONDS - start) / 60)) minutes"
+issue_head=$(expect_status "$issue_pr" ready "" 60)
+echo "Ready at $issue_head after $(((SECONDS - start) / 60)) minutes"
+on_agent reviewed "$repo" "$issue_pr" "$issue_head" "$login" spread 3
+commented_once "$issue_pr" "Ready to merge."
+on_controller switchyard status
+left=$(turn_sessions)
+((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
+turns_cleaned
+
+step "The issue and its PR close and the controller stops reporting the PR"
+on_agent issue-cleanup "$repo" "$issue"
+issue=
+expect_status "$issue_pr" closed "" $(((2 * interval + 59) / 60))
 
 step "A two-increment plan runs to a plan-branch PR without the operator"
 on_agent plan-check "$repo" "$plan" "$plan_branch"

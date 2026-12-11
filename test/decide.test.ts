@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   type Action,
   decide,
+  decideIssue,
   decidePlan,
+  type IssueAction,
+  type IssueSituation,
   type PlanAction,
   type PlanSituation,
   type Situation,
@@ -330,6 +333,84 @@ const planCases: [string, Partial<PlanSituation>, PlanAction][] = [
 describe("decidePlan", () => {
   it.each(planCases)("%s", (_name, situation, expected) => {
     expect(decidePlan({ ...plan, ...situation })).toEqual(expected);
+  });
+});
+
+const issue: IssueSituation = {
+  now,
+  paused: false,
+  pr: false,
+  turns: [],
+  runningTurns: 0,
+  limits: base.limits,
+};
+
+const opens = (fields: Partial<Turn>) =>
+  turn({ role: "implementer", reason: "issue", headSha: null, outcome: "done", ...fields });
+const openPr = (attempt = 1): IssueAction => ({
+  kind: "dispatch",
+  role: "implementer",
+  reason: "issue",
+  attempt,
+});
+
+// The sweep ends the run when its issue closes, so that doesn't reach here.
+const issueCases: [string, Partial<IssueSituation>, IssueAction][] = [
+  ["a new run starts with an Implementer turn", {}, openPr()],
+  [
+    "full turn slots hold back the start",
+    { runningTurns: 2 },
+    { kind: "wait", why: "turn slots full" },
+  ],
+  [
+    "a running turn is left alone before its deadline",
+    { turns: [opens({ state: "running", outcome: null })] },
+    { kind: "wait", why: "implementer running" },
+  ],
+  [
+    "a running turn past its deadline is interrupted",
+    { turns: [opens({ id: 70, state: "running", outcome: null, deadline: earlier })] },
+    { kind: "interrupt", turnId: 70 },
+  ],
+  [
+    "a failed turn is retried as a fresh attempt",
+    { turns: [opens({ state: "failed", outcome: null })] },
+    openPr(2),
+  ],
+  [
+    "a turn that finished without an open labeled PR is retried",
+    { turns: [opens({ outcome: "done" })] },
+    openPr(2),
+  ],
+  [
+    "the last allowed attempt failing pauses for retries",
+    { turns: [opens({ state: "unknown", outcome: null, attempt: 3 })] },
+    { kind: "pause", pause: "retries" },
+  ],
+  [
+    "a blocked Implementer pauses the run",
+    { turns: [opens({ outcome: "blocked" })] },
+    { kind: "pause", pause: "blocked" },
+  ],
+  ["a paused run waits", { paused: true }, { kind: "wait", why: "paused" }],
+  [
+    "a run whose PR is open starts no more turns",
+    { pr: true, turns: [opens({ outcome: "done" })] },
+    { kind: "wait", why: "PR open" },
+  ],
+  [
+    "the opening turn keeps its deadline once the PR is open",
+    {
+      pr: true,
+      turns: [opens({ id: 70, state: "running", outcome: null, deadline: earlier })],
+    },
+    { kind: "interrupt", turnId: 70 },
+  ],
+];
+
+describe("decideIssue", () => {
+  it.each(issueCases)("%s", (_name, situation, expected) => {
+    expect(decideIssue({ ...issue, ...situation })).toEqual(expected);
   });
 });
 

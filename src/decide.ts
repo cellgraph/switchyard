@@ -51,7 +51,10 @@ export type Action =
   | { kind: "merge" };
 
 /** A running turn's next step, which holds even if its workflow is paused or a draft. */
-function running(s: { now: string; turns: Turn[] }): Action | null {
+function running(s: {
+  now: string;
+  turns: Turn[];
+}): Extract<Action, { kind: "wait" | "interrupt" }> | null {
   const last = s.turns.at(-1);
   if (last?.state !== "running") return null;
   return s.now >= last.deadline
@@ -60,7 +63,11 @@ function running(s: { now: string; turns: Turn[] }): Action | null {
 }
 
 function dispatcher(s: { runningTurns: number; limits: Limits }) {
-  return (role: Role, reason: Reason, attempt: number): Action =>
+  return (
+    role: Role,
+    reason: Reason,
+    attempt: number,
+  ): Extract<Action, { kind: "wait" | "dispatch" }> =>
     s.runningTurns >= s.limits.maxConcurrentTurns
       ? { kind: "wait", why: "turn slots full" }
       : { kind: "dispatch", role, reason, attempt };
@@ -135,16 +142,18 @@ export type PlanAction =
   | { kind: "finish" };
 
 /**
- * The next step for one plan. An Implementer turn starts each increment by opening its PR
- * against the plan branch. The PR's own workflow takes it to a merge, which moves the plan to
- * the next increment. After the last one, the plan finishes with a PR to the default branch.
+ * The next step for a run whose Implementer turn opens a PR, before a new attempt: a plan's
+ * increment or an issue. Null when it's time for a new attempt. `prOpen` names an open PR that
+ * the run waits for.
  */
-export function decidePlan(s: PlanSituation): PlanAction {
-  if (s.finished) return { kind: "wait", why: "plan PR open" };
+function opening(
+  s: { now: string; paused: boolean; turns: Turn[]; limits: Limits },
+  prOpen: string | null,
+): Extract<Action, { kind: "wait" | "interrupt" | "pause" }> | null {
   const turn = running(s);
-  if (turn !== null) return turn as PlanAction;
+  if (turn !== null) return turn;
   if (s.paused) return { kind: "wait", why: "paused" };
-  if (s.incrementPr) return { kind: "wait", why: "increment PR open" };
+  if (prOpen !== null) return { kind: "wait", why: `${prOpen} open` };
 
   const last = s.turns.at(-1);
   if (last?.state === "succeeded" && last.outcome === "blocked")
@@ -154,10 +163,47 @@ export function decidePlan(s: PlanSituation): PlanAction {
   // Any other earlier turn either failed or finished without opening a PR, so try again.
   if (last !== undefined && last.attempt >= s.limits.maxAttempts)
     return { kind: "pause", pause: "retries" };
+  return null;
+}
 
+const nextAttempt = (turns: Turn[]) => (turns.at(-1)?.attempt ?? 0) + 1;
+
+/**
+ * The next step for one plan. An Implementer turn starts each increment by opening its PR
+ * against the plan branch. The PR's own workflow takes it to a merge, which moves the plan to
+ * the next increment. After the last one, the plan finishes with a PR to the default branch.
+ */
+export function decidePlan(s: PlanSituation): PlanAction {
+  if (s.finished) return { kind: "wait", why: "plan PR open" };
+  const step = opening(s, s.incrementPr ? "increment PR" : null);
+  if (step !== null) return step;
   if (s.hasIncrement === null) return { kind: "read-plan" };
   if (!s.hasIncrement) return { kind: "finish" };
-  return dispatcher(s)("implementer", "increment", (last?.attempt ?? 0) + 1) as PlanAction;
+  return dispatcher(s)("implementer", "increment", nextAttempt(s.turns));
+}
+
+export type IssueSituation = {
+  now: string;
+  paused: boolean;
+  /** The run's labeled PR is open. */
+  pr: boolean;
+  /** The run's turns since it started or was last continued, oldest first. */
+  turns: Turn[];
+  runningTurns: number;
+  limits: Limits;
+};
+
+export type IssueAction = Extract<Action, { kind: "wait" | "interrupt" | "dispatch" | "pause" }>;
+
+/**
+ * The next step for an issue run until its PR is open: an Implementer turn opens a PR against
+ * the default branch, retried like an increment's start. Once the PR is open, it's an ordinary
+ * labeled PR, and the run only holds its opening turn to its deadline.
+ */
+export function decideIssue(s: IssueSituation): IssueAction {
+  return (
+    opening(s, s.pr ? "PR" : null) ?? dispatcher(s)("implementer", "issue", nextAttempt(s.turns))
+  );
 }
 
 /** The label an operator puts on a PR to have Switchyard work on it. */
