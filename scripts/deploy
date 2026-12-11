@@ -16,8 +16,9 @@ node_version=$(git -C "$repo" show "$sha:.node-version")
 pnpm=$(git -C "$repo" show "$sha:package.json" |
   sed -n 's/^ *"packageManager": *"\([^"]*\)".*/\1/p')
 [[ -n $pnpm ]] || { echo "No packageManager in package.json at $sha" >&2; exit 1; }
-# shellcheck source=scripts/versions
-source <(git -C "$repo" show "$sha:scripts/versions")
+# macOS's bash 3.2 can't source a process substitution: it reads nothing and reports no error.
+versions=$(git -C "$repo" show "$sha:scripts/versions")
+eval "$versions"
 remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"; }
 
 echo "Deploying $release (${sha:0:12}) to $host"
