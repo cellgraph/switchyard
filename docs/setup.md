@@ -8,7 +8,7 @@ Keep the configuration and the agent VM's environment file with your environment
 
 - **Two Ubuntu VMs** with systemd, x86_64 or arm64, reachable over SSH with passwordless sudo. The **controller VM** runs Switchyard and its SQLite database. The **agent VM** runs agent turns. Treat it as disposable: agents run there without permission prompts.
 - **GitHub access that adds credentials outside the VMs.** Neither VM holds a GitHub token. The agent VM needs a base URL that `git` uses in place of `https://github.com/` and a host for `gh`. The controller needs a GitHub REST API URL. Both act as one GitHub App installation with read-write access to each enabled repository, and agent reviews appear under one GitHub login.
-- **A notification endpoint** that accepts a `POST` of JSON `{"title", "body", "url"}` and answers with a 2xx status.
+- **A notification endpoint** that accepts a `POST` of JSON `{"title", "body", "url"}` and answers with a 2xx status. It's optional: you can [turn direct notifications off](#3-deploy-the-controller).
 - **A Claude Code or Codex subscription**, or both, for the agent VM to log in with.
 - **A workstation** running Linux with bash, git, SSH access to both VMs, and the Rex CLI, which registers the agent VM's Rex server. Use a checkout of a release tag, as [Releases](releases.md) describes.
 
@@ -20,7 +20,7 @@ Keep the configuration and the agent VM's environment file with your environment
 - the agent VM's `git` base URL and `gh` host
 - the controller's GitHub API URL
 - the GitHub login agent reviews appear under, and your own login
-- the notification URL
+- the notification URL, or that you want direct notifications off
 
 ## 2. Provision the agent VM
 
@@ -58,6 +58,8 @@ Then run `scripts/provision-agent AGENT_HOST ENV_FILE`. It installs the pinned N
   "implementer": { "provider": "claude", "model": "MODEL" }
 }
 ```
+
+Direct notifications are on by default. To turn them off, set `"notifications": false`. Then `notifyUrl` isn't needed. Comments on PRs still mention `operatorLogin`, but paused plans and issue runs, which have no PR yet, and low disk on the agent VM show only in `switchyard status`.
 
 The [architecture overview](architecture.md#configuration) lists every setting and the optional limits.
 

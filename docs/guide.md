@@ -111,7 +111,7 @@ Stops running a plan and its running turn. The plan branch and its PRs stay on G
 
 ### `switchyard serve`
 
-Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads the open PRs, runs Reviewer and Implementer turns on the agent VM, starts issue runs, merges ready increment PRs into their plan branches, starts the next increment, opens a plan's PR to the default branch when its last increment has merged, comments on PRs that need the operator, and sends notifications. The `switchyard` service runs it. Don't run a second one. `serve` reads the configuration only at startup, so restart the service after changing it.
+Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads the open PRs, runs Reviewer and Implementer turns on the agent VM, starts issue runs, merges ready increment PRs into their plan branches, starts the next increment, opens a plan's PR to the default branch when its last increment has merged, comments on PRs that need the operator, and sends [direct notifications](#direct-notifications) unless they're off. The `switchyard` service runs it. Don't run a second one. `serve` reads the configuration only at startup, so restart the service after changing it.
 
 ## What Switchyard works on
 
@@ -196,6 +196,10 @@ Switchyard pauses a PR workflow, a plan or an issue run when it needs the operat
 Resume a PR with `switchyard resume OWNER/REPO#N`, a plan with `switchyard plan resume OWNER/REPO PATH`, and an issue run with `switchyard issue start OWNER/REPO#N`, where `N` is the issue's number. Once an issue run's PR is open, pauses belong to the PR, so resume that with the PR's number. An issue run reads the issue's description each time a turn starts, so put a decision there, not in a comment. A plan reads its plan file from the default branch each time an increment starts, so a change merged there applies when the increment starts again.
 
 To end work instead of resuming it, close an opt-in PR or remove its `switchyard` label. For an issue run whose PR isn't open yet, close the issue. For a plan, run `switchyard plan stop OWNER/REPO PATH` first, then close its PRs if you don't want them. Closing a plan's increment PR while the plan runs starts that increment again with a new PR, and removing its label doesn't stop it. To run a plan again from the start, stop it, close its PRs, delete its branch with `git push origin --delete plan/NAME`, and run `plan start` again.
+
+## Direct notifications
+
+Switchyard sends each pause and each of the [other notices](#other-notices) to `notifyUrl`. Set `"notifications": false` in the controller configuration and restart the service to turn this off. Comments on PRs stay the same, so GitHub still tells you about PRs that need you. A paused plan, a paused issue run without a PR, and low disk space on the agent VM have no PR to comment on, so check `switchyard status` for them. After you turn notifications on again, the next sweep sends those for pauses and notices that still apply.
 
 ## Other notices
 

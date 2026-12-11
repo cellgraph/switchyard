@@ -82,8 +82,9 @@ swept() {
       .repositories.find((r) => r.repository === process.argv[1]).sweptAt' "$repo"
 }
 # Wait until the controller reports the plan "ready", with its plan-branch PR open and the
-# plan-ready notification recorded as sent, or "ended". Prints the plan PR's number. Fails after MINUTES, or at once if
-# the plan or any PR workflow pauses.
+# plan-ready notification recorded as sent, or with notifications off, the PR commented on, or
+# "ended". Prints the plan PR's number. Fails after MINUTES, or at once if the plan or any PR
+# workflow pauses, or if a notification is recorded with notifications off.
 expect_plan() {
   local state=$1 minutes=$2 deadline
   deadline=$((SECONDS + minutes * 60))
@@ -94,7 +95,7 @@ expect_plan() {
 }
 plan_reported() {
   on_controller switchyard status --json | node -e '
-    const [repo, path, state, verbose] = process.argv.slice(1);
+    const [repo, path, notifications, state, verbose] = process.argv.slice(1);
     const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const entry = status.repositories.find((r) => r.repository === repo);
     if (!entry) throw new Error(`${repo} is not enabled on the controller`);
@@ -104,12 +105,19 @@ plan_reported() {
       console.error(`Paused: ${JSON.stringify(paused)}`);
       process.exit(2);
     }
-    const ok = state === "ended" ? !plan : Boolean(plan?.pr && plan.notifiedAt);
+    const off = notifications === "false";
+    if (off && plan?.notifiedAt) {
+      console.error(`Notified with notifications off: ${JSON.stringify(plan)}`);
+      process.exit(2);
+    }
+    // The sweep comments after it would notify, so a comment shows the notification was skipped.
+    const ok =
+      state === "ended" ? !plan : Boolean(plan?.pr && (off ? plan.commentedAt : plan.notifiedAt));
     if (ok && state === "ready") console.log(plan.pr.number);
     if (!ok) {
       if (verbose) console.error(`Expected ${path} ${state}: ${JSON.stringify(plan ?? entry)}`);
       process.exit(1);
-    }' "$repo" "$plan" "$@" || { (($? == 2)) && exit 1; return 1; }
+    }' "$repo" "$plan" "$notifications" "$@" || { (($? == 2)) && exit 1; return 1; }
 }
 # Wait until the controller reports the issue run "running" or "opened", which means it left the
 # run list because its PR is open. Fails after MINUTES, or at once if the run pauses.
@@ -170,6 +178,8 @@ ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script 
 interval=$(config sweepIntervalSeconds)
 login=$(config agentLogin)
 operator=$(config operatorLogin)
+# "undefined" when unset, which means on.
+notifications=$(config notifications)
 
 step "Agent clones, pushes, opens a labeled PR and an unlabeled one, reviews the first, sees CI pass on its commit, and is refused on main"
 number= unlabeled= issue= plan_started=
@@ -253,7 +263,9 @@ on_controller switchyard plan start "$repo" "$plan"
 start=$SECONDS
 plan_pr=$(expect_plan ready 120)
 # notifiedAt is the controller's record that the notification service accepted the message.
-echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the controller recorded the plan-ready notification as sent"
+[[ $notifications == false ]] && notified="sent no notification, as configured" ||
+  notified="recorded the plan-ready notification as sent"
+echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the controller $notified"
 on_agent plan-done "$repo" "$plan_branch" "$plan_pr" "$login" "$since"
 commented_once "$plan_pr" "Plan ready for review."
 
