@@ -69,7 +69,8 @@ export class Controller {
       );
     }
     for (const issue of this.#store.issues()) {
-      if (issue.pr !== null || !this.#issueBodies.has(issueKey(issue))) continue;
+      // A run whose PR is open still needs its opening turn's deadline checked.
+      if (issue.pr === null && !this.#issueBodies.has(issueKey(issue))) continue;
       await this.#attempt(`advance ${issue.repository} issue #${issue.number}`, () =>
         this.#advanceIssue(issue),
       );
@@ -470,13 +471,14 @@ export class Controller {
     }
   }
 
-  /** Takes an issue run's next step until its PR is open. */
+  /** Takes an issue run's next step. Once its PR is open, that's only its opening turn's deadline. */
   async #advanceIssue(issue: IssueRun) {
     for (let step = 0; step < 2; step++) {
       const turns = this.#store.issueTurns(issue);
       const action = decideIssue({
         now: new Date().toISOString(),
         paused: issue.notice !== null,
+        pr: issue.pr !== null,
         turns,
         runningTurns: this.#store.runningTurns().length,
         limits: this.#config,

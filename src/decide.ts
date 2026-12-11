@@ -185,6 +185,8 @@ export function decidePlan(s: PlanSituation): PlanAction {
 export type IssueSituation = {
   now: string;
   paused: boolean;
+  /** The run's labeled PR is open. */
+  pr: boolean;
   /** The run's turns since it started or was last continued, oldest first. */
   turns: Turn[];
   runningTurns: number;
@@ -196,10 +198,12 @@ export type IssueAction = Extract<Action, { kind: "wait" | "interrupt" | "dispat
 /**
  * The next step for an issue run until its PR is open: an Implementer turn opens a PR against
  * the default branch, retried like an increment's start. Once the PR is open, it's an ordinary
- * labeled PR and the run has no more steps.
+ * labeled PR, and the run only holds its opening turn to its deadline.
  */
 export function decideIssue(s: IssueSituation): IssueAction {
-  return opening(s, null) ?? dispatcher(s)("implementer", "issue", nextAttempt(s.turns));
+  return (
+    opening(s, s.pr ? "PR" : null) ?? dispatcher(s)("implementer", "issue", nextAttempt(s.turns))
+  );
 }
 
 /** The label an operator puts on a PR to have Switchyard work on it. */

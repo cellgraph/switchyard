@@ -339,6 +339,7 @@ describe("decidePlan", () => {
 const issue: IssueSituation = {
   now,
   paused: false,
+  pr: false,
   turns: [],
   runningTurns: 0,
   limits: base.limits,
@@ -353,7 +354,7 @@ const openPr = (attempt = 1): IssueAction => ({
   attempt,
 });
 
-// The sweep ends the run once its PR is open or its issue closes, so neither reaches here.
+// The sweep ends the run when its issue closes, so that doesn't reach here.
 const issueCases: [string, Partial<IssueSituation>, IssueAction][] = [
   ["a new run starts with an Implementer turn", {}, openPr()],
   [
@@ -392,6 +393,19 @@ const issueCases: [string, Partial<IssueSituation>, IssueAction][] = [
     { kind: "pause", pause: "blocked" },
   ],
   ["a paused run waits", { paused: true }, { kind: "wait", why: "paused" }],
+  [
+    "a run whose PR is open starts no more turns",
+    { pr: true, turns: [opens({ outcome: "done" })] },
+    { kind: "wait", why: "PR open" },
+  ],
+  [
+    "the opening turn keeps its deadline once the PR is open",
+    {
+      pr: true,
+      turns: [opens({ id: 70, state: "running", outcome: null, deadline: earlier })],
+    },
+    { kind: "interrupt", turnId: 70 },
+  ],
 ];
 
 describe("decideIssue", () => {
