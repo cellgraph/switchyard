@@ -1,6 +1,6 @@
 # Switchyard
 
-Switchyard runs coding agents through a software change on GitHub. You give it a plan. Agents implement it one increment at a time on a plan branch, review each other's work and fix what the reviews find. When the plan is done, you get one PR to test and merge.
+Switchyard runs coding agents through a software change on GitHub. You give it a plan, or an issue for work that fits one PR. Agents implement a plan one increment at a time on a plan branch, review each other's work and fix what the reviews find. When the work is done, you get one PR to test and merge.
 
 The goal is to run a plan of several increments for an hour or two without the operator, and to ask for the operator only when their judgment is needed. Switchyard never merges into the default branch.
 
@@ -9,6 +9,8 @@ To set it up, follow [Setup](docs/setup.md), or point an agent at it. To run it,
 ## How it works
 
 **Plans.** A plan is a Markdown file of numbered increments, each with a Goal and Done-when checks. `switchyard plan start` creates a `plan/NAME` branch. For each increment, an Implementer agent opens a PR against the plan branch. Once that PR is ready, Switchyard merges it into the plan branch and starts the next increment. After the last one, it opens a PR from the plan branch to the default branch and notifies the operator.
+
+**Issue runs.** For work that fits one PR, `switchyard issue start` runs a GitHub issue that has a Goal and Done-when checks. An Implementer agent opens a PR for it against the default branch, and Switchyard reviews and revises that PR until it's ready for the operator to merge.
 
 **Review.** A Reviewer agent reviews every new head of a PR. An Implementer agent fixes the blocking findings or replies with reasons, and fixes failed checks. A PR is ready when the latest review of its head is clean and no check on it failed. Switchyard also reviews and revises any PR labeled `switchyard`, and leaves it for the operator to merge.
 
