@@ -7,13 +7,22 @@ import {
   turnCommand,
 } from "./agents.ts";
 import type { Config } from "./config.ts";
-import { type Action, decide, decidePlan, type PlanAction, workedOn } from "./decide.ts";
+import {
+  type Action,
+  decide,
+  decideIssue,
+  decidePlan,
+  optInLabel,
+  type PlanAction,
+  workedOn,
+} from "./decide.ts";
 import type { GitHub, OpenPullRequest } from "./github.ts";
 import { comment, type Event, lowDiskNotification, notification, send } from "./notify.ts";
 import { type Increment, incrementBranch, planIncrement, planNotes, planTitle } from "./plan.ts";
-import { incrementPrompt, prompt } from "./prompts.ts";
+import { issueBranch } from "./issue.ts";
+import { incrementPrompt, issuePrompt, prompt } from "./prompts.ts";
 import { type Rex, turnDirectory } from "./rex.ts";
-import type { Plan, Store, TurnRecord, Workflow } from "./store.ts";
+import type { IssueRun, Plan, Store, TurnRecord, Workflow } from "./store.ts";
 
 /**
  * One reconciliation pass: read GitHub, settle finished turns, take each workflow's next step
@@ -26,6 +35,8 @@ export class Controller {
   readonly #rex: Rex;
   /** Each repository's open PRs as this sweep read them. */
   readonly #open = new Map<string, OpenPullRequest[]>();
+  /** The descriptions of open issues whose runs have no PR yet, as this sweep read them. */
+  readonly #issueBodies = new Map<string, string>();
 
   constructor(config: Config, store: Store, github: GitHub, rex: Rex) {
     this.#config = config;
@@ -55,6 +66,13 @@ export class Controller {
       if (!this.#open.has(plan.repository)) continue;
       await this.#attempt(`advance ${plan.repository} ${plan.branch}`, () =>
         this.#advancePlan(plan),
+      );
+    }
+    for (const issue of this.#store.issues()) {
+      // A run whose PR is open still needs its opening turn's deadline checked.
+      if (issue.pr === null && !this.#issueBodies.has(issueKey(issue))) continue;
+      await this.#attempt(`advance ${issue.repository} issue #${issue.number}`, () =>
+        this.#advanceIssue(issue),
       );
     }
     await this.#attempt("housekeeping", () => this.#housekeep());
@@ -100,6 +118,7 @@ export class Controller {
    */
   async readRepositories() {
     this.#open.clear();
+    this.#issueBodies.clear();
     const enabled = new Set(this.#config.repositories);
     for (const repository of new Set(this.#store.workflows().map((w) => w.repository))) {
       if (!enabled.has(repository)) this.#record(repository, []);
@@ -110,6 +129,7 @@ export class Controller {
         // Plans first, so a PR that just became a plan's increment PR, or stopped being one, is
         // recorded as such in the same sweep.
         await this.#readPlans(repository, pullRequests);
+        await this.#readIssues(repository, pullRequests);
         this.#record(repository, workedOn(pullRequests, this.#store.plans(repository)));
         this.#open.set(repository, pullRequests);
       } catch (error) {
@@ -169,6 +189,43 @@ export class Controller {
   }
 
   /**
+   * Matches each issue run to its open PR, and ends runs whose issue closed before their PR
+   * opened, or whose PR has closed. Once the PR is open, it's an ordinary labeled PR.
+   */
+  async #readIssues(repository: string, pullRequests: OpenPullRequest[]) {
+    for (const issue of this.#store.issues(repository)) {
+      if (issue.pr !== null) {
+        if (!pullRequests.some((pr) => pr.number === issue.pr)) {
+          this.#store.endIssue(issue);
+          log({ event: "issue_run_ended", repository, issue: issue.number, number: issue.pr });
+        }
+        continue;
+      }
+      // The PR from the run's own branch counts once it carries the label, so a retry adds a
+      // missing label before the run ends.
+      const pr = pullRequests.find(
+        (pr) =>
+          pr.sameRepository &&
+          pr.head === issueBranch(issue.number) &&
+          pr.base === issue.defaultBranch &&
+          pr.labels.includes(optInLabel),
+      );
+      if (pr !== undefined) {
+        this.#store.setIssuePr(issue, pr.number);
+        log({ event: "issue_pr_opened", repository, issue: issue.number, number: pr.number });
+        continue;
+      }
+      const current = await this.#github.issue(repository, issue.number);
+      if (!current.open) {
+        this.#store.endIssue(issue);
+        log({ event: "issue_run_ended", repository, issue: issue.number, why: "issue closed" });
+        continue;
+      }
+      this.#issueBodies.set(issueKey(issue), current.body);
+    }
+  }
+
+  /**
    * Kills a turn and records it as unknown, so its workflow retries it if it still applies. If
    * the kill fails, the turn stays running and a later sweep stops it again.
    */
@@ -181,12 +238,17 @@ export class Controller {
 
   /** Records the outcome of a turn whose block has closed, and stops turns of ended workflows. */
   async #settle(turn: TurnRecord) {
-    const owner =
-      turn.plan === null
-        ? this.#store.workflows(turn.repository).some((w) => w.number === turn.number)
-        : this.#store.plans(turn.repository).some((p) => p.branch === turn.plan);
+    const [owner, ended] =
+      turn.reason === "issue"
+        ? [this.#store.issues(turn.repository).some((i) => i.number === turn.number), "issue run"]
+        : turn.plan === null
+          ? [
+              this.#store.workflows(turn.repository).some((w) => w.number === turn.number),
+              "workflow",
+            ]
+          : [this.#store.plans(turn.repository).some((p) => p.branch === turn.plan), "plan"];
     if (!owner) {
-      await this.#stop(turn, turn.plan === null ? "The workflow ended" : "The plan ended");
+      await this.#stop(turn, `The ${ended} ended`);
       return;
     }
     // A turn without a block was interrupted while it started, or its cleanup failed.
@@ -276,6 +338,14 @@ export class Controller {
     if (plan === undefined) return null;
     const { path, url, defaultBranch } = plan;
     return { path, url, defaultBranch, increment: increment === undefined ? null : plan.increment };
+  }
+
+  /** The issue whose run opened this workflow's PR, if any. */
+  #issueContext(workflow: Workflow) {
+    const issue = this.#store
+      .issues(workflow.repository)
+      .find((entry) => entry.pr === workflow.number);
+    return issue === undefined ? null : { number: issue.number, url: issue.url };
   }
 
   async #advance(workflow: Workflow) {
@@ -401,6 +471,58 @@ export class Controller {
     }
   }
 
+  /** Takes an issue run's next step. Once its PR is open, that's only its opening turn's deadline. */
+  async #advanceIssue(issue: IssueRun) {
+    for (let step = 0; step < 2; step++) {
+      const turns = this.#store.issueTurns(issue);
+      const action = decideIssue({
+        now: new Date().toISOString(),
+        paused: issue.notice !== null,
+        pr: issue.pr !== null,
+        turns,
+        runningTurns: this.#store.runningTurns().length,
+        limits: this.#config,
+      });
+      switch (action.kind) {
+        case "interrupt": {
+          const turn = turns.find((entry) => entry.id === action.turnId)!;
+          await this.#stop(turn, `Timed out after ${this.#config.turnTimeoutMinutes} minutes`);
+          continue;
+        }
+        case "wait":
+          if (issue.notice === null) this.#store.setIssueState(issue, action.why);
+          return;
+        case "pause":
+          this.#store.pauseIssue(issue, action.pause);
+          log({
+            event: "issue_run_paused",
+            repository: issue.repository,
+            issue: issue.number,
+            pause: action.pause,
+          });
+          return;
+        case "dispatch":
+          this.#store.setIssueState(issue, `${action.role} running`);
+          await this.#dispatch(
+            {
+              repository: issue.repository,
+              number: issue.number,
+              plan: null,
+              increment: null,
+              headSha: null,
+              ...action,
+            },
+            issuePrompt({
+              ...issue,
+              body: this.#issueBodies.get(issueKey(issue))!,
+              attempt: action.attempt,
+            }),
+          );
+          return;
+      }
+    }
+  }
+
   /**
    * The PRs merged into a plan branch since the plan started, with their reviews, for the notes
    * for the operator. A rerun of the plan reuses its branch name.
@@ -479,6 +601,7 @@ export class Controller {
             headSha: workflow.headSha,
             ...action,
             plan: this.#planContext(workflow),
+            issue: this.#issueContext(workflow),
           }),
         );
     }
@@ -570,6 +693,22 @@ export class Controller {
         );
       }
     }
+    for (const issue of this.#store.issues()) {
+      if (issue.notice === null || issue.noticeAt === null || issue.notifiedAt !== null) continue;
+      const { repository, number } = issue;
+      await this.#attempt(`notify ${repository} issue #${number}`, async () => {
+        await send(
+          this.#config.notifyUrl,
+          notification(issue.notice!, issue.noticeAt!, this.#config.timeZone, {
+            repository,
+            name: `issue #${number}`,
+            url: issue.url,
+          }),
+        );
+        this.#store.markIssueNotified(issue);
+        log({ event: "notified", repository, issue: number, notice: issue.notice });
+      });
+    }
     for (const workflow of this.#store.workflows()) {
       if (workflow.notice === null || workflow.noticeAt === null) continue;
       const { repository, number, notice } = workflow;
@@ -620,6 +759,9 @@ export class Controller {
     });
   }
 }
+
+const issueKey = (issue: { repository: string; number: number }) =>
+  `${issue.repository}#${issue.number}`;
 
 /** Whether a workflow's notice pauses it. A ready PR isn't paused. */
 function paused(notice: Event | null) {

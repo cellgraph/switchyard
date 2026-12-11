@@ -20,6 +20,7 @@ Run `switchyard` on the controller VM. The deploy installs it there as `/usr/loc
 | `switchyard reconcile`                   | Reads GitHub, and records what it read in the database                  |
 | `switchyard check RELEASE`               | Reads GitHub and the agent VM, and records what it read in the database |
 | `switchyard resume OWNER/REPO#N`         | Changes the database only                                               |
+| `switchyard issue start OWNER/REPO#N`    | Reads GitHub, and changes the database                                  |
 | `switchyard plan resume OWNER/REPO PATH` | Changes the database only                                               |
 | `switchyard plan stop OWNER/REPO PATH`   | Changes the database only                                               |
 | `switchyard plan start OWNER/REPO PATH`  | Changes GitHub: creates a branch                                        |
@@ -50,6 +51,12 @@ Checks a deployed controller against `RELEASE`, a version tag such as `v0.2.0`. 
 ### `switchyard resume OWNER/REPO#N`
 
 Continues a paused PR workflow, with fresh review, revision and retry counts. `N` is the PR number, such as `cellgraph/switchyard#42`. It fails unless the PR is open in an enabled repository and Switchyard works on it. The next sweep takes the PR's next step.
+
+### `switchyard issue start OWNER/REPO#N`
+
+Runs an open issue: an Implementer opens a PR from `issue/N` against the default branch, labeled `switchyard`, whose description closes the issue when it merges. From then on it's an ordinary opt-in PR, reviewed and revised against the issue's Goal and Done-when checks, and the operator merges it. The issue's comments aren't requirements. The command refuses, and says what's missing, unless the issue's description is written like a plan increment: a `**Goal:**` line, then `**Done when:**` and a list of checks.
+
+`status` shows the run until its PR is open. A failed turn is retried. A run that's blocked or out of retries pauses and notifies the operator, and `status` gives the reason. Run `issue start` again to continue it with fresh retry counts. Closing the issue before its PR is open ends the run.
 
 ### `switchyard plan start OWNER/REPO PATH`
 
