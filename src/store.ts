@@ -11,7 +11,7 @@ export type RepositoryRecord = { repository: string; sweptAt: string | null; err
 export type Housekeeping = {
   ranAt: string | null;
   directories: number;
-  /** Codex sessions. Claude Code removes its own. */
+  /** Codex and OpenCode sessions. Claude Code removes its own. */
   sessionRecords: number;
   /** The last run's failure, cleared by the next successful run. */
   error: string | null;

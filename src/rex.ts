@@ -159,18 +159,23 @@ export class Rex {
   async versions(): Promise<Versions> {
     const server = JSON.parse(await this.#rex("whoami", "--json")) as { rex_version?: unknown };
     if (typeof server.rex_version !== "string") throw new Error("Rex reported no server version");
-    const [claude = "", codex = ""] = (
+    const [claude = "", codex = "", opencode = ""] = (
       await this.#output(
         "switchyard-versions",
-        `for cli in claude codex; do echo "$($cli --version 2>&1 | head -n 1)"; done`,
+        `for cli in claude codex opencode; do echo "$($cli --version 2>&1 | head -n 1)"; done`,
       )
     ).split("\n");
-    return { rex: server.rex_version, claudeCode: cliVersion(claude), codex: cliVersion(codex) };
+    return {
+      rex: server.rex_version,
+      claudeCode: cliVersion(claude),
+      codex: cliVersion(codex),
+      opencode: cliVersion(opencode),
+    };
   }
 
   /**
-   * Removes turn directories and Codex sessions last changed more than `minutes` ago, except the
-   * turn directories in `keep`.
+   * Removes turn directories, and Codex and OpenCode sessions, last changed more than `minutes`
+   * ago, except the turn directories in `keep`.
    */
   async housekeep(minutes: number, keep: string[]) {
     const output = await this.#output("switchyard-housekeeping", housekeeping(minutes, keep));
@@ -225,13 +230,16 @@ export class Rex {
 }
 
 /**
- * The script housekeeping runs on the agent VM. It prints the turn directories and Codex
- * sessions it removed. Turns ask the CLIs not to persist sessions, but other use of the CLIs on
- * the agent VM still writes them. Claude Code removes its own through `cleanupPeriodDays`, which
- * provisioning sets, but Codex has no retention setting. Codex indexes its sessions in SQLite, so
- * `codex delete` removes them. It deletes every rollout of a session, so a session with a recent
- * rollout, such as a revert of an old one, stays whole. Codex refuses to delete a session that a
- * fork still references. The run continues, and once the fork is gone a later run deletes it.
+ * The script housekeeping runs on the agent VM. It prints the turn directories, and the Codex and
+ * OpenCode sessions, it removed. Turns ask Claude Code and Codex not to persist sessions, but
+ * other use of the CLIs on the agent VM still writes them. Claude Code removes its own through
+ * `cleanupPeriodDays`, which provisioning sets, but Codex has no retention setting. Codex indexes
+ * its sessions in SQLite, so `codex delete` removes them. It deletes every rollout of a session,
+ * so a session with a recent rollout, such as a revert of an old one, stays whole. Codex refuses
+ * to delete a session that a fork still references. The run continues, and once the fork is gone
+ * a later run deletes it. OpenCode keeps every turn's session and has no retention setting, so
+ * the script deletes the sessions that started in a turn directory, through OpenCode's own
+ * server, as openCodeSessions does.
  */
 export function housekeeping(minutes: number, keep: string[]) {
   const skip = keep.map((name) => `! -name ${quote(name)}`).join(" ");
@@ -246,11 +254,44 @@ export function housekeeping(minutes: number, keep: string[]) {
     `seen+=" $id"; if codex delete --force "$id" >/dev/null 2>&1; then sessions=$((sessions + 1)); fi; ` +
     `done < <(find "\${c[@]}" -type f -name 'rollout-*.jsonl' -mmin +${minutes} -print0); ` +
     `find "\${c[@]}" -mindepth 1 -type d -empty -mmin +${minutes} -delete; fi; ` +
+    `oc=$(node -e ${quote(openCodeSessions)} ${minutes}); sessions=$((sessions + oc)); ` +
     `echo "$dirs $sessions"`
   );
 }
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * Deletes OpenCode sessions that started in a turn directory and last changed more than
+ * `minutes` ago, and prints how many. It lists every session, archived or not, through a private
+ * OpenCode server, as turns run theirs, and reads all pages before deleting so the listing
+ * doesn't shift. A failed listing fails housekeeping; a failed deletion is retried next run.
+ */
+const openCodeSessions = `
+const { execFileSync } = require("node:child_process");
+const turns = require("node:os").homedir() + "/switchyard-turn-";
+const cutoff = Date.now() - Number(process.argv[1]) * 60000;
+const opencode = (args) => execFileSync("opencode", [...args, "--standalone"], { encoding: "utf8" });
+const old = [];
+let cursor = null;
+do {
+  const page = JSON.parse(
+    opencode(["api", "session.list", "--param", "limit=200", ...(cursor ? ["--param", "cursor=" + cursor] : [])]),
+  );
+  for (const session of page.data) {
+    if ((session.location?.directory ?? "").startsWith(turns) && session.time.updated < cutoff) old.push(session.id);
+  }
+  cursor = page.data.length > 0 ? page.cursor.next : null;
+} while (cursor);
+let removed = 0;
+for (const id of old) {
+  try {
+    opencode(["session", "delete", id]);
+    removed++;
+  } catch {}
+}
+console.log(removed);
+`;
 
 /** The files a turn's directory keeps after cleaning. */
 const kept = ["prompt.md", "schema.json", "output", "stderr", "exit"];

@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { checkProblems, cliVersion, parsePins, readPins } from "../src/release.ts";
 
-const pins = { rex: "1.0.1-preview.1", claudeCode: "2.1.335", codex: "0.173.0" };
+const pins = {
+  rex: "1.0.1-preview.1",
+  claudeCode: "2.1.335",
+  codex: "0.173.0",
+  opencode: "2.4.3",
+};
 const deployed = { release: "v0.2.0", commit: "0123456789abcdef0123456789abcdef01234567" };
 const read = { repository: "cellgraph/switchyard", error: null };
 
@@ -11,6 +16,7 @@ describe("pins", () => {
       rex: expect.stringMatching(/^\d+\.\d+\.\d+/),
       claudeCode: expect.stringMatching(/^\d+\.\d+\.\d+$/),
       codex: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      opencode: expect.stringMatching(/^\d+\.\d+\.\d+$/),
     });
   });
 
@@ -23,6 +29,7 @@ describe("cliVersion", () => {
   it.each([
     ["2.1.335 (Claude Code)", "2.1.335"],
     ["codex-cli 0.173.0", "0.173.0"],
+    ["opencode v2.4.3", "2.4.3"],
     ["bash: line 1: codex: command not found", "bash: line 1: codex: command not found"],
   ])("reads %j as %j", (line, version) => {
     expect(cliVersion(line)).toBe(version);
@@ -68,12 +75,13 @@ describe("checkProblems", () => {
       name: "fails and says to re-provision when the agent VM's versions differ",
       report: {
         release: deployed,
-        agentVersions: { ...pins, rex: "1.0.0-preview.3", codex: "" },
+        agentVersions: { ...pins, rex: "1.0.0-preview.3", codex: "", opencode: "2.4.2" },
         repositories: [read],
       },
       problems: [
         "The agent VM's versions differ from the release's pins: Rex 1.0.0-preview.3 " +
-          "(pinned 1.0.1-preview.1), Codex missing (pinned 0.173.0). Re-provision it with " +
+          "(pinned 1.0.1-preview.1), Codex missing (pinned 0.173.0), OpenCode 2.4.2 (pinned " +
+          "2.4.3). Re-provision it with " +
           "scripts/provision-agent from a checkout of v0.2.0",
       ],
     },

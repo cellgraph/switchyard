@@ -58,6 +58,15 @@ Run `switchyard` on the controller VM. The deploy installs it there as `/usr/loc
 
 `switchyard guide` and `switchyard help` need no configuration, database or credentials. Every other command reads the configuration and opens the database.
 
+## Choosing agents
+
+The `reviewer` and `implementer` settings in the configuration each name a provider CLI on the agent VM and a model: `{"provider": "claude" | "codex" | "opencode", "model": "...", "effort": "..."}`. `effort` is optional.
+
+- `claude` and `codex` take the provider's own model names. `effort` goes to Claude Code as `--effort` and to Codex as its reasoning effort.
+- `opencode` takes a model as `PROVIDER/MODEL`, which goes to `opencode run --model` unchanged. It can name any provider OpenCode knows on the agent VM: a built-in one, such as `opencode/big-pickle`, or one that OpenCode's configuration or a plugin adds, such as a gateway serving Claude models. Run `opencode models` on the agent VM to list them. `effort` becomes the model's variant, `PROVIDER/MODEL#EFFORT`, so use a variant the model has. Switchyard doesn't set up OpenCode's providers or credentials.
+
+A configuration with an `opencode` model that has no `/` is rejected. Restart the service after changing either setting.
+
 ## Commands
 
 | Command                                  | Reads or changes                                                        |
@@ -94,7 +103,7 @@ Reads the open PRs of each enabled repository from GitHub once, records them as 
 
 ### `switchyard check RELEASE`
 
-Checks a deployed controller against `RELEASE`, a version tag such as `v0.2.0`. It reads the enabled repositories as `reconcile` does, prints `status`, and exits with status 1, naming each problem, if the controller doesn't run `RELEASE`, a repository couldn't be read, the agent VM couldn't be reached through Rex, or the agent VM's Rex, Claude Code or Codex version differs from the release's pins. Re-provision the agent VM with `scripts/provision-agent` from a checkout of the release to fix the last. `scripts/check HOST RELEASE` runs it over SSH after a deploy. [Releases](releases.md) says how to cut and deploy one.
+Checks a deployed controller against `RELEASE`, a version tag such as `v0.2.0`. It reads the enabled repositories as `reconcile` does, prints `status`, and exits with status 1, naming each problem, if the controller doesn't run `RELEASE`, a repository couldn't be read, the agent VM couldn't be reached through Rex, or the agent VM's Rex, Claude Code, Codex or OpenCode version differs from the release's pins. Re-provision the agent VM with `scripts/provision-agent` from a checkout of the release to fix the last. `scripts/check HOST RELEASE` runs it over SSH after a deploy. [Releases](releases.md) says how to cut and deploy one.
 
 ### `switchyard resume OWNER/REPO#N`
 
@@ -136,8 +145,8 @@ For each PR, a Reviewer agent reviews every new head. When the review has findin
 Release: v0.2.0 at 3f2a9c1e7b4d
 GitHub API: 4870 of 5000 requests left until Dec 5, 3:00 PM CST
 Agent VM: 41.2 GiB free
-Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0
-Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex sessions
+Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0, OpenCode 2.4.3
+Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex and OpenCode sessions
 cellgraph/switchyard: swept Dec 5, 2:15 PM CST
   plan docs/plans/010-guide.md on plan/010-guide: increment 2: increment PR open, #51
   issue #57: paused: blocked
@@ -150,8 +159,8 @@ cellgraph/switchyard: swept Dec 5, 2:15 PM CST
 - **Release** is the version tag, or for an untagged commit how far it is from the last tag, and the commit that the controller runs. `none recorded` means `scripts/deploy` didn't install this copy.
 - **GitHub API** is the shared rate limit of the controller and the agents.
 - **Agent VM** is its free disk, measured when `status` runs. `free disk unknown` means the controller couldn't reach the agent VM through Rex.
-- **Agent VM versions** are those of the agent's running Rex server and its Claude Code and Codex CLIs. `differ from the release's pins` names each one that isn't the version pinned in the release's `scripts/versions`: re-provision the agent VM from a checkout of the release. `unknown` means the controller couldn't reach the agent VM through Rex.
-- **Retention** is the last housekeeping run on the agent VM: the turn directories and Codex sessions it removed, and its failure, if any. Claude Code removes its own sessions after `CLAUDE_RETENTION_DAYS`, set when the agent VM is provisioned. The next sweep retries a failure.
+- **Agent VM versions** are those of the agent's running Rex server and its Claude Code, Codex and OpenCode CLIs. `differ from the release's pins` names each one that isn't the version pinned in the release's `scripts/versions`: re-provision the agent VM from a checkout of the release. `unknown` means the controller couldn't reach the agent VM through Rex.
+- **Retention** is the last housekeeping run on the agent VM: the turn directories, Codex sessions and turns' OpenCode sessions it removed, and its failure, if any. Claude Code removes its own sessions after `CLAUDE_RETENTION_DAYS`, set when the agent VM is provisioned. The next sweep retries a failure.
 - Each **repository** line shows its last sweep. `never swept` means `serve` hasn't read it since it was enabled. `failed:` gives the error of the last read.
 - Each **plan** line shows the plan file, its branch, its state, and its current PR.
 - Each **issue** line shows an issue run whose PR isn't open yet, and its state. `blocked:` below it gives the agent's reason.

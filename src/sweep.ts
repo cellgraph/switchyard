@@ -2,9 +2,11 @@ import {
   type AgentResult,
   parseClaudeOutput,
   parseCodexOutput,
+  parseOpenCodeOutput,
   readResult,
   resultSchema,
   turnCommand,
+  turnPrompt,
 } from "./agents.ts";
 import type { Config } from "./config.ts";
 import {
@@ -80,7 +82,7 @@ export class Controller {
   }
 
   /**
-   * Removes turn directories and Codex sessions past the retention period from the
+   * Removes turn directories and Codex and OpenCode sessions past the retention period from the
    * agent VM, at most once an hour. A failed run is tried again on the next sweep.
    */
   async #housekeep() {
@@ -282,9 +284,12 @@ export class Controller {
     const exit = files.exit?.trim() ?? null;
     if (exit === null) return ["unknown", null, "The turn ended without an exit status"];
     const provider = this.#config[turn.role].provider;
-    const parsed = (provider === "claude" ? parseClaudeOutput : parseCodexOutput)(
-      files.output ?? "",
-    );
+    const parse = {
+      claude: parseClaudeOutput,
+      codex: parseCodexOutput,
+      opencode: parseOpenCodeOutput,
+    };
+    const parsed = parse[provider](files.output ?? "");
     if (!parsed.ok || exit !== "0") {
       const detail = parsed.ok ? (files.stderr ?? "").trim().slice(-300) : parsed.error;
       return ["failed", null, `${provider} exited ${exit}: ${detail}`];
@@ -620,7 +625,10 @@ export class Controller {
     try {
       const started = await this.#rex.start(
         turnDirectory({ repository: turn.repository, id, startedAt }),
-        { "prompt.md": text, "schema.json": JSON.stringify(resultSchema(turn.role)) },
+        {
+          "prompt.md": turnPrompt(this.#config[turn.role], turn.role, text),
+          "schema.json": JSON.stringify(resultSchema(turn.role)),
+        },
         turnCommand(this.#config[turn.role]),
         (created) => {
           session = created;

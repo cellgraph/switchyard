@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 
 /** Versions of the agent VM's tools: the release's pins, or what the agent VM runs. */
-export type Versions = { rex: string; claudeCode: string; codex: string };
+export type Versions = { rex: string; claudeCode: string; codex: string; opencode: string };
 /** The release the controller runs, as scripts/deploy records it. */
 export type Release = { release: string; commit: string };
 /** The agent VM's versions, or why they couldn't be read. */
@@ -12,6 +12,7 @@ const names: Record<keyof Versions, string> = {
   rex: "Rex",
   claudeCode: "Claude Code",
   codex: "Codex",
+  opencode: "OpenCode",
 };
 
 /** Parses scripts/versions, the KEY=VALUE file the deploy and provisioning scripts source. */
@@ -22,7 +23,12 @@ export function parsePins(text: string): Versions {
     if (found === undefined) throw new Error(`scripts/versions has no ${key}`);
     return found;
   };
-  return { rex: value("REX"), claudeCode: value("CLAUDE_CODE"), codex: value("CODEX") };
+  return {
+    rex: value("REX"),
+    claudeCode: value("CLAUDE_CODE"),
+    codex: value("CODEX"),
+    opencode: value("OPENCODE"),
+  };
 }
 
 /** The pins this copy of Switchyard was released with. */
@@ -44,7 +50,7 @@ export function readRelease(): Release | null {
 
 /**
  * The version in a CLI's `--version` line, such as `2.1.335 (Claude Code)` or
- * `codex-cli 0.173.0`. Output without a version, such as a missing command's error, is kept
+ * `codex-cli 0.173.0` or `opencode v2.4.3`. Output without a version, such as a missing command's error, is kept
  * whole, so it shows up as a difference from the pin.
  */
 export function cliVersion(line: string): string {

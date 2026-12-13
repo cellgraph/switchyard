@@ -22,7 +22,7 @@ The coordinator, an agent the operator names in an interactive session, prepares
 
 ## Delegation
 
-Within a turn, an agent may use its provider's native subagents. An agent doesn't start other agents itself, such as by running `codex` or `claude` from the shell. Independent reviews and specialist work are separate Switchyard assignments.
+Within a turn, an agent may use its provider's native subagents. An agent doesn't start other agents itself, such as by running `codex`, `claude` or `opencode` from the shell. Independent reviews and specialist work are separate Switchyard assignments.
 
 ## Engineering principles
 
@@ -34,7 +34,7 @@ Within a turn, an agent may use its provider's native subagents. An agent doesn'
 
 ## Deployment direction
 
-A persistent TypeScript and Node.js controller runs on a VM with SQLite. Agents run the native Codex and Claude Code CLIs on a separate agent VM through Rex. The agent VM is the sandbox and holds no controller secrets. Scripts in this repository deploy and provision fresh VMs. Switchyard is developed as an independent open source project: it knows nothing about any particular deployment. An operator's environment, its values and its deploy automation live outside this repository and consume Switchyard's releases.
+A persistent TypeScript and Node.js controller runs on a VM with SQLite. Agents run the native Codex, Claude Code and OpenCode CLIs on a separate agent VM through Rex. The agent VM is the sandbox and holds no controller secrets. Scripts in this repository deploy and provision fresh VMs. Switchyard is developed as an independent open source project: it knows nothing about any particular deployment. An operator's environment, its values and its deploy automation live outside this repository and consume Switchyard's releases.
 
 [ADR-0008](docs/adr/0008-run-plans-unattended.md) and [ADR-0009](docs/adr/0009-controller-writes-and-repository-rules.md) record the current decisions. The [architecture overview](docs/architecture.md) describes the current implementation.
 

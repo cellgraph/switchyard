@@ -30,8 +30,8 @@ const clone =
   "everything there apart from its own files when the turn ends.";
 
 const delegation =
-  "You may use your own native subagents for help within this turn. Don't run `codex` or " +
-  "`claude` from the shell: independent reviews and specialist work are separate Switchyard " +
+  "You may use your own native subagents for help within this turn. Don't run `codex`, " +
+  "`claude` or `opencode` from the shell: independent reviews and specialist work are separate Switchyard " +
   "assignments.";
 
 const boundaries =
