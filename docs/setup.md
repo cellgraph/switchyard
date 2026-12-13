@@ -9,7 +9,7 @@ Keep the configuration and the agent VM's environment file with your environment
 - **Two Ubuntu VMs** with systemd, x86_64 or arm64, reachable over SSH with passwordless sudo. The **controller VM** runs Switchyard and its SQLite database. The **agent VM** runs agent turns. Treat it as disposable: agents run there without permission prompts.
 - **GitHub access that adds credentials outside the VMs.** Neither VM holds a GitHub token. The agent VM needs a base URL that `git` uses in place of `https://github.com/` and a host for `gh`. The controller needs a GitHub REST API URL. Both act as one GitHub App installation with read-write access to each enabled repository, and agent reviews appear under one GitHub login.
 - **A notification endpoint** that accepts a `POST` of JSON `{"title", "body", "url"}` and answers with a 2xx status. It's optional: you can [turn direct notifications off](#3-deploy-the-controller).
-- **A Claude Code or Codex subscription**, or both, for the agent VM to log in with.
+- **A Claude Code or Codex subscription**, or both, for the agent VM to log in with, or models that OpenCode reaches on the agent VM.
 - **A workstation** running Linux with bash, git, SSH access to both VMs, and the Rex CLI, which registers the agent VM's Rex server. Use a checkout of a release tag, as [Releases](releases.md) describes.
 
 ## 1. Create the VMs and GitHub access
@@ -24,7 +24,7 @@ Keep the configuration and the agent VM's environment file with your environment
 
 ## 2. Provision the agent VM
 
-**Agent.** Write an environment file and a Markdown file of global agent instructions next to it. The instructions say anything every agent on this VM needs, such as how it reaches GitHub. They're installed as `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`.
+**Agent.** Write an environment file and a Markdown file of global agent instructions next to it. The instructions say anything every agent on this VM needs, such as how it reaches GitHub. They're installed as `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md` and `~/.claude/CLAUDE.md`.
 
 ```sh
 GIT_URL=https://git-proxy.example/      # replaces https://github.com/ for git
@@ -35,9 +35,9 @@ CLAUDE_RETENTION_DAYS=14                # days Claude Code keeps its sessions
 AGENT_INSTRUCTIONS=agent-instructions.md
 ```
 
-Then run `scripts/provision-agent AGENT_HOST ENV_FILE`. It installs the pinned Node.js, Rex, Claude Code and Codex, points `git` and `gh` at GitHub, and starts the agent's Rex server. It's safe to run again.
+Then run `scripts/provision-agent AGENT_HOST ENV_FILE`. It installs the pinned Node.js, Rex, Claude Code, Codex and OpenCode, points `git` and `gh` at GitHub, and starts the agent's Rex server. It's safe to run again.
 
-**Operator.** Log in to each provider you'll use, once, on the agent VM: run `claude`, and `codex login`. Logins are interactive and use your subscriptions.
+**Operator.** Log in to each provider you'll use, once, on the agent VM: run `claude`, and `codex login`. Logins are interactive and use your subscriptions. For OpenCode, set up its providers and credentials with `opencode auth`, OpenCode's configuration or its plugins; `opencode models` lists the models it can use.
 
 ## 3. Deploy the controller
 

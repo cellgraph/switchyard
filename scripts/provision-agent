@@ -6,12 +6,13 @@
 #   HOST      SSH destination with passwordless sudo, running Ubuntu with systemd
 #   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME, GIT_USER_EMAIL and
 #             CLAUDE_RETENTION_DAYS (see scripts/remote/configure-agent.sh), and
-#             AGENT_INSTRUCTIONS: a Markdown file, relative to ENV_FILE, installed as both
-#             providers' global instructions
+#             AGENT_INSTRUCTIONS: a Markdown file, relative to ENV_FILE, installed as every
+#             provider CLI's global instructions
 # Provider logins are interactive and stay with the operator: run `claude` and `codex login`
-# on the VM once after the first provisioning.
+# on the VM once after the first provisioning. OpenCode's providers, credentials and plugins
+# are the operator's too: set them up with `opencode auth` or OpenCode's configuration.
 set -euo pipefail
-[[ $# == 2 ]] || { sed -n 2,12p "$0" >&2; exit 2; }
+[[ $# == 2 ]] || { sed -n 2,13p "$0" >&2; exit 2; }
 host=$1
 # shellcheck source=/dev/null
 source "$2"
@@ -26,15 +27,17 @@ packages=("@anthropic-ai/claude-code@$CLAUDE_CODE" "@openai/codex@$CODEX")
 remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"; }
 
 remote "sudo bash -s -- $(cat "$repo/.node-version") ${packages[*]}" <"$repo/scripts/remote/install-toolchain.sh"
+remote "sudo bash -s -- $OPENCODE" <"$repo/scripts/remote/install-opencode.sh"
 remote "sudo bash -s -- $REX_CHANNEL $REX" <"$repo/scripts/remote/install-rex.sh"
 remote "bash -s -- $(printf '%q ' "$GIT_URL" "$GH_HOST" "$GIT_USER_NAME" "$GIT_USER_EMAIL" \
   "$CLAUDE_RETENTION_DAYS")" \
   <"$repo/scripts/remote/configure-agent.sh"
-remote 'mkdir -p ~/.codex ~/.claude && tee ~/.codex/AGENTS.md >~/.claude/CLAUDE.md' <"$instructions"
+remote 'mkdir -p ~/.codex ~/.claude ~/.config/opencode &&
+  tee ~/.codex/AGENTS.md ~/.config/opencode/AGENTS.md >~/.claude/CLAUDE.md' <"$instructions"
 # Starts the agent account's server at boot, and adds the host to this workstation's Rex hosts.
 # Safe to repeat. A running server keeps its version until it restarts, so restart one that runs
 # another version. That ends its running turns, which the controller retries.
 rex server install --yes --label "${host%%.*}" "ssh://$host"
 remote "rex --autostart=false whoami --json | grep -qF '\"rex_version\": \"$REX\"' ||
   systemctl --user restart rex.service"
-remote 'rex version && claude --version && codex --version'
+remote 'rex version && claude --version && codex --version && opencode --version'

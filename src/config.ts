@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 
-export type Provider = "claude" | "codex";
-/** `effort` is passed through to the CLI. Without it, the model's default applies. */
+export type Provider = "claude" | "codex" | "opencode";
+/**
+ * `effort` is passed through to the CLI. Without it, the model's default applies. An OpenCode
+ * model is PROVIDER/MODEL, for any provider OpenCode knows on the agent VM.
+ */
 export type Agent = { provider: Provider; model: string; effort?: string };
 export type MergeMethod = "squash" | "merge" | "rebase";
 
@@ -30,7 +33,7 @@ export type Config = {
   maxRevisions: number;
   /** How increment PRs merge into their plan branch. */
   mergeMethod: MergeMethod;
-  /** Days that finished turn directories and Codex sessions stay on the agent VM. */
+  /** Days that finished turn directories and Codex and OpenCode sessions stay on the agent VM. */
   retentionDays: number;
   /** The operator is notified when the agent VM's free disk falls below this. */
   minFreeDiskGiB: number;
@@ -60,11 +63,16 @@ export function loadConfig(path: string): Config {
     const model = field?.model;
     const effort = field?.effort;
     if (
-      !(provider === "claude" || provider === "codex") ||
+      !(provider === "claude" || provider === "codex" || provider === "opencode") ||
       typeof model !== "string" ||
       model === ""
     ) {
-      fail(`${key} must be {"provider": "claude" | "codex", "model": "...", "effort"?: "..."}`);
+      fail(
+        `${key} must be {"provider": "claude" | "codex" | "opencode", "model": "...", "effort"?: "..."}`,
+      );
+    }
+    if (provider === "opencode" && !/^[^/]+\/./.test(model as string)) {
+      fail(`${key}.model must be PROVIDER/MODEL for OpenCode, such as "opencode/big-pickle"`);
     }
     if (effort !== undefined && !(typeof effort === "string" && /^[a-z]+$/.test(effort))) {
       fail(`${key}.effort must be a level such as "high"`);

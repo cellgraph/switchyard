@@ -16,7 +16,7 @@ To set it up, follow [Setup](docs/setup.md), or point an agent at it. To run it,
 
 **Retry, don't pause.** A turn that fails or times out is retried, and duplicate work is fine. Switchyard pauses and notifies the operator only when a finding is escalated, an agent is blocked, or a review or retry allowance runs out.
 
-**Two VMs.** A controller on one VM sweeps the enabled repositories over GitHub's REST API and records state in SQLite. It runs the native Claude Code and Codex CLIs on a separate agent VM through Rex. The agent VM is the sandbox: agents run without permission prompts, and anything they break is rebuilt by provisioning. Neither VM holds a GitHub token. A ruleset keeps agents off the default branch.
+**Two VMs.** A controller on one VM sweeps the enabled repositories over GitHub's REST API and records state in SQLite. It runs the native Claude Code, Codex and OpenCode CLIs on a separate agent VM through Rex. The agent VM is the sandbox: agents run without permission prompts, and anything they break is rebuilt by provisioning. Neither VM holds a GitHub token. A ruleset keeps agents off the default branch.
 
 **Recovery.** GitHub is the source of truth. A restart reconciles from GitHub and the recorded turns, so there is no shutdown protocol.
 

@@ -20,7 +20,10 @@ const outcomes: Record<Role, string[]> = {
   implementer: ["done", "escalated", "blocked"],
 };
 
-/** The shape each role's final message must take. Both CLIs enforce it. */
+/**
+ * The shape each role's final message must take. Claude Code and Codex enforce it. OpenCode has
+ * no output-schema option, so its prompt asks for it.
+ */
 export function resultSchema(role: Role) {
   const properties: Record<string, unknown> = {
     outcome: { type: "string", enum: outcomes[role] },
@@ -44,17 +47,39 @@ const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  * the turn was interrupted.
  */
 export function turnCommand(agent: Agent): string {
-  const cli =
-    agent.provider === "claude"
-      ? `claude -p "$(cat prompt.md)" --model ${quote(agent.model)}` +
-        (agent.effort ? ` --effort ${quote(agent.effort)}` : "") +
-        ` --output-format json --json-schema "$(cat schema.json)"` +
-        ` --dangerously-skip-permissions --no-session-persistence`
-      : `codex exec --json --output-schema schema.json --dangerously-bypass-approvals-and-sandbox` +
-        ` --skip-git-repo-check --ephemeral -m ${quote(agent.model)}` +
-        (agent.effort ? ` -c ${quote(`model_reasoning_effort="${agent.effort}"`)}` : "") +
-        ` "$(cat prompt.md)"`;
+  let cli: string;
+  if (agent.provider === "claude") {
+    cli =
+      `claude -p "$(cat prompt.md)" --model ${quote(agent.model)}` +
+      (agent.effort ? ` --effort ${quote(agent.effort)}` : "") +
+      ` --output-format json --json-schema "$(cat schema.json)"` +
+      ` --dangerously-skip-permissions --no-session-persistence`;
+  } else if (agent.provider === "codex") {
+    cli =
+      `codex exec --json --output-schema schema.json --dangerously-bypass-approvals-and-sandbox` +
+      ` --skip-git-repo-check --ephemeral -m ${quote(agent.model)}` +
+      (agent.effort ? ` -c ${quote(`model_reasoning_effort="${agent.effort}"`)}` : "") +
+      ` "$(cat prompt.md)"`;
+  } else {
+    // --standalone runs a private server that ends with the turn. Without it, OpenCode starts or
+    // joins a shared background server that outlives the turn's Rex session. Effort is
+    // OpenCode's model variant.
+    const model = agent.effort ? `${agent.model}#${agent.effort}` : agent.model;
+    cli =
+      `opencode run --format json --auto --standalone --archived --model ${quote(model)}` +
+      ` "$(cat prompt.md)"`;
+  }
   return `${cli} </dev/null >output 2>stderr; echo $? >exit`;
+}
+
+/** The turn's prompt.md. OpenCode's asks for the final message as JSON matching schema.json. */
+export function turnPrompt(agent: Agent, role: Role, text: string): string {
+  if (agent.provider !== "opencode") return text;
+  return (
+    `${text}\nYour final message must be only a JSON object with those fields, with no other ` +
+    `text and no Markdown fence. It must match this JSON Schema, which schema.json in the ` +
+    `directory you started in also holds:\n\n${JSON.stringify(resultSchema(role))}\n`
+  );
 }
 
 export type Parsed = { ok: true; value: unknown } | { ok: false; error: string };
@@ -111,7 +136,33 @@ export function parseCodexOutput(text: string): Parsed {
   }
 }
 
-/** Checks a parsed result against the role's schema, which the CLIs should already enforce. */
+/**
+ * Parses `opencode run --format json` output: its last assistant text, once the last step has
+ * stopped rather than gone on to call tools.
+ */
+export function parseOpenCodeOutput(text: string): Parsed {
+  const events = jsonLines(text);
+  const failed = events.findLast((event) => event.type === "error");
+  if (failed !== undefined) {
+    const message = (failed.error as { message?: unknown } | undefined)?.message;
+    return { ok: false, error: `OpenCode failed: ${String(message).slice(0, 300)}` };
+  }
+  const finish = events.findLast((event) => event.type === "step_finish");
+  const reason = (finish?.part as { reason?: unknown } | undefined)?.reason;
+  if (finish === undefined || reason === "tool-calls") {
+    return { ok: false, error: "OpenCode didn't complete its turn" };
+  }
+  const message = events.findLast((event) => event.type === "text");
+  const body = (message?.part as { text?: unknown } | undefined)?.text;
+  if (typeof body !== "string") return { ok: false, error: "OpenCode wrote no final message" };
+  try {
+    return { ok: true, value: JSON.parse(body) };
+  } catch {
+    return { ok: false, error: "OpenCode's final message isn't JSON" };
+  }
+}
+
+/** Checks a parsed result against the role's schema. Claude Code and Codex already enforce it. */
 export function readResult(role: Role, value: unknown): AgentResult | string {
   const result = value as Record<string, unknown> | null;
   if (

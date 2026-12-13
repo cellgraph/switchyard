@@ -45,3 +45,16 @@ describe("notifications", () => {
     expect(() => load(settings)).toThrow(error);
   });
 });
+
+describe("agents", () => {
+  it("accepts an OpenCode model as PROVIDER/MODEL, passing it on unchanged", () => {
+    const reviewer = { provider: "opencode", model: "gateway/claude-opus-5-5", effort: "high" };
+    expect(load({ notifyUrl, reviewer }).reviewer).toEqual(reviewer);
+  });
+
+  it("refuses an OpenCode model without a provider, showing the expected form", () => {
+    expect(() =>
+      load({ notifyUrl, implementer: { provider: "opencode", model: "big-pickle" } }),
+    ).toThrow("implementer.model must be PROVIDER/MODEL for OpenCode");
+  });
+});
