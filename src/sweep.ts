@@ -39,6 +39,8 @@ export class Controller {
   readonly #open = new Map<string, OpenPullRequest[]>();
   /** The descriptions of open issues whose runs have no PR yet, as this sweep read them. */
   readonly #issueBodies = new Map<string, string>();
+  /** Whether a step of this sweep that succeeded committed a transition. */
+  #changed = false;
 
   constructor(config: Config, store: Store, github: GitHub, rex: Rex) {
     this.#config = config;
@@ -47,7 +49,12 @@ export class Controller {
     this.#rex = rex;
   }
 
-  async sweep() {
+  /**
+   * Returns whether the sweep moved work forward: a step that succeeded settled or started a
+   * turn, merged a PR, or changed, paused or ended a workflow, plan or issue run.
+   */
+  async sweep(): Promise<boolean> {
+    this.#changed = false;
     // Before settling, which removes finished turns' clones, so a build that filled the disk
     // is still seen.
     let freeBytes: number | null = null;
@@ -79,6 +86,8 @@ export class Controller {
     }
     await this.#attempt("housekeeping", () => this.#housekeep());
     await this.#notify(freeBytes);
+    log({ event: "swept", changed: this.#changed });
+    return this.#changed;
   }
 
   /**
@@ -103,8 +112,10 @@ export class Controller {
 
   /** Runs one step. A failed step is logged and tried again on the next sweep. */
   async #attempt(step: string, body: () => Promise<void>) {
+    const before = this.#store.transitions;
     try {
       await body();
+      if (this.#store.transitions > before) this.#changed = true;
     } catch (error) {
       log({ event: "step_failed", step, error: message(error) });
     } finally {
@@ -122,10 +133,13 @@ export class Controller {
     this.#open.clear();
     this.#issueBodies.clear();
     const enabled = new Set(this.#config.repositories);
+    const before = this.#store.transitions;
     for (const repository of new Set(this.#store.workflows().map((w) => w.repository))) {
       if (!enabled.has(repository)) this.#record(repository, []);
     }
+    if (this.#store.transitions > before) this.#changed = true;
     for (const repository of this.#config.repositories) {
+      const before = this.#store.transitions;
       try {
         const pullRequests = await this.#github.openPullRequests(repository);
         // Plans first, so a PR that just became a plan's increment PR, or stopped being one, is
@@ -134,6 +148,7 @@ export class Controller {
         await this.#readIssues(repository, pullRequests);
         this.#record(repository, workedOn(pullRequests, this.#store.plans(repository)));
         this.#open.set(repository, pullRequests);
+        if (this.#store.transitions > before) this.#changed = true;
       } catch (error) {
         this.#store.recordError(repository, message(error));
         log({ event: "sweep_failed", repository, error: message(error) });
@@ -787,4 +802,23 @@ function message(error: unknown) {
 
 export function log(entry: Record<string, unknown>) {
   console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }));
+}
+
+/** How many sweeps `serve` runs back to back before it sleeps anyway. */
+export const maxBackToBackSweeps = 5;
+
+/**
+ * Sweeps, then sleeps, forever. After a sweep that changed something, the next one starts at
+ * once, so a chain of handoffs goes through without idle waits, up to `maxBackToBackSweeps` in a
+ * row. Quiet sweeps keep to the configured interval.
+ */
+export async function serveLoop(
+  sweep: () => Promise<boolean>,
+  sleep: () => Promise<unknown>,
+): Promise<never> {
+  for (let run = 1; ; run++) {
+    if ((await sweep()) && run < maxBackToBackSweeps) continue;
+    run = 0;
+    await sleep();
+  }
 }

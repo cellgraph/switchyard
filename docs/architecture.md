@@ -6,7 +6,7 @@
 
 One Node.js process on the controller VM, run by systemd as `switchyard serve`. It needs no build step: Node.js runs the TypeScript sources directly.
 
-Every `sweepIntervalSeconds`, a sweep:
+Every `sweepIntervalSeconds`, or at once after a sweep that moved work forward, a sweep:
 
 1. Lists open PRs in each enabled repository with one GitHub REST request, and matches each plan to its increment PR and each [issue run](#issue-runs) to its PR. It reads the issue of each run whose PR isn't open yet. Each plan's current increment PR and plan-branch PR has a workflow, as does each other same-repository PR labeled `switchyard`, including those that issue runs open. Other PRs get no turns and don't appear in `status`. The workflow ends when its PR closes, loses its label, or its repository is no longer enabled, and its running turn is stopped.
 2. Stops the running turns of ended workflows, plans and issue runs, and settles turns whose Rex block has closed. It copies the turn's output back, parses it, and for a Reviewer checks that GitHub shows the named review by `agentLogin` on the commit it names.
@@ -15,6 +15,8 @@ Every `sweepIntervalSeconds`, a sweep:
 5. Sends notifications for newly paused workflows, plans and issue runs, for plans ready for review, for opt-in PRs that become ready to merge, and when the agent VM's free disk is low. Each notification about a PR is also a comment on it that mentions `operatorLogin` and says what the PR needs, so it shows up in the operator's GitHub notifications. The controller records each notification and comment once it's accepted, so each event gets one of each, and retries a failed one on the next sweep. With `notifications` off, it sends nothing to `notifyUrl` and records no notification. The comments are the same.
 
 Every step commits as it goes. SIGTERM ends the process, and the next start continues from GitHub and the recorded turns.
+
+A sweep that moved work forward is followed by the next one at once, instead of after `sweepIntervalSeconds`, so a chain of handoffs, such as a settled turn followed by the next turn or a merged increment followed by the next increment, doesn't wait out the interval at each step. Moving work forward means a step that succeeded settled or started a turn, merged a PR, or changed, paused or ended a workflow, plan or issue run. A changed state counts only when it differs from the recorded one. Repository listings, the rate limit, reviews, housekeeping and notifications don't count on their own, and neither does a failed step, so a step that keeps failing doesn't make sweeps run back to back. After 5 sweeps in a row, `serve` sleeps the full interval anyway. Each sweep ends with a `swept` log line whose `changed` field says whether it moved work forward.
 
 ### PR workflow
 

@@ -113,6 +113,20 @@ const schemaVersion = 6;
 
 export class Store {
   readonly #db: DatabaseSync;
+  #transitions = 0;
+
+  /**
+   * How many turn, workflow, plan and issue-run transitions this process has committed. The
+   * controller compares it before and after a step to tell whether a sweep moved work forward.
+   */
+  get transitions() {
+    return this.#transitions;
+  }
+
+  #count({ changes }: { changes: number | bigint }) {
+    if (Number(changes) > 0) this.#transitions++;
+    return Number(changes) > 0;
+  }
 
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
@@ -266,6 +280,7 @@ export class Store {
           `INSERT OR REPLACE INTO repositories (repository, swept_at, error) VALUES (?, ?, NULL)`,
         )
         .run(repository, new Date().toISOString());
+      if (ended.length > 0) this.#transitions++;
       return ended;
     });
   }
@@ -370,19 +385,25 @@ export class Store {
   }
 
   setState(repository: string, number: number, state: string) {
-    this.#db
-      .prepare("UPDATE workflows SET state = ? WHERE repository = ? AND number = ?")
-      .run(state, repository, number);
+    this.#count(
+      this.#db
+        .prepare(
+          "UPDATE workflows SET state = ?1 WHERE repository = ?2 AND number = ?3 AND state IS NOT ?1",
+        )
+        .run(state, repository, number),
+    );
   }
 
   pause(repository: string, number: number, pause: Pause) {
-    this.#db
-      .prepare(
-        `UPDATE workflows SET notice = ?, notice_at = ?, notified_at = NULL, commented_at = NULL,
+    this.#count(
+      this.#db
+        .prepare(
+          `UPDATE workflows SET notice = ?, notice_at = ?, notified_at = NULL, commented_at = NULL,
            state = ?
          WHERE repository = ? AND number = ?`,
-      )
-      .run(pause, new Date().toISOString(), `paused: ${pause}`, repository, number);
+        )
+        .run(pause, new Date().toISOString(), `paused: ${pause}`, repository, number),
+    );
   }
 
   /**
@@ -487,46 +508,58 @@ export class Store {
   }
 
   setPlanState(plan: Plan, state: string) {
-    this.#db
-      .prepare("UPDATE plans SET state = ? WHERE repository = ? AND branch = ?")
-      .run(state, plan.repository, plan.branch);
+    this.#count(
+      this.#db
+        .prepare(
+          "UPDATE plans SET state = ?1 WHERE repository = ?2 AND branch = ?3 AND state IS NOT ?1",
+        )
+        .run(state, plan.repository, plan.branch),
+    );
   }
 
   setIncrementPr(plan: Plan, number: number | null) {
-    this.#db
-      .prepare("UPDATE plans SET increment_pr = ? WHERE repository = ? AND branch = ?")
-      .run(number, plan.repository, plan.branch);
+    this.#count(
+      this.#db
+        .prepare("UPDATE plans SET increment_pr = ? WHERE repository = ? AND branch = ?")
+        .run(number, plan.repository, plan.branch),
+    );
   }
 
   /** Moves a plan past an increment that merged. Repeating it for the same increment is harmless. */
   advancePlan(plan: { repository: string; branch: string }, merged: number) {
-    this.#db
-      .prepare(
-        `UPDATE plans SET increment = increment + 1, increment_pr = NULL
+    this.#count(
+      this.#db
+        .prepare(
+          `UPDATE plans SET increment = increment + 1, increment_pr = NULL
          WHERE repository = ? AND branch = ? AND increment = ?`,
-      )
-      .run(plan.repository, plan.branch, merged);
+        )
+        .run(plan.repository, plan.branch, merged),
+    );
   }
 
   /** Records the plan-branch PR and queues the plan-ready notification. */
   finishPlan(plan: Plan, pr: { number: number; url: string }) {
-    this.#db
-      .prepare(
-        `UPDATE plans SET pr = ?, pr_url = ?, notice = 'plan-ready', notice_at = ?,
+    this.#count(
+      this.#db
+        .prepare(
+          `UPDATE plans SET pr = ?, pr_url = ?, notice = 'plan-ready', notice_at = ?,
            notified_at = NULL, commented_at = NULL, state = 'ready for review'
          WHERE repository = ? AND branch = ?`,
-      )
-      .run(pr.number, pr.url, new Date().toISOString(), plan.repository, plan.branch);
+        )
+        .run(pr.number, pr.url, new Date().toISOString(), plan.repository, plan.branch),
+    );
   }
 
   pausePlan(plan: Plan, pause: Pause) {
-    this.#db
-      .prepare(
-        `UPDATE plans SET notice = ?, notice_at = ?, notified_at = NULL, commented_at = NULL,
+    this.#count(
+      this.#db
+        .prepare(
+          `UPDATE plans SET notice = ?, notice_at = ?, notified_at = NULL, commented_at = NULL,
            state = ?
          WHERE repository = ? AND branch = ?`,
-      )
-      .run(pause, new Date().toISOString(), `paused: ${pause}`, plan.repository, plan.branch);
+        )
+        .run(pause, new Date().toISOString(), `paused: ${pause}`, plan.repository, plan.branch),
+    );
   }
 
   markPlanNotified(plan: Plan) {
@@ -556,22 +589,24 @@ export class Store {
 
   /** Forgets a plan. Settling stops its running turn. False if there was no such plan. */
   endPlan(repository: string, branch: string): boolean {
-    const { changes } = this.#db
-      .prepare("DELETE FROM plans WHERE lower(repository) = lower(?) AND branch = ?")
-      .run(repository, branch);
-    return changes > 0;
+    return this.#count(
+      this.#db
+        .prepare("DELETE FROM plans WHERE lower(repository) = lower(?) AND branch = ?")
+        .run(repository, branch),
+    );
   }
 
   /** Records an issue run as started. False if the issue already has a run. */
   startIssue(issue: { repository: string; number: number; url: string; defaultBranch: string }) {
-    const { changes } = this.#db
-      .prepare(
-        `INSERT INTO issues (repository, number, url, default_branch, resumed_after)
+    return this.#count(
+      this.#db
+        .prepare(
+          `INSERT INTO issues (repository, number, url, default_branch, resumed_after)
          VALUES (?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
          ON CONFLICT (repository, number) DO NOTHING`,
-      )
-      .run(issue.repository, issue.number, issue.url, issue.defaultBranch);
-    return changes > 0;
+        )
+        .run(issue.repository, issue.number, issue.url, issue.defaultBranch),
+    );
   }
 
   issues(repository?: string): IssueRun[] {
@@ -597,24 +632,32 @@ export class Store {
   }
 
   setIssueState(issue: IssueRun, state: string) {
-    this.#db
-      .prepare("UPDATE issues SET state = ? WHERE repository = ? AND number = ?")
-      .run(state, issue.repository, issue.number);
+    this.#count(
+      this.#db
+        .prepare(
+          "UPDATE issues SET state = ?1 WHERE repository = ?2 AND number = ?3 AND state IS NOT ?1",
+        )
+        .run(state, issue.repository, issue.number),
+    );
   }
 
   setIssuePr(issue: IssueRun, pr: number) {
-    this.#db
-      .prepare(`UPDATE issues SET pr = ?, state = 'PR open' WHERE repository = ? AND number = ?`)
-      .run(pr, issue.repository, issue.number);
+    this.#count(
+      this.#db
+        .prepare(`UPDATE issues SET pr = ?, state = 'PR open' WHERE repository = ? AND number = ?`)
+        .run(pr, issue.repository, issue.number),
+    );
   }
 
   pauseIssue(issue: IssueRun, pause: Pause) {
-    this.#db
-      .prepare(
-        `UPDATE issues SET notice = ?, notice_at = ?, notified_at = NULL, state = ?
+    this.#count(
+      this.#db
+        .prepare(
+          `UPDATE issues SET notice = ?, notice_at = ?, notified_at = NULL, state = ?
          WHERE repository = ? AND number = ?`,
-      )
-      .run(pause, new Date().toISOString(), `paused: ${pause}`, issue.repository, issue.number);
+        )
+        .run(pause, new Date().toISOString(), `paused: ${pause}`, issue.repository, issue.number),
+    );
   }
 
   markIssueNotified(issue: IssueRun) {
@@ -637,9 +680,11 @@ export class Store {
 
   /** Forgets an issue run. Settling stops its running turn. */
   endIssue(issue: { repository: string; number: number }) {
-    this.#db
-      .prepare("DELETE FROM issues WHERE repository = ? AND number = ?")
-      .run(issue.repository, issue.number);
+    this.#count(
+      this.#db
+        .prepare("DELETE FROM issues WHERE repository = ? AND number = ?")
+        .run(issue.repository, issue.number),
+    );
   }
 
   startTurn(turn: {
@@ -654,7 +699,7 @@ export class Store {
     startedAt: string;
     deadline: string;
   }): number {
-    const { lastInsertRowid } = this.#db
+    const inserted = this.#db
       .prepare(
         `INSERT INTO turns (repository, number, plan, increment, role, reason, attempt, head_sha,
            state, started_at, deadline)
@@ -672,7 +717,8 @@ export class Store {
         turn.startedAt,
         turn.deadline,
       );
-    return Number(lastInsertRowid);
+    this.#count(inserted);
+    return Number(inserted.lastInsertRowid);
   }
 
   setTurnSession(id: number, session: string, block: string | null) {
@@ -687,15 +733,17 @@ export class Store {
     result: AgentResult | null,
     error: string | null,
   ) {
-    this.#db
-      .prepare("UPDATE turns SET state = ?, finished_at = ?, result = ?, error = ? WHERE id = ?")
-      .run(
-        state,
-        new Date().toISOString(),
-        result === null ? null : JSON.stringify(result),
-        error,
-        id,
-      );
+    this.#count(
+      this.#db
+        .prepare("UPDATE turns SET state = ?, finished_at = ?, result = ?, error = ? WHERE id = ?")
+        .run(
+          state,
+          new Date().toISOString(),
+          result === null ? null : JSON.stringify(result),
+          error,
+          id,
+        ),
+    );
   }
 
   #turns(where: string, ...params: (string | number)[]): TurnRecord[] {
