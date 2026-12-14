@@ -61,7 +61,11 @@ export class Controller {
     await this.#attempt("measure free disk", async () => {
       freeBytes = await this.#rex.freeDisk();
     });
+    // Counted even when a repository's later request fails: a plan or issue run that ended before
+    // it stays ended, so it can't count again on the next sweep.
+    const before = this.#store.transitions;
     await this.readRepositories();
+    if (this.#store.transitions > before) this.#changed = true;
     for (const turn of this.#store.runningTurns()) {
       await this.#attempt(`settle turn ${turn.id}`, () => this.#settle(turn));
     }
@@ -133,13 +137,10 @@ export class Controller {
     this.#open.clear();
     this.#issueBodies.clear();
     const enabled = new Set(this.#config.repositories);
-    const before = this.#store.transitions;
     for (const repository of new Set(this.#store.workflows().map((w) => w.repository))) {
       if (!enabled.has(repository)) this.#record(repository, []);
     }
-    if (this.#store.transitions > before) this.#changed = true;
     for (const repository of this.#config.repositories) {
-      const before = this.#store.transitions;
       try {
         const pullRequests = await this.#github.openPullRequests(repository);
         // Plans first, so a PR that just became a plan's increment PR, or stopped being one, is
@@ -152,9 +153,6 @@ export class Controller {
         this.#store.recordError(repository, message(error));
         log({ event: "sweep_failed", repository, error: message(error) });
       } finally {
-        // Counted even when a later request fails: a plan or issue run that ended before it
-        // stays ended, so it can't count again on the next sweep.
-        if (this.#store.transitions > before) this.#changed = true;
         if (this.#github.rateLimit !== null) this.#store.recordRateLimit(this.#github.rateLimit);
       }
     }
@@ -252,6 +250,8 @@ export class Controller {
     if (turn.session !== null) await this.#rex.kill(turn.session);
     await this.#rex.clean(turnDirectory(turn));
     this.#store.finishTurn(turn.id, "unknown", null, reason);
+    // Counted even when the rest of the step fails: the turn is finished, so it can't count again.
+    this.#changed = true;
     log({ event: "turn_stopped", turn: turn.id, reason });
   }
 
