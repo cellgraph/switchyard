@@ -598,15 +598,14 @@ export class Store {
 
   /** Records an issue run as started. False if the issue already has a run. */
   startIssue(issue: { repository: string; number: number; url: string; defaultBranch: string }) {
-    return this.#count(
-      this.#db
-        .prepare(
-          `INSERT INTO issues (repository, number, url, default_branch, resumed_after)
+    const { changes } = this.#db
+      .prepare(
+        `INSERT INTO issues (repository, number, url, default_branch, resumed_after)
          VALUES (?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
          ON CONFLICT (repository, number) DO NOTHING`,
-        )
-        .run(issue.repository, issue.number, issue.url, issue.defaultBranch),
-    );
+      )
+      .run(issue.repository, issue.number, issue.url, issue.defaultBranch);
+    return changes > 0;
   }
 
   issues(repository?: string): IssueRun[] {

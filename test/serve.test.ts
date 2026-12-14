@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { maxBackToBackSweeps, serveLoop } from "../src/sweep.ts";
+import { serveLoop } from "../src/sweep.ts";
 
 /** Runs `serve`'s loop over sweeps that report `changes` in turn, and records what it did. */
 async function run(changes: boolean[]) {
@@ -30,7 +30,6 @@ describe("serve", () => {
   });
 
   it("sleeps after at most 5 sweeps back to back, and counts again after the sleep", async () => {
-    expect(maxBackToBackSweeps).toBe(5);
     const changed = Array<boolean>(7).fill(true);
     expect(await run(changed)).toEqual([
       ...Array<string>(5).fill("changed"),

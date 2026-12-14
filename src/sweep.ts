@@ -807,7 +807,7 @@ export function log(entry: Record<string, unknown>) {
 }
 
 /** How many sweeps `serve` runs back to back before it sleeps anyway. */
-export const maxBackToBackSweeps = 5;
+const maxBackToBackSweeps = 5;
 
 /**
  * Sweeps, then sleeps, forever. After a sweep that changed something, the next one starts at
