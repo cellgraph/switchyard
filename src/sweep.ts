@@ -148,11 +148,13 @@ export class Controller {
         await this.#readIssues(repository, pullRequests);
         this.#record(repository, workedOn(pullRequests, this.#store.plans(repository)));
         this.#open.set(repository, pullRequests);
-        if (this.#store.transitions > before) this.#changed = true;
       } catch (error) {
         this.#store.recordError(repository, message(error));
         log({ event: "sweep_failed", repository, error: message(error) });
       } finally {
+        // Counted even when a later request fails: a plan or issue run that ended before it
+        // stays ended, so it can't count again on the next sweep.
+        if (this.#store.transitions > before) this.#changed = true;
         if (this.#github.rateLimit !== null) this.#store.recordRateLimit(this.#github.rateLimit);
       }
     }
