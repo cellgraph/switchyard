@@ -131,7 +131,7 @@ Stops running a plan and its running turn. The plan branch and its PRs stay on G
 
 ### `switchyard serve`
 
-Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads the open PRs, runs Reviewer and Implementer turns on the agent VM, starts issue runs, merges ready increment PRs into their plan branches, starts the next increment, opens a plan's PR to the default branch when its last increment has merged, comments on PRs that need the operator, and sends [direct notifications](#direct-notifications) unless they're off. The `switchyard` service runs it. Don't run a second one. `serve` reads the configuration only at startup, so restart the service after changing it.
+Sweeps the enabled repositories every `sweepIntervalSeconds`. Each sweep reads the open PRs, runs Reviewer and Implementer turns on the agent VM, starts issue runs, merges ready increment PRs into their plan branches, starts the next increment, opens a plan's PR to the default branch when its last increment has merged, comments on PRs that need the operator, and sends [direct notifications](#direct-notifications) unless they're off. When a sweep moves work forward, such as settling or starting a turn or merging an increment, the next one starts at once, up to 5 in a row, so handoffs don't wait out the interval. Each sweep logs a `swept` line whose `changed` field says whether it did. The `switchyard` service runs it. Don't run a second one. `serve` reads the configuration only at startup, so restart the service after changing it.
 
 ## What Switchyard works on
 

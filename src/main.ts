@@ -10,7 +10,7 @@ import { checkProblems, readPins, readRelease } from "./release.ts";
 import { Rex } from "./rex.ts";
 import { type AgentDisk, type Deployment, status, statusText } from "./status.ts";
 import { Store } from "./store.ts";
-import { Controller, log } from "./sweep.ts";
+import { Controller, log, serveLoop } from "./sweep.ts";
 
 const usage = `Usage: switchyard <command>
 
@@ -97,10 +97,10 @@ switch (command) {
     log({ event: "started", repositories: config.repositories });
     // SIGTERM ends the process with its default action. Each step commits as it goes, and the
     // next start reconciles from GitHub and the recorded turns. (ADR-0008)
-    for (;;) {
-      await sweeper.sweep();
-      await sleep(config.sweepIntervalSeconds * 1000);
-    }
+    await serveLoop(
+      () => sweeper.sweep(),
+      () => sleep(config.sweepIntervalSeconds * 1000),
+    );
   }
   case "reconcile": {
     const { config, store, controller: sweeper } = controller();
