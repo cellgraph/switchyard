@@ -22,7 +22,7 @@
     "smoke": "scripts/smoke"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "oxlint": "1.97.0",
     "prettier": "3.10.2",
     "typescript": "7.0.2",
