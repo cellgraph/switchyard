@@ -7,6 +7,18 @@ export type Provider = "claude" | "codex" | "opencode";
  * model is PROVIDER/MODEL, for any provider OpenCode knows on the engineer VM.
  */
 export type Engineer = { provider: Provider; model: string; effort?: string };
+/** An engineer in the configuration, with the environment its turns run in. */
+export type ConfiguredEngineer = Engineer & { environment: string };
+/** An engineer VM that turns run on, with its own limits. */
+export type Environment = {
+  /** Rex server on the engineer VM, as `rex -S` takes it, e.g. ssh://user@host. */
+  rexServer: string;
+  maxConcurrentTurns: number;
+  /** Days that finished turn directories and Codex and OpenCode sessions stay on the VM. */
+  retentionDays: number;
+  /** The operator is notified when the VM's free disk falls below this. */
+  minFreeDiskGiB: number;
+};
 export type MergeMethod = "squash" | "merge" | "rebase";
 
 export type Config = {
@@ -16,8 +28,8 @@ export type Config = {
   repositories: string[];
   sweepIntervalSeconds: number;
   databasePath: string;
-  /** Rex server on the engineer VM, as `rex -S` takes it, e.g. ssh://user@host. */
-  engineerRexServer: string;
+  /** Engineer VMs by name. */
+  environments: Record<string, Environment>;
   /** GitHub login that engineer reviews appear under. Only its reviews count as evidence. */
   engineerLogin: string;
   /** GitHub login that comments on PRs mention when a PR needs the operator. */
@@ -25,11 +37,10 @@ export type Config = {
   /** IANA time zone for notification and status times. */
   timeZone: string;
   /** Engineers by name. */
-  engineers: Record<string, Engineer>;
+  engineers: Record<string, ConfiguredEngineer>;
   /** The engineer each role defaults to, by name. */
   reviewer: string;
   implementer: string;
-  maxConcurrentTurns: number;
   turnTimeoutMinutes: number;
   /** Attempts per turn, the first included, before the workflow pauses. */
   maxAttempts: number;
@@ -37,10 +48,6 @@ export type Config = {
   maxRevisions: number;
   /** How increment PRs merge into their plan branch. */
   mergeMethod: MergeMethod;
-  /** Days that finished turn directories and Codex and OpenCode sessions stay on the engineer VM. */
-  retentionDays: number;
-  /** The operator is notified when the engineer VM's free disk falls below this. */
-  minFreeDiskGiB: number;
 };
 
 export function loadConfig(path: string): Config {
@@ -54,23 +61,69 @@ export function loadConfig(path: string): Config {
     const field = value[key];
     return typeof field === "string" && field !== "" ? field : fail(`${key} is required`);
   };
-  const integer = (key: string, min: number, fallback?: number): number => {
-    const field = value[key] ?? fallback;
-    return Number.isInteger(field) && (field as number) >= min
+  for (const [old, renamed] of Object.entries({
+    agentRexServer: "environments.NAME.rexServer",
+    engineerRexServer: "environments.NAME.rexServer",
+    agentLogin: "engineerLogin",
+  })) {
+    if (old in value) fail(`${old} is now ${renamed}`);
+  }
+  const whole = (key: string, field: unknown, min: number): number =>
+    Number.isInteger(field) && (field as number) >= min
       ? (field as number)
       : fail(`${key} must be an integer of at least ${min}`);
+  const integer = (key: string, min: number, fallback?: number): number =>
+    whole(key, value[key] ?? fallback, min);
+  const map = (key: string, example: string): Record<string, unknown> => {
+    const field = value[key];
+    if (
+      typeof field !== "object" ||
+      field === null ||
+      Array.isArray(field) ||
+      Object.keys(field).length === 0
+    ) {
+      fail(`${key} must map names to ${key}, such as {"NAME": ${example}}`);
+    }
+    return field as Record<string, unknown>;
   };
-  const engineer = (key: string, field: unknown): Engineer => {
-    const { provider, model, effort } = (
+  // Set at the top level, these limits are every environment's default.
+  const limits = {
+    maxConcurrentTurns: integer("maxConcurrentTurns", 1, 2),
+    retentionDays: integer("retentionDays", 1, 14),
+    minFreeDiskGiB: integer("minFreeDiskGiB", 1, 10),
+  };
+  const environments: Record<string, Environment> = {};
+  for (const [name, field] of Object.entries(
+    map("environments", '{"rexServer": "ssh://user@host"}'),
+  )) {
+    const key = `environments.${name}`;
+    const own = (typeof field === "object" && field !== null ? field : {}) as Record<
+      string,
+      unknown
+    >;
+    const { rexServer } = own;
+    if (typeof rexServer !== "string" || rexServer === "") fail(`${key}.rexServer is required`);
+    const limit = (setting: keyof typeof limits) =>
+      own[setting] === undefined ? limits[setting] : whole(`${key}.${setting}`, own[setting], 1);
+    environments[name] = {
+      rexServer: rexServer as string,
+      maxConcurrentTurns: limit("maxConcurrentTurns"),
+      retentionDays: limit("retentionDays"),
+      minFreeDiskGiB: limit("minFreeDiskGiB"),
+    };
+  }
+  const engineer = (key: string, field: unknown): ConfiguredEngineer => {
+    const { provider, model, effort, environment } = (
       typeof field === "object" && field !== null ? field : {}
-    ) as { provider?: unknown; model?: unknown; effort?: unknown };
+    ) as { provider?: unknown; model?: unknown; effort?: unknown; environment?: unknown };
     if (
       !(provider === "claude" || provider === "codex" || provider === "opencode") ||
       typeof model !== "string" ||
       model === ""
     ) {
       fail(
-        `${key} must be {"provider": "claude" | "codex" | "opencode", "model": "...", "effort"?: "..."}`,
+        `${key} must be {"provider": "claude" | "codex" | "opencode", "model": "...", ` +
+          `"effort"?: "...", "environment": "..."}`,
       );
     }
     if (provider === "opencode" && !/^[^/]+\/./.test(model as string)) {
@@ -79,23 +132,24 @@ export function loadConfig(path: string): Config {
     if (effort !== undefined && !(typeof effort === "string" && /^[a-z]+$/.test(effort))) {
       fail(`${key}.effort must be a level such as "high"`);
     }
-    const parsed: Engineer = { provider: provider as Provider, model: model as string };
+    if (typeof environment !== "string" || !Object.hasOwn(environments, environment)) {
+      fail(
+        `${key}.environment must name an environment in environments: ` +
+          Object.keys(environments).join(", "),
+      );
+    }
+    const parsed: ConfiguredEngineer = {
+      provider: provider as Provider,
+      model: model as string,
+      environment: environment as string,
+    };
     if (typeof effort === "string") parsed.effort = effort;
     return parsed;
   };
-  const engineersField = value.engineers;
-  if (
-    typeof engineersField !== "object" ||
-    engineersField === null ||
-    Array.isArray(engineersField) ||
-    Object.keys(engineersField).length === 0
-  ) {
-    fail(
-      'engineers must map names to engineers, such as {"NAME": {"provider": ..., "model": ...}}',
-    );
-  }
-  const engineers: Record<string, Engineer> = {};
-  for (const [name, field] of Object.entries(engineersField as Record<string, unknown>)) {
+  const engineers: Record<string, ConfiguredEngineer> = {};
+  for (const [name, field] of Object.entries(
+    map("engineers", '{"provider": ..., "model": ..., "environment": ...}'),
+  )) {
     engineers[name] = engineer(`engineers.${name}`, field);
   }
   const role = (key: "reviewer" | "implementer"): string => {
@@ -112,12 +166,6 @@ export function loadConfig(path: string): Config {
     }
     return name;
   };
-  for (const [old, renamed] of Object.entries({
-    agentRexServer: "engineerRexServer",
-    agentLogin: "engineerLogin",
-  })) {
-    if (old in value) fail(`${old} is now ${renamed}`);
-  }
   const notifications = value.notifications ?? true;
   if (typeof notifications !== "boolean") fail("notifications must be true or false");
   const mergeMethod = value.mergeMethod ?? "squash";
@@ -147,26 +195,23 @@ export function loadConfig(path: string): Config {
     repositories: repositories as string[],
     sweepIntervalSeconds: integer("sweepIntervalSeconds", 10),
     databasePath: text("databasePath"),
-    engineerRexServer: text("engineerRexServer"),
+    environments,
     engineerLogin: text("engineerLogin"),
     operatorLogin,
     timeZone,
     engineers,
     reviewer: role("reviewer"),
     implementer: role("implementer"),
-    maxConcurrentTurns: integer("maxConcurrentTurns", 1, 2),
     turnTimeoutMinutes: integer("turnTimeoutMinutes", 1, 45),
     maxAttempts: integer("maxAttempts", 1, 3),
     maxReviews: integer("maxReviews", 1, 6),
     maxRevisions: integer("maxRevisions", 1, 5),
     mergeMethod: mergeMethod as MergeMethod,
-    retentionDays: integer("retentionDays", 1, 14),
-    minFreeDiskGiB: integer("minFreeDiskGiB", 1, 10),
   };
 }
 
 /** The configured engineer with this name, or undefined if there's none. */
-export function configuredEngineer(config: Config, name: string): Engineer | undefined {
+export function configuredEngineer(config: Config, name: string): ConfiguredEngineer | undefined {
   return Object.hasOwn(config.engineers, name) ? config.engineers[name] : undefined;
 }
 
@@ -219,4 +264,23 @@ export function choiceText(
     .filter((role) => choice[role] !== null && choice[role] !== defaults[role])
     .map((role) => `${role} ${choice[role]}`)
     .join(", ");
+}
+
+/**
+ * For each role in a run with this choice, the environment its engineer runs in if that
+ * environment has no free turn slot, or else null. A chosen engineer that's no longer configured
+ * has no environment, so its turn isn't held back: it starts and fails at once.
+ */
+export function fullEnvironments(
+  config: Config,
+  choice: EngineerChoice | null,
+  running: { environment: string | null }[],
+): Record<keyof EngineerChoice, string | null> {
+  const full = (role: keyof EngineerChoice) => {
+    const name = configuredEngineer(config, roleEngineer(config, choice, role))?.environment;
+    if (name === undefined) return null;
+    const used = running.filter((turn) => turn.environment === name).length;
+    return used >= config.environments[name]!.maxConcurrentTurns ? name : null;
+  };
+  return { reviewer: full("reviewer"), implementer: full("implementer") };
 }

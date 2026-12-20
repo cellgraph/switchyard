@@ -43,6 +43,28 @@ Both roles may name the same engineer. The database's schema changes, so the fir
 
 **Engineers for a run.** `plan start` and `issue start` take `--reviewer NAME` and `--implementer NAME` to choose engineers for one run. The configuration doesn't change.
 
+**Named execution environments.** `environments` in the configuration maps names to engineer VMs, replacing `engineerRexServer`, and each engineer names the environment it runs in. A configuration with `engineerRexServer` is refused. To convert one, move the Rex server into an environment under a name of your choice, and add that name to each engineer:
+
+```json
+"engineerRexServer": "ssh://user@engineer-host",
+"engineers": {
+  "claude": { "provider": "claude", "model": "MODEL" }
+}
+```
+
+becomes
+
+```json
+"environments": {
+  "vm": { "rexServer": "ssh://user@engineer-host" }
+},
+"engineers": {
+  "claude": { "provider": "claude", "model": "MODEL", "environment": "vm" }
+}
+```
+
+`maxConcurrentTurns`, `retentionDays` and `minFreeDiskGiB` now apply to each environment. Left at the top level, they're the default for every environment, so a converted configuration keeps its limits. An environment can set its own, such as `{"rexServer": "...", "maxConcurrentTurns": 4}`. `status` names each environment in its free disk, versions and retention lines, which now start with `Environment NAME`, and the low-disk notification names the environment. The database's schema changes again, so the first start of this release empties it, as above.
+
 ## Deploying a release
 
 From a checkout of the release, on any Linux machine with bash, git and SSH access to the dispatcher VM:

@@ -5,7 +5,7 @@ import { parseEnv } from "node:util";
 export type Versions = { rex: string; claudeCode: string; codex: string; opencode: string };
 /** The release the dispatcher runs, as scripts/deploy records it. */
 export type Release = { release: string; commit: string };
-/** The engineer VM's versions, or why they couldn't be read. */
+/** An engineer VM's versions, or why they couldn't be read. */
 export type EngineerVersions = Versions | { error: string };
 
 const names: Record<keyof Versions, string> = {
@@ -78,7 +78,7 @@ export function checkProblems(
   report: {
     release: Release | null;
     pins: Versions;
-    engineerVersions: EngineerVersions;
+    environments: { name: string; versions: EngineerVersions }[];
     repositories: { repository: string; error: string | null }[];
   },
   expected: string,
@@ -95,14 +95,16 @@ export function checkProblems(
   for (const repo of report.repositories) {
     if (repo.error !== null) problems.push(`Couldn't read ${repo.repository}: ${repo.error}`);
   }
-  if ("error" in report.engineerVersions) {
-    problems.push(`Couldn't reach the engineer VM through Rex: ${report.engineerVersions.error}`);
-  } else {
-    const differences = versionDifferences(report.engineerVersions, report.pins);
+  for (const { name, versions } of report.environments) {
+    if ("error" in versions) {
+      problems.push(`Couldn't reach environment ${name} through Rex: ${versions.error}`);
+      continue;
+    }
+    const differences = versionDifferences(versions, report.pins);
     if (differences.length > 0) {
       problems.push(
-        `The engineer VM's versions differ from the release's pins: ${differences.join(", ")}. ` +
-          `Re-provision it with scripts/provision-engineer from a checkout of ${expected}`,
+        `Environment ${name}'s versions differ from the release's pins: ${differences.join(", ")}. ` +
+          `Re-provision its engineer VM with scripts/provision-engineer from a checkout of ${expected}`,
       );
     }
   }
