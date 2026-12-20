@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs on the agent VM in a Rex block, as an agent would, with the agent's GitHub access.
-# Usage: smoke-agent.sh open REPO BRANCH RESULT_FILE | open-unlabeled REPO BRANCH CLONE RESULT_FILE
+# Runs on the engineer VM in a Rex block, as an engineer would, with the engineer's GitHub access.
+# Usage: smoke-engineer.sh open REPO BRANCH RESULT_FILE | open-unlabeled REPO BRANCH CLONE RESULT_FILE
 #        | reviewed REPO PR_NUMBER HEAD LOGIN FUNCTION EXPECTED | unreviewed REPO PR_NUMBER LOGIN
 #        | close REPO PR_NUMBER BRANCH CLONE | issue-open REPO TITLE RESULT_FILE
 #        | issue-pr REPO ISSUE RESULT_FILE | issue-cleanup REPO ISSUE | plan-check REPO PLAN BRANCH
@@ -55,7 +55,7 @@ JS
       --label switchyard --body "Adds max(values), returning the largest value. Opened by the Switchyard smoke test, which closes it when it finishes.")
     number=${url##*/}
     head=$(git rev-parse HEAD)
-    gh pr review "$number" -R "$repo" --comment --body "Smoke test: agents can post reviews."
+    gh pr review "$number" -R "$repo" --comment --body "Smoke test: engineers can post reviews."
     for _ in $(seq 60); do
       state=$(checks "$repo" "$head")
       [[ $state == pending ]] || break
@@ -63,7 +63,7 @@ JS
     done
     [[ $state == passed ]] || { echo "The fixture's checks on $head are $state" >&2; exit 1; }
     if output=$(git push origin HEAD:main 2>&1); then
-      echo "An agent could update main in $repo" >&2
+      echo "An engineer could update main in $repo" >&2
       exit 1
     fi
     # Only a ruleset rejection shows that the ruleset works. A network error or a
@@ -73,7 +73,7 @@ JS
     echo "$number $head $work" >"$result"
     ;;
   open-unlabeled)
-    # A PR without the switchyard label, which the controller must leave alone. Branches from
+    # A PR without the switchyard label, which the dispatcher must leave alone. Branches from
     # main in the clone that open made.
     repo=$2 branch=$3 result=$5
     cd "$4"
@@ -87,14 +87,14 @@ JS
     echo "${url##*/}" >"$result"
     ;;
   unreviewed)
-    # No review by the agent on the PR.
+    # No review by the engineer on the PR.
     repo=$2 number=$3 login=$4
     reviews=$(gh api "repos/$repo/pulls/$number/reviews?per_page=100" \
       --jq "[.[] | select(.user.login == \"$login\")] | length")
     ((reviews == 0)) || { echo "$login reviewed unlabeled #$number" >&2; exit 1; }
     ;;
   reviewed)
-    # The PR is still at HEAD, its checks passed there, an agent review on GitHub covers that
+    # The PR is still at HEAD, its checks passed there, an engineer review on GitHub covers that
     # commit, and FUNCTION in FUNCTION.mjs returns EXPECTED for [2, 5] there.
     repo=$2 number=$3 head=$4 login=$5 function=$6 expected=$7
     current=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
@@ -163,13 +163,13 @@ MD
       { echo "$plan isn't on the default branch of $repo yet" >&2; exit 1; }
     if git ls-remote --exit-code --heads "https://github.com/$repo.git" "$branch" \
       "$(increments "$branch")" >/dev/null; then
-      echo "$branch or its increment branches are left over from an earlier run; run: smoke-agent.sh plan-cleanup $repo $branch" >&2
+      echo "$branch or its increment branches are left over from an earlier run; run: smoke-engineer.sh plan-cleanup $repo $branch" >&2
       exit 1
     fi
     ;;
   plan-done)
     # The plan PR goes from the plan branch to the default branch. Each increment's PR from this
-    # run merged into the plan branch after an agent review of its head, and the plan branch
+    # run merged into the plan branch after an engineer review of its head, and the plan branch
     # does what the plan asks.
     repo=$2 branch=$3 number=$4 login=$5 since=$6
     default=$(gh api "repos/$repo" --jq .default_branch)
@@ -188,7 +188,7 @@ MD
         .user.login == \"$login\" and .commit_id == \"$sha\" and .submitted_at <= \"$at\")] | length")
       ((reviews > 0)) ||
         { echo "#$pr merged at $at without an earlier review by $login of $sha" >&2; exit 1; }
-      echo "Increment $n: #$pr merged at $at after an agent review of $sha"
+      echo "Increment $n: #$pr merged at $at after an engineer review of $sha"
     done
     work=$(mktemp -d)
     git clone -q --branch "$branch" "https://github.com/$repo.git" "$work"
@@ -200,7 +200,7 @@ MD
     rm -rf "$work"
     ;;
   reviewed-plan)
-    # The plan PR is still at HEAD, an agent review on GitHub covers that commit, and it's
+    # The plan PR is still at HEAD, an engineer review on GitHub covers that commit, and it's
     # still open: Switchyard never merges into the default branch.
     repo=$2 number=$3 head=$4 login=$5
     read -r current state < <(gh api "repos/$repo/pulls/$number" --jq '"\(.head.sha) \(.state)"')
@@ -211,7 +211,7 @@ MD
     ((reviews > 0)) || { echo "No review by $login on $head" >&2; exit 1; }
     ;;
   commented)
-    # Exactly one comment on the PR mentions the operator with TEXT. The controller posts it at
+    # Exactly one comment on the PR mentions the operator with TEXT. The dispatcher posts it at
     # the end of the sweep that recorded the event, so wait up to five minutes for it.
     repo=$2 number=$3 operator=$4 text=$5
     for _ in $(seq 30); do

@@ -22,15 +22,15 @@ One or two sentences: what the operator can do or see when the plan is done.
 - An observable check the operator could perform.
 - Three to six of these.
 
-**Out of scope:** Only things an agent would plausibly be tempted to do.
+**Out of scope:** Only things an engineer would plausibly be tempted to do.
 
 **Open questions:** Proposed requirements awaiting the operator's yes or no.
 ```
 
 ## Rules
 
-- **The operator owns Goal and Done when.** An agent may draft them. Only the operator's edits make them requirements.
-- **Agents propose, not impose.** An agent that thinks a requirement is missing adds it to Open questions. It doesn't write it into scope.
+- **The operator owns Goal and Done when.** The chief or an engineer may draft them. Only the operator's edits make them requirements.
+- **Propose, don't impose.** A chief or engineer that thinks a requirement is missing adds it to Open questions. It doesn't write it into scope.
 - **Avoid absolute words.** "Exactly", "any" and "all" invite reviews of inputs nobody uses. Name the cases that matter.
 - **Describe what, not how.** Implementation design belongs to the Implementer and the PR description. Reference ADRs instead of restating them.
 - **Aim for about 150 words per increment.** If an increment needs more, split it or move background into an ADR.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs as the agent account on the agent VM, which needs passwordless sudo.
-# Usage: configure-agent.sh GIT_URL GH_HOST GIT_USER_NAME GIT_USER_EMAIL CLAUDE_RETENTION_DAYS
+# Runs as the engineer account on the engineer VM, which needs passwordless sudo.
+# Usage: configure-engineer.sh GIT_URL GH_HOST GIT_USER_NAME GIT_USER_EMAIL CLAUDE_RETENTION_DAYS
 #   GIT_URL                base URL that replaces https://github.com/ for git, e.g. a
 #                          credential-adding proxy
 #   GH_HOST                host the gh CLI talks to
@@ -11,7 +11,7 @@ git_url=$1 gh_host=$2 git_name=$3 git_email=$4 claude_days=$5
 command -v git >/dev/null && command -v gh >/dev/null ||
   { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git gh; }
 
-# Agents run in Rex blocks started by the systemd user manager, and in SSH sessions.
+# Engineers run in Rex blocks started by the systemd user manager, and in SSH sessions.
 # Give both the same environment.
 environment=("GH_HOST=$gh_host" "DISABLE_AUTOUPDATER=1")
 for entry in "${environment[@]}"; do

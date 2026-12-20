@@ -17,7 +17,7 @@ describe("notification", () => {
       "Jul 3, 9:05 PM CDT",
     ],
     ["retries", "2026-03-08T08:30:00Z", "Retries used up", "Mar 8, 3:30 AM CDT"],
-    ["blocked", "2026-03-08T07:30:00Z", "An agent is blocked", "Mar 8, 1:30 AM CST"],
+    ["blocked", "2026-03-08T07:30:00Z", "An engineer is blocked", "Mar 8, 1:30 AM CST"],
     ["plan-ready", "2026-12-03T06:00:00Z", "Plan ready for review", "Dec 3, 12:00 AM CST"],
     ["ready", "2026-12-05T20:15:00Z", "Ready to merge", "Dec 5, 2:15 PM CST"],
   ] as const)("says %s at the local time, with the PR and no IDs", (event, at, title, time) => {
@@ -35,7 +35,7 @@ describe("comment", () => {
     ["escalated", "A finding needs your decision.", resume],
     ["allowance", "Review and revision allowance used up.", resume],
     ["retries", "Retries used up.", resume],
-    ["blocked", "An agent is blocked.", resume],
+    ["blocked", "An engineer is blocked.", resume],
     ["plan-ready", "Plan ready for review.", "merge this PR"],
     ["ready", "Ready to merge.", "merge it"],
   ] as const)(
@@ -47,7 +47,7 @@ describe("comment", () => {
     },
   );
 
-  it("quotes a blocked agent's reason", () => {
+  it("quotes a blocked engineer's reason", () => {
     const body = comment(
       "blocked",
       "octo-op",
@@ -65,7 +65,7 @@ describe("lowDiskNotification", () => {
     expect(
       lowDiskNotification("2026-12-05T14:00:00Z", "America/Chicago", 3.25 * 1024 ** 3, 10),
     ).toEqual({
-      title: "Agent VM disk space low",
+      title: "Engineer VM disk space low",
       body: "Dec 5, 8:00 AM CST\n3.3 GiB free, below 10 GiB",
     });
   });

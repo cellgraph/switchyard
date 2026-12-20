@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs as root on the agent VM. Installs a checksum-verified OpenCode release under
+# Runs as root on the engineer VM. Installs a checksum-verified OpenCode release under
 # /opt/switchyard and links its command into /usr/local/bin. OpenCode 2 isn't published to npm,
 # and its install script installs into one account's home and only OpenCode 1.
 # Usage: install-opencode.sh VERSION

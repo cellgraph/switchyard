@@ -1,5 +1,5 @@
 import {
-  type AgentResult,
+  type EngineerResult,
   parseClaudeOutput,
   parseCodexOutput,
   parseOpenCodeOutput,
@@ -7,7 +7,7 @@ import {
   resultSchema,
   turnCommand,
   turnPrompt,
-} from "./agents.ts";
+} from "./engineers.ts";
 import type { Config } from "./config.ts";
 import {
   type Action,
@@ -30,7 +30,7 @@ import type { IssueRun, Plan, Store, TurnRecord, Workflow } from "./store.ts";
  * One reconciliation pass: read GitHub, settle finished turns, take each workflow's next step
  * and deliver pending notifications. Every step is safe to repeat after a restart.
  */
-export class Controller {
+export class Dispatcher {
   readonly #config: Config;
   readonly #store: Store;
   readonly #github: GitHub;
@@ -96,7 +96,7 @@ export class Controller {
 
   /**
    * Removes turn directories and Codex and OpenCode sessions past the retention period from the
-   * agent VM, at most once an hour. A failed run is tried again on the next sweep.
+   * engineer VM, at most once an hour. A failed run is tried again on the next sweep.
    */
   async #housekeep() {
     const last = this.#store.housekeeping()?.ranAt;
@@ -276,7 +276,7 @@ export class Controller {
       return;
     }
     if (await this.#rex.running(turn.session, turn.block)) return;
-    // Cleaning first keeps the agent's clones out of the copy back.
+    // Cleaning first keeps the engineer's clones out of the copy back.
     const directory = turnDirectory(turn);
     await this.#rex.clean(directory);
     const files = await this.#rex.collect(directory, turn.session, ["exit", "output", "stderr"]);
@@ -297,7 +297,7 @@ export class Controller {
   async #outcome(
     turn: TurnRecord,
     files: Record<string, string | null>,
-  ): Promise<["succeeded" | "failed" | "unknown", AgentResult | null, string | null]> {
+  ): Promise<["succeeded" | "failed" | "unknown", EngineerResult | null, string | null]> {
     const exit = files.exit?.trim() ?? null;
     if (exit === null) return ["unknown", null, "The turn ended without an exit status"];
     const provider = this.#config[turn.role].provider;
@@ -318,15 +318,15 @@ export class Controller {
       result.reviewId !== null &&
       (result.outcome === "clean" || result.outcome === "findings")
     ) {
-      // A review counts only if GitHub shows it, by the agent, on the commit it names.
+      // A review counts only if GitHub shows it, by the engineer, on the commit it names.
       const review = (await this.#github.reviews(turn.repository, turn.number!)).find(
         (entry) => entry.id === result.reviewId,
       );
-      if (review?.author !== this.#config.agentLogin || review.commitId !== result.headSha) {
+      if (review?.author !== this.#config.engineerLogin || review.commitId !== result.headSha) {
         return [
           "failed",
           result,
-          `Review ${result.reviewId} isn't an agent review of ${result.headSha}`,
+          `Review ${result.reviewId} isn't an engineer review of ${result.headSha}`,
         ];
       }
       this.#store.recordReview({
@@ -629,7 +629,7 @@ export class Controller {
     }
   }
 
-  /** Records a turn and starts it on the agent VM. */
+  /** Records a turn and starts it on the engineer VM. */
   async #dispatch(
     turn: Omit<Parameters<Store["startTurn"]>[0], "startedAt" | "deadline">,
     text: string,

@@ -15,7 +15,7 @@ const fixture = (name: string): unknown =>
 
 // A real GET /repos/cellgraph/switchyard/pulls?state=open response.
 const openPulls = fixture("pulls-open.json");
-// Real responses for a smoke-test PR in the fixture repository, reviewed by an agent through
+// Real responses for a smoke-test PR in the fixture repository, reviewed by an engineer through
 // the exe.dev GitHub integration.
 const reviews = fixture("reviews.json");
 const checkRuns = fixture("check-runs.json") as { check_runs: Record<string, unknown>[] };
@@ -60,7 +60,7 @@ describe("parsePullRequests", () => {
 });
 
 describe("parseReviews", () => {
-  it("reads the agent's review, its author and the commit it reviewed", () => {
+  it("reads the engineer's review, its author and the commit it reviewed", () => {
     expect(parseReviews(reviews)).toEqual([
       {
         id: 6164297234,

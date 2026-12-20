@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Deploy a release of this repository to a controller VM over SSH. Needs only bash, git and ssh
-# here, and asks nothing: run scripts/check afterwards to check the deployed controller.
+# Deploy a release of this repository to a dispatcher VM over SSH. Needs only bash, git and ssh
+# here, and asks nothing: run scripts/check afterwards to check the deployed dispatcher.
 # Usage: scripts/deploy HOST RELEASE CONFIG_JSON
 #   HOST         SSH destination with passwordless sudo, running Ubuntu with systemd
 #   RELEASE      a version tag, such as v0.2.0, or any commit in this checkout
-#   CONFIG_JSON  controller configuration, installed as /etc/switchyard/config.json
+#   CONFIG_JSON  dispatcher configuration, installed as /etc/switchyard/config.json
 set -euo pipefail
 [[ $# == 3 ]] || { sed -n 2,7p "$0" >&2; exit 2; }
 host=$1 config=$3
@@ -23,11 +23,11 @@ remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$host" "$@"
 
 echo "Deploying $release (${sha:0:12}) to $host"
 remote "sudo bash -s -- $node_version $pnpm" <"$repo/scripts/remote/install-toolchain.sh"
-# The controller runs agent turns through the agent VM's Rex server, so it needs only the rex
+# The dispatcher runs engineer turns through the engineer VM's Rex server, so it needs only the rex
 # command. The package's own services stay off.
 remote "sudo bash -s -- $REX_CHANNEL $REX" <"$repo/scripts/remote/install-rex.sh"
 staged=/opt/switchyard/releases/$sha.staged
 git -C "$repo" archive --format=tar "$sha" |
   remote "sudo sh -c 'rm -rf $staged && mkdir -p $staged && tar -x -C $staged'"
 remote "sudo install -D -m 0644 /dev/stdin /etc/switchyard/config.json" <"$config"
-remote "sudo bash -s -- $sha $release" <"$repo/scripts/remote/activate-controller.sh"
+remote "sudo bash -s -- $sha $release" <"$repo/scripts/remote/activate-dispatcher.sh"

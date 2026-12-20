@@ -37,7 +37,7 @@ export function planIncrement(text: string, n: number): Increment | null {
   };
 }
 
-/** The heading agents write notes for the operator under, in a PR description or review body. */
+/** The heading engineers write notes for the operator under, in a PR description or review body. */
 export const notesHeading = "Notes for the operator";
 
 /**

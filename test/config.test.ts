@@ -8,7 +8,7 @@ const notifyUrl = "https://notify.example/switchyard";
 
 function load(settings: Record<string, unknown>) {
   const path = join(mkdtempSync(join(tmpdir(), "switchyard-config-")), "config.json");
-  const agent = { provider: "claude", model: "haiku" };
+  const engineer = { provider: "claude", model: "haiku" };
   writeFileSync(
     path,
     JSON.stringify({
@@ -16,12 +16,12 @@ function load(settings: Record<string, unknown>) {
       repositories: [],
       sweepIntervalSeconds: 60,
       databasePath: "/tmp/switchyard.db",
-      agentRexServer: "ssh://user@agent",
-      agentLogin: "agent[bot]",
+      engineerRexServer: "ssh://user@engineer",
+      engineerLogin: "engineer[bot]",
       operatorLogin: "octo-op",
       timeZone: "America/Chicago",
-      reviewer: agent,
-      implementer: agent,
+      reviewer: engineer,
+      implementer: engineer,
       ...settings,
     }),
   );
@@ -46,7 +46,7 @@ describe("notifications", () => {
   });
 });
 
-describe("agents", () => {
+describe("engineers", () => {
   it("accepts an OpenCode model as PROVIDER/MODEL, passing it on unchanged", () => {
     const reviewer = { provider: "opencode", model: "gateway/claude-opus-5-5", effort: "high" };
     expect(load({ notifyUrl, reviewer }).reviewer).toEqual(reviewer);
@@ -56,5 +56,20 @@ describe("agents", () => {
     expect(() =>
       load({ notifyUrl, implementer: { provider: "opencode", model: "big-pickle" } }),
     ).toThrow("implementer.model must be PROVIDER/MODEL for OpenCode");
+  });
+});
+
+describe("engineer VM settings", () => {
+  it("load from engineerRexServer and engineerLogin", () => {
+    const config = load({ notifyUrl });
+    expect(config.engineerRexServer).toBe("ssh://user@engineer");
+    expect(config.engineerLogin).toBe("engineer[bot]");
+  });
+
+  it.each([
+    ["agentRexServer", "engineerRexServer"],
+    ["agentLogin", "engineerLogin"],
+  ])("are refused under the old key %s, naming %s", (old, renamed) => {
+    expect(() => load({ notifyUrl, [old]: "x" })).toThrow(`${old} is now ${renamed}`);
   });
 });

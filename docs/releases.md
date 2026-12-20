@@ -17,12 +17,12 @@ Don't move or delete a pushed tag. Cut a new release instead.
 
 ## Deploying a release
 
-From a checkout of the release, on any Linux machine with bash, git and SSH access to the controller VM:
+From a checkout of the release, on any Linux machine with bash, git and SSH access to the dispatcher VM:
 
 ```sh
 git checkout v0.2.0
-scripts/deploy CONTROLLER_HOST v0.2.0 config.json
-scripts/check CONTROLLER_HOST v0.2.0
+scripts/deploy DISPATCHER_HOST v0.2.0 config.json
+scripts/check DISPATCHER_HOST v0.2.0
 ```
 
-Neither script asks anything. `scripts/check` fails unless the controller's service is running, it runs the release, reads every enabled repository, and reaches the agent VM with the release's pinned Rex, Claude Code and Codex versions. A deploy doesn't change the agent VM. When the check says the agent VM's versions differ from the release's pins, re-provision it from the same checkout with `scripts/provision-agent`, then run the check again.
+Neither script asks anything. `scripts/check` fails unless the dispatcher's service is running, it runs the release, reads every enabled repository, and reaches the engineer VM with the release's pinned Rex, Claude Code and Codex versions. A deploy doesn't change the engineer VM. When the check says the engineer VM's versions differ from the release's pins, re-provision it from the same checkout with `scripts/provision-engineer`, then run the check again.

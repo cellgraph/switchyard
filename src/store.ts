@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { AgentResult, Role } from "./agents.ts";
+import type { EngineerResult, Role } from "./engineers.ts";
 import type { Pause, Turn, TurnState } from "./decide.ts";
 import type { OpenPullRequest, RateLimit } from "./github.ts";
 import type { Event } from "./notify.ts";
@@ -7,7 +7,7 @@ import type { Reason } from "./prompts.ts";
 
 export type RepositoryRecord = { repository: string; sweptAt: string | null; error: string | null };
 
-/** The last retention run on the agent VM. */
+/** The last retention run on the engineer VM. */
 export type Housekeeping = {
   ranAt: string | null;
   directories: number;
@@ -103,7 +103,7 @@ export type TurnRecord = Turn & {
   session: string | null;
   block: string | null;
   error: string | null;
-  /** The agent's own summary of a finished turn, such as why it's blocked. */
+  /** The engineer's own summary of a finished turn, such as why it's blocked. */
   summary: string | null;
 };
 
@@ -117,7 +117,7 @@ export class Store {
 
   /**
    * How many turn, workflow, plan and issue-run transitions this process has committed. The
-   * controller compares it before and after a step to tell whether a sweep moved work forward.
+   * dispatcher compares it before and after a step to tell whether a sweep moved work forward.
    */
   get transitions() {
     return this.#transitions;
@@ -729,7 +729,7 @@ export class Store {
   finishTurn(
     id: number,
     state: Exclude<TurnState, "running">,
-    result: AgentResult | null,
+    result: EngineerResult | null,
     error: string | null,
   ) {
     this.#count(
@@ -750,7 +750,8 @@ export class Store {
       .prepare(`SELECT * FROM turns WHERE ${where} ORDER BY id`)
       .all(...params) as Record<string, string | number | null>[];
     return rows.map((row) => {
-      const result = row.result === null ? null : (JSON.parse(row.result as string) as AgentResult);
+      const result =
+        row.result === null ? null : (JSON.parse(row.result as string) as EngineerResult);
       return {
         id: row.id as number,
         repository: row.repository as string,

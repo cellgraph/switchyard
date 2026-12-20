@@ -8,7 +8,7 @@ import { cliVersion, type Versions } from "./release.ts";
 const run = promisify(execFile);
 
 /**
- * Runs turns on the agent VM through its Rex server. A turn is a Rex session: the controller
+ * Runs turns on the engineer VM through its Rex server. A turn is a Rex session: the dispatcher
  * copies its directory in, runs one command in a block, copies the directory back when the
  * block has closed, and kills the session.
  */
@@ -59,7 +59,7 @@ export class Rex {
       }
       const session = await this.#new("switchyard-turn");
       created(session);
-      // rex cp needs an existing parent, so turn directories live in the agent's home.
+      // rex cp needs an existing parent, so turn directories live in the engineer's home.
       await this.#rex("cp", "-s", session, "-r", join(local, directory), ":");
       const run = JSON.parse(
         await this.#rex(
@@ -120,8 +120,8 @@ export class Rex {
   }
 
   /**
-   * Removes everything in a turn's directory except the files the controller wrote or reads,
-   * so the agent's clones don't fill the disk. It runs in a session of its own, because the
+   * Removes everything in a turn's directory except the files the dispatcher wrote or reads,
+   * so the engineer's clones don't fill the disk. It runs in a session of its own, because the
    * turn's may be gone.
    */
   async clean(directory: string) {
@@ -145,7 +145,7 @@ export class Rex {
     }
   }
 
-  /** Measures the free disk space in the agent's home, in bytes. */
+  /** Measures the free disk space in the engineer's home, in bytes. */
   async freeDisk(): Promise<number> {
     const kib = await this.#output("switchyard-disk", "df -Pk ~ | awk 'NR == 2 { print $4 }'");
     if (!/^\d+$/.test(kib)) throw new Error(`df reported ${JSON.stringify(kib)} KiB free`);
@@ -153,7 +153,7 @@ export class Rex {
   }
 
   /**
-   * The versions turns run with: the agent's running Rex server, which keeps its version until
+   * The versions turns run with: the engineer's running Rex server, which keeps its version until
    * it restarts, and the provider CLIs on its path.
    */
   async versions(): Promise<Versions> {
@@ -220,7 +220,7 @@ export class Rex {
     }
   }
 
-  /** Sessions on the agent's Rex server, for the soak script. */
+  /** Sessions on the engineer's Rex server, for the soak script. */
   async sessions(): Promise<string[]> {
     const listing = JSON.parse(await this.#rex("ls", "--json")) as {
       sessions: { label: string }[];
@@ -230,9 +230,9 @@ export class Rex {
 }
 
 /**
- * The script housekeeping runs on the agent VM. It prints the turn directories, and the Codex and
+ * The script housekeeping runs on the engineer VM. It prints the turn directories, and the Codex and
  * OpenCode sessions, it removed. Turns ask Claude Code and Codex not to persist sessions, but
- * other use of the CLIs on the agent VM still writes them. Claude Code removes its own through
+ * other use of the CLIs on the engineer VM still writes them. Claude Code removes its own through
  * `cleanupPeriodDays`, which provisioning sets, but Codex has no retention setting. Codex indexes
  * its sessions in SQLite, so `codex delete` removes them. It deletes every rollout of a session,
  * so a session with a recent rollout, such as a revert of an old one, stays whole. Codex refuses
@@ -297,7 +297,7 @@ console.log(removed);
 const kept = ["prompt.md", "schema.json", "output", "stderr", "exit"];
 
 /**
- * A turn's directory on the agent VM. Its start time keeps the name unused even when turn IDs
+ * A turn's directory on the engineer VM. Its start time keeps the name unused even when turn IDs
  * start again with a rebuilt database.
  */
 export function turnDirectory(turn: { repository: string; id: number; startedAt: string }) {

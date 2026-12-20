@@ -1,8 +1,8 @@
-// Runs consecutive no-op turns through the controller's Rex runner and checks that the agent's
+// Runs consecutive no-op turns through the dispatcher's Rex runner and checks that the engineer's
 // Rex server is left as it was.
 // Usage: node scripts/rex-soak.ts REX_SERVER [COUNT]
-//   On the controller VM: sudo -u switchyard node /opt/switchyard/current/scripts/rex-soak.ts \
-//     "$(jq -r .agentRexServer /etc/switchyard/config.json)"
+//   On the dispatcher VM: sudo -u switchyard node /opt/switchyard/current/scripts/rex-soak.ts \
+//     "$(jq -r .engineerRexServer /etc/switchyard/config.json)"
 import { setTimeout as sleep } from "node:timers/promises";
 import { Rex } from "../src/rex.ts";
 

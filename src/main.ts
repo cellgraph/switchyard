@@ -8,9 +8,9 @@ import { issueProblems } from "./issue.ts";
 import { planBranch, planIncrement } from "./plan.ts";
 import { checkProblems, readPins, readRelease } from "./release.ts";
 import { Rex } from "./rex.ts";
-import { type AgentDisk, type Deployment, status, statusText } from "./status.ts";
+import { type EngineerDisk, type Deployment, status, statusText } from "./status.ts";
 import { Store } from "./store.ts";
-import { Controller, log, serveLoop } from "./sweep.ts";
+import { Dispatcher, log, serveLoop } from "./sweep.ts";
 
 const usage = `Usage: switchyard <command>
 
@@ -20,10 +20,10 @@ Commands:
   help                   Print this list
   serve                  Reconcile enabled repositories every sweep interval
   reconcile              Read enabled repositories from GitHub once, without starting turns
-  status [--json]        Show the release, the agent VM, repositories, PR workflows and the
+  status [--json]        Show the release, the engineer VM, repositories, PR workflows and the
                          GitHub rate limit
-  check RELEASE          Fail unless this controller runs RELEASE, reads every enabled
-                         repository, and reaches an agent VM with the release's pinned versions
+  check RELEASE          Fail unless this dispatcher runs RELEASE, reads every enabled
+                         repository, and reaches an engineer VM with the release's pinned versions
   resume OWNER/REPO#N    Continue a paused workflow, with fresh review, revision and retry counts
   issue start OWNER/REPO#N
                          Run an open issue whose description has a Goal and Done-when checks:
@@ -45,41 +45,41 @@ const configPath = process.env.SWITCHYARD_CONFIG ?? "/etc/switchyard/config.json
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-async function agentDisk(config: { agentRexServer: string }): Promise<AgentDisk> {
+async function engineerDisk(config: { engineerRexServer: string }): Promise<EngineerDisk> {
   try {
-    return { freeBytes: await new Rex(config.agentRexServer).freeDisk() };
+    return { freeBytes: await new Rex(config.engineerRexServer).freeDisk() };
   } catch (error) {
     return { error: message(error) };
   }
 }
 
-async function deployment(config: { agentRexServer: string }): Promise<Deployment> {
+async function deployment(config: { engineerRexServer: string }): Promise<Deployment> {
   return {
     release: readRelease(),
     pins: readPins(),
-    agentVersions: await new Rex(config.agentRexServer)
+    engineerVersions: await new Rex(config.engineerRexServer)
       .versions()
       .catch((error: unknown) => ({ error: message(error) })),
   };
 }
 
-/** The status report, with what it measures on the agent VM. */
+/** The status report, with what it measures on the engineer VM. */
 async function report(config: Config, store: Store) {
-  const [disk, deployed] = await Promise.all([agentDisk(config), deployment(config)]);
+  const [disk, deployed] = await Promise.all([engineerDisk(config), deployment(config)]);
   return status(config, store, disk, deployed);
 }
 
-function controller() {
+function dispatcher() {
   const config = loadConfig(configPath);
   const store = new Store(config.databasePath);
   return {
     config,
     store,
-    controller: new Controller(
+    dispatcher: new Dispatcher(
       config,
       store,
       new GitHub(config.githubApiUrl),
-      new Rex(config.agentRexServer),
+      new Rex(config.engineerRexServer),
     ),
   };
 }
@@ -93,7 +93,7 @@ switch (command) {
     console.log(usage);
     break;
   case "serve": {
-    const { config, controller: sweeper } = controller();
+    const { config, dispatcher: sweeper } = dispatcher();
     log({ event: "started", repositories: config.repositories });
     // SIGTERM ends the process with its default action. Each step commits as it goes, and the
     // next start reconciles from GitHub and the recorded turns. (ADR-0008)
@@ -103,7 +103,7 @@ switch (command) {
     );
   }
   case "reconcile": {
-    const { config, store, controller: sweeper } = controller();
+    const { config, store, dispatcher: sweeper } = dispatcher();
     await sweeper.readRepositories();
     const read = await report(config, store);
     console.log(statusText(read));
@@ -123,14 +123,14 @@ switch (command) {
       process.exitCode = 2;
       break;
     }
-    const { config, store, controller: sweeper } = controller();
+    const { config, store, dispatcher: sweeper } = dispatcher();
     await sweeper.readRepositories();
     const read = await report(config, store);
     console.log(statusText(read));
     const problems = checkProblems(read, expected);
     for (const problem of problems) console.error(`Check failed: ${problem}`);
     if (problems.length > 0) process.exitCode = 1;
-    else console.log(`Check passed: the controller runs ${expected}.`);
+    else console.log(`Check passed: the dispatcher runs ${expected}.`);
     break;
   }
   case "resume": {
