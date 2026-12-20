@@ -23,6 +23,14 @@ mkdir -p ~/.config/environment.d
 printf '%s\n' "${environment[@]}" >~/.config/environment.d/switchyard.conf
 systemctl --user set-environment "${environment[@]}" 2>/dev/null || true
 
+# Remove rules that point https://github.com/ at a previous GIT_URL, which git would keep using.
+mapfile -d '' rules < <(git config --global --null --get-regexp '^url\..*\.insteadof$' || true)
+for rule in "${rules[@]}"; do
+  key=${rule%%$'\n'*} url=${key#url.} url=${url%.insteadof}
+  if [[ ${rule#*$'\n'} == https://github.com/ && $url != "$git_url" ]]; then
+    git config --global --fixed-value --unset-all "url.$url.insteadOf" https://github.com/
+  fi
+done
 git config --global --replace-all url."$git_url".insteadOf https://github.com/
 git config --global user.name "$git_name"
 git config --global user.email "$git_email"

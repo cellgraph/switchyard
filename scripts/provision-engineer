@@ -34,10 +34,18 @@ remote "bash -s -- $(printf '%q ' "$GIT_URL" "$GH_HOST" "$GIT_USER_NAME" "$GIT_U
   <"$repo/scripts/remote/configure-engineer.sh"
 remote 'mkdir -p ~/.codex ~/.claude ~/.config/opencode &&
   tee ~/.codex/AGENTS.md ~/.config/opencode/AGENTS.md >~/.claude/CLAUDE.md' <"$instructions"
-# Starts the engineer account's server at boot, and adds the host to this workstation's Rex hosts.
-# Safe to repeat. A running server keeps its version until it restarts, so restart one that runs
-# another version. That ends its running turns, which the dispatcher retries.
-rex server install --yes --label "${host%%.*}" "ssh://$host"
-remote "rex --autostart=false whoami --json | grep -qF '\"rex_version\": \"$REX\"' ||
-  systemctl --user restart rex.service"
+# Starts the engineer account's server at boot with the pinned Rex, restarting it if it runs
+# another version or GH_HOST. That ends its running turns, which the dispatcher retries.
+remote "bash -s -- $(printf '%q ' "$REX" "$GH_HOST")" <"$repo/scripts/remote/start-rex.sh"
+# Add the engineer VM to this workstation's Rex hosts. Only `rex hosts` runs here: this
+# workstation's `rex server install` would install its own build on the engineer VM.
+label=${host%%.*}
+if rex hosts list --json | node -e '
+  const { hosts } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  process.exit(hosts.some((h) => h.label.toLowerCase() === process.argv[1].toLowerCase()) ? 0 : 1);
+' "$label"; then
+  rex hosts edit "$label" --endpoint "ssh://$host"
+else
+  rex hosts add "$label" "ssh://$host"
+fi
 remote 'rex version && claude --version && codex --version && opencode --version'
