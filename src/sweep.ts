@@ -28,7 +28,7 @@ import type { GitHub, OpenPullRequest } from "./github.ts";
 import { comment, type Event, lowDiskNotification, notification, send } from "./notify.ts";
 import { type Increment, incrementBranch, planIncrement, planNotes, planTitle } from "./plan.ts";
 import { issueBranch } from "./issue.ts";
-import { incrementPrompt, issuePrompt, prompt } from "./prompts.ts";
+import { incrementPrompt, issuePrompt, prompt, type TurnContext } from "./prompts.ts";
 import { type Rex, turnDirectory } from "./rex.ts";
 import type { IssueRun, Plan, Store, TurnRecord, Workflow } from "./store.ts";
 
@@ -400,11 +400,6 @@ export class Dispatcher {
     return { path, url, defaultBranch, increment: number, engineers };
   }
 
-  /** The engineers chosen for the run a workflow's PR belongs to, if any. */
-  #choice(workflow: Workflow): EngineerChoice | null {
-    return (this.#planContext(workflow) ?? this.#issueContext(workflow))?.engineers ?? null;
-  }
-
   /** The issue whose run opened this workflow's PR, if any. */
   #issueContext(workflow: Workflow) {
     const issue = this.#store
@@ -419,7 +414,9 @@ export class Dispatcher {
     // result without a new head.
     let checksFailed: boolean | null = null;
     const plan = this.#incrementPlan(workflow);
-    const choice = this.#choice(workflow);
+    // The run this PR belongs to, read once for capacity, the prompt and the engineer choice.
+    const run = { plan: this.#planContext(workflow), issue: this.#issueContext(workflow) };
+    const choice = (run.plan ?? run.issue)?.engineers ?? null;
     // Reading checks or interrupting a turn changes the situation, so decide again.
     for (let step = 0; step < 3; step++) {
       const turns = this.#store.turns(workflow);
@@ -448,7 +445,7 @@ export class Dispatcher {
         await this.#merge(workflow, plan!);
         return;
       }
-      await this.#act(workflow, action);
+      await this.#act(workflow, action, run, choice);
       return;
     }
   }
@@ -632,6 +629,8 @@ export class Dispatcher {
   async #act(
     workflow: Workflow,
     action: Exclude<Action, { kind: "read-checks" | "interrupt" | "merge" }>,
+    { plan, issue }: Pick<TurnContext, "plan" | "issue">,
+    choice: EngineerChoice | null,
   ) {
     const { repository, number } = workflow;
     switch (action.kind) {
@@ -644,7 +643,7 @@ export class Dispatcher {
         if (workflow.state !== "ready")
           log({ event: "ready", repository, number, head: workflow.headSha });
         // The plan PR's readiness isn't announced: the operator heard about it when it opened.
-        if (this.#planContext(workflow) === null) this.#store.markReady(repository, number);
+        if (plan === null) this.#store.markReady(repository, number);
         this.#store.setState(repository, number, "ready");
         return;
       case "pause":
@@ -652,8 +651,6 @@ export class Dispatcher {
         log({ event: "paused", repository, number, pause: action.pause });
         return;
       case "dispatch": {
-        const plan = this.#planContext(workflow);
-        const issue = this.#issueContext(workflow);
         this.#store.clearReady(repository, number);
         this.#store.setState(repository, number, `${action.role} running`);
         await this.#dispatch(
@@ -674,7 +671,7 @@ export class Dispatcher {
             plan,
             issue,
           }),
-          this.#choice(workflow),
+          choice,
         );
       }
     }
