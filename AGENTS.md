@@ -4,7 +4,7 @@ These shared instructions apply to Codex, Claude Code, OpenCode and other coding
 
 ## Working agreements
 
-- `CONTEXT.md`, ADRs and plans record current decisions, not permanent constraints. Where ADRs conflict, the later one governs: [ADR-0009](docs/adr/0009-controller-writes-and-repository-rules.md), then [ADR-0008](docs/adr/0008-run-plans-unattended.md), then [ADR-0006](docs/adr/0006-orchestrate-through-native-tools.md).
+- `CONTEXT.md`, ADRs and plans record current decisions, not permanent constraints. Where ADRs conflict, the later one governs: [ADR-0009](docs/adr/0009-dispatcher-writes-and-repository-rules.md), then [ADR-0008](docs/adr/0008-run-plans-unattended.md), then [ADR-0006](docs/adr/0006-orchestrate-through-native-tools.md).
 - When a prior decision, repository setting or process rule makes a change expensive, propose revisiting it instead of building mechanism around it. Read decisions at the scope they were made; don't extend them.
 - Requirements come from the plan's Goal and Done-when checks, ADRs and the operator. Don't infer new requirements or restrictions. Propose them as open questions instead.
 - Let engineers implement, validate, commit, push, and publish review content under workflow policy. Use role instructions and task scope to communicate expectations. Delegate credentials and native permissions to the operator.

@@ -1,6 +1,6 @@
 # Switchyard architecture
 
-[ADR-0008](adr/0008-run-plans-unattended.md) and [ADR-0009](adr/0009-controller-writes-and-repository-rules.md) record the current decisions.
+[ADR-0008](adr/0008-run-plans-unattended.md) and [ADR-0009](adr/0009-dispatcher-writes-and-repository-rules.md) record the current decisions.
 
 ## Dispatcher
 

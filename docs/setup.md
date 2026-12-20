@@ -75,7 +75,7 @@ Repeat this for each repository. The `gh` commands need admin access to the repo
 
 **Chief.**
 
-- **Protect the default branch.** This ruleset lets the operator merge pull requests, and keeps the integration that engineers and the dispatcher share from pushing to or merging into the default branch. Don't add that integration to its bypass list: the ruleset is what keeps Switchyard off the default branch ([ADR-0009](adr/0009-controller-writes-and-repository-rules.md)).
+- **Protect the default branch.** This ruleset lets the operator merge pull requests, and keeps the integration that engineers and the dispatcher share from pushing to or merging into the default branch. Don't add that integration to its bypass list: the ruleset is what keeps Switchyard off the default branch ([ADR-0009](adr/0009-dispatcher-writes-and-repository-rules.md)).
 
   ```sh
   gh api -X POST repos/OWNER/REPO/rulesets --input - <<'EOF'
