@@ -318,21 +318,18 @@ export class Dispatcher {
       result.reviewId !== null &&
       (result.outcome === "clean" || result.outcome === "findings")
     ) {
-      // A review counts only if GitHub shows it, by the engineer, on the commit it names.
+      // A review counts only if GitHub shows it by the engineer. It counts for the commit GitHub
+      // shows it on, which may differ from the head the engineer reported.
       const review = (await this.#github.reviews(turn.repository, turn.number!)).find(
         (entry) => entry.id === result.reviewId,
       );
-      if (review?.author !== this.#config.engineerLogin || review.commitId !== result.headSha) {
-        return [
-          "failed",
-          result,
-          `Review ${result.reviewId} isn't an engineer review of ${result.headSha}`,
-        ];
+      if (review?.author !== this.#config.engineerLogin) {
+        return ["failed", result, `Review ${result.reviewId} isn't an engineer review`];
       }
       this.#store.recordReview({
         repository: turn.repository,
         number: turn.number!,
-        headSha: result.headSha,
+        headSha: review.commitId,
         reviewId: result.reviewId,
         outcome: result.outcome,
         turnId: turn.id,
