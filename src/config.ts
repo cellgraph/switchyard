@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import type { NotificationChannel } from "./notify.ts";
 
 export type Provider = "claude" | "codex" | "opencode";
 /**
@@ -23,8 +24,8 @@ export type MergeMethod = "squash" | "merge" | "rebase";
 
 export type Config = {
   githubApiUrl: string;
-  /** Where direct notifications go, or null when `notifications` turns them off. */
-  notifyUrl: string | null;
+  /** The channel direct notifications go to, or null when they're off. */
+  notifications: NotificationChannel | null;
   repositories: string[];
   sweepIntervalSeconds: number;
   databasePath: string;
@@ -65,6 +66,7 @@ export function loadConfig(path: string): Config {
     agentRexServer: "environments.NAME.rexServer",
     engineerRexServer: "environments.NAME.rexServer",
     agentLogin: "engineerLogin",
+    notifyUrl: `notifications: {"channel": "exe", "url": ...}`,
   })) {
     if (old in value) fail(`${old} is now ${renamed}`);
   }
@@ -166,8 +168,35 @@ export function loadConfig(path: string): Config {
     }
     return name;
   };
-  const notifications = value.notifications ?? true;
-  if (typeof notifications !== "boolean") fail("notifications must be true or false");
+  const notifications = ((): NotificationChannel | null => {
+    const field = value.notifications;
+    if (field === false) return null;
+    const shape = `notifications must be false or {"channel": "exe", "telegram" or "slack", "url": ...}`;
+    if (typeof field !== "object" || field === null || Array.isArray(field)) return fail(shape);
+    const settings = field as Record<string, unknown>;
+    const url = settings.url;
+    if (typeof url !== "string" || !URL.canParse(url))
+      return fail("notifications.url must be a URL");
+    switch (settings.channel) {
+      case "exe":
+        return { channel: "exe", url };
+      case "slack":
+        return { channel: "slack", url };
+      case "telegram": {
+        const chatId = settings.chatId;
+        if (!(typeof chatId === "string" && chatId !== "") && !Number.isInteger(chatId)) {
+          return fail("notifications.chatId must name the Telegram chat, by ID or @username");
+        }
+        return {
+          channel: "telegram",
+          url: url.replace(/\/+$/, ""),
+          chatId: chatId as string | number,
+        };
+      }
+      default:
+        return fail(shape);
+    }
+  })();
   const mergeMethod = value.mergeMethod ?? "squash";
   if (mergeMethod !== "squash" && mergeMethod !== "merge" && mergeMethod !== "rebase") {
     fail(`mergeMethod must be "squash", "merge" or "rebase"`);
@@ -191,7 +220,7 @@ export function loadConfig(path: string): Config {
   }
   return {
     githubApiUrl: text("githubApiUrl").replace(/\/+$/, ""),
-    notifyUrl: notifications ? text("notifyUrl") : null,
+    notifications,
     repositories: repositories as string[],
     sweepIntervalSeconds: integer("sweepIntervalSeconds", 10),
     databasePath: text("databasePath"),

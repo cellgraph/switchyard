@@ -65,6 +65,20 @@ becomes
 
 `maxConcurrentTurns`, `retentionDays` and `minFreeDiskGiB` now apply to each environment. Left at the top level, they're the default for every environment, so a converted configuration keeps its limits. An environment can set its own, such as `{"rexServer": "...", "maxConcurrentTurns": 4}`. `status` names each environment in its free disk, versions and retention lines, which now start with `Environment NAME`, and the low-disk notification names the environment. The database's schema changes again, so the first start of this release empties it, as above.
 
+**Notification channels.** `notifications` names the channel for direct notifications, exe.dev, Telegram or Slack, and replaces `notifyUrl`. A configuration with `notifyUrl`, or without `notifications`, is refused. To convert one, move the URL into an `exe` channel:
+
+```json
+"notifyUrl": "https://notify.example/switchyard"
+```
+
+becomes
+
+```json
+"notifications": { "channel": "exe", "url": "https://notify.example/switchyard" }
+```
+
+`"notifications": false` stays as it was, and `"notifications": true` becomes the channel above. [Setting up Switchyard](setup.md#notification-channels) describes the Telegram and Slack channels. `switchyard notify` sends a test notification through the configured channel.
+
 ## Deploying a release
 
 From a checkout of the release, on any Linux machine with bash, git and SSH access to the dispatcher VM:

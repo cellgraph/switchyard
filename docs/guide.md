@@ -102,6 +102,7 @@ To change the engineer for a running plan or issue run, run its `plan start` or 
 | `switchyard status [--json]`             | Reads the database and each environment's free disk and versions            |
 | `switchyard reconcile`                   | Reads GitHub, and records what it read in the database                      |
 | `switchyard check RELEASE`               | Reads GitHub and each environment, and records what it read in the database |
+| `switchyard notify`                      | Sends a test notification through the configured channel                    |
 | `switchyard resume OWNER/REPO#N`         | Changes the database only                                                   |
 | `switchyard issue start OWNER/REPO#N`    | Reads GitHub, and changes the database                                      |
 | `switchyard plan resume OWNER/REPO PATH` | Changes the database only                                                   |
@@ -130,6 +131,10 @@ Reads the open PRs of each enabled repository from GitHub once, records them as 
 ### `switchyard check RELEASE`
 
 Checks a deployed dispatcher against `RELEASE`, a version tag such as `v0.2.0`. It reads the enabled repositories as `reconcile` does, prints `status`, and exits with status 1, naming each problem, if the dispatcher doesn't run `RELEASE`, a repository couldn't be read, the engineer VM couldn't be reached through Rex, or the engineer VM's Rex, Claude Code, Codex or OpenCode version differs from the release's pins. Re-provision the engineer VM with `scripts/provision-engineer` from a checkout of the release to fix the last. `scripts/check HOST RELEASE` runs it over SSH after a deploy. [Releases](releases.md) says how to cut and deploy one.
+
+### `switchyard notify`
+
+Sends a test notification through the configured [channel](#direct-notifications). It fails with the channel's error when the message isn't delivered, and when direct notifications are off. Run it after changing `notifications`.
 
 ### `switchyard resume OWNER/REPO#N`
 
@@ -253,7 +258,7 @@ To end work instead of resuming it, close an opt-in PR or remove its `switchyard
 
 ## Direct notifications
 
-Switchyard sends each pause and each of the [other notices](#other-notices) to `notifyUrl`. Set `"notifications": false` in the dispatcher configuration and restart the service to turn this off. Comments on PRs stay the same, so GitHub still tells you about PRs that need you. A paused plan, a paused issue run without a PR, and low disk space in an environment have no PR to comment on, so check `switchyard status` for them. After you turn notifications on again, the next sweep sends those for pauses and notices that still apply.
+Switchyard sends each pause and each of the [other notices](#other-notices) through the channel that `notifications` names: exe.dev, Telegram or Slack. Each message gives the headline, the local time, the repository and PR or plan, and a link to it. A failed delivery is tried again on the next sweep. `switchyard notify` sends a test message. [Setting up Switchyard](setup.md#notification-channels) says how to set up each channel. Set `"notifications": false` in the dispatcher configuration and restart the service to turn this off. Comments on PRs stay the same, so GitHub still tells you about PRs that need you. A paused plan, a paused issue run without a PR, and low disk space in an environment have no PR to comment on, so check `switchyard status` for them. After you turn notifications on again, the next sweep sends those for pauses and notices that still apply.
 
 ## Other notices
 

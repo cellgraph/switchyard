@@ -10,7 +10,7 @@ import {
   roleEngineer,
 } from "../src/config.ts";
 
-const notifyUrl = "https://notify.example/switchyard";
+const notifications = { channel: "exe", url: "https://notify.example/switchyard" };
 
 function load(settings: Record<string, unknown>) {
   const path = join(mkdtempSync(join(tmpdir(), "switchyard-config-")), "config.json");
@@ -28,6 +28,7 @@ function load(settings: Record<string, unknown>) {
       engineers: { haiku: { provider: "claude", model: "haiku", environment: "vm" } },
       reviewer: "haiku",
       implementer: "haiku",
+      notifications,
       ...settings,
     }),
   );
@@ -36,17 +37,53 @@ function load(settings: Record<string, unknown>) {
 
 describe("notifications", () => {
   it.each([
-    ["on by default", { notifyUrl }, notifyUrl],
-    ["on", { notifications: true, notifyUrl }, notifyUrl],
-    ["off", { notifications: false, notifyUrl }, null],
-    ["off without notifyUrl", { notifications: false }, null],
-  ])("are %s", (_, settings, expected) => {
-    expect(load(settings).notifyUrl).toBe(expected);
+    ["exe", notifications, notifications],
+    ["slack", { channel: "slack", url: "https://slack.example/" }, null],
+    [
+      "telegram by chat ID",
+      { channel: "telegram", url: "https://telegram.example/bot/", chatId: -1001234 },
+      { channel: "telegram", url: "https://telegram.example/bot", chatId: -1001234 },
+    ],
+    [
+      "telegram by username",
+      { channel: "telegram", url: "https://telegram.example/bot", chatId: "@ops" },
+      null,
+    ],
+    ["off", false, null],
+  ])("go to %s", (_, setting, expected) => {
+    expect(load({ notifications: setting }).notifications).toEqual(
+      setting === false ? null : (expected ?? setting),
+    );
   });
 
   it.each([
-    ["notifyUrl is missing while they're on", {}, "notifyUrl is required"],
-    ["the setting isn't a boolean", { notifications: "off", notifyUrl }, "must be true or false"],
+    ["they're missing", { notifications: undefined }, "notifications must be false or"],
+    ["they're true", { notifications: true }, "notifications must be false or"],
+    [
+      "the channel is unknown",
+      { notifications: { channel: "discord", url: "https://d.example" } },
+      "notifications must be false or",
+    ],
+    [
+      "the URL is missing",
+      { notifications: { channel: "slack" } },
+      "notifications.url must be a URL",
+    ],
+    [
+      "the URL isn't one",
+      { notifications: { channel: "exe", url: "notify" } },
+      "notifications.url must be a URL",
+    ],
+    [
+      "telegram has no chat",
+      { notifications: { channel: "telegram", url: "https://telegram.example/bot" } },
+      "notifications.chatId must name the Telegram chat",
+    ],
+    [
+      "notifyUrl is still set",
+      { notifications: false, notifyUrl: "https://notify.example" },
+      'notifyUrl is now notifications: {"channel": "exe", "url": ...}',
+    ],
   ])("are refused when %s", (_, settings, error) => {
     expect(() => load(settings)).toThrow(error);
   });
@@ -63,7 +100,7 @@ describe("engineers", () => {
       },
       luna: { provider: "codex", model: "gpt-6-luna", environment: "vm" },
     };
-    const config = load({ notifyUrl, engineers, reviewer: "luna", implementer: "opus" });
+    const config = load({ engineers, reviewer: "luna", implementer: "opus" });
     expect(config.engineers).toEqual(engineers);
     expect(config.reviewer).toBe("luna");
     expect(config.implementer).toBe("opus");
@@ -82,11 +119,11 @@ describe("engineers", () => {
     ],
     ["reviewer", { reviewer: "toString" }, "reviewer names the engineer toString"],
   ])("refuse a %s that names an unknown engineer, naming both", (_, settings, error) => {
-    expect(() => load({ notifyUrl, ...settings })).toThrow(error);
+    expect(() => load({ ...settings })).toThrow(error);
   });
 
   it("refuse a role given as an engineer, the form before named engineers", () => {
-    expect(() => load({ notifyUrl, reviewer: { provider: "claude", model: "haiku" } })).toThrow(
+    expect(() => load({ reviewer: { provider: "claude", model: "haiku" } })).toThrow(
       'reviewer must name an engineer in engineers, such as "haiku"',
     );
   });
@@ -96,13 +133,12 @@ describe("engineers", () => {
     ["empty", {}],
     ["a list", [{ provider: "claude", model: "haiku", environment: "vm" }]],
   ])("refuse engineers that are %s", (_, engineers) => {
-    expect(() => load({ notifyUrl, engineers })).toThrow("engineers must map names to engineers");
+    expect(() => load({ engineers })).toThrow("engineers must map names to engineers");
   });
 
   it("refuse an OpenCode model without a provider, naming the engineer and the expected form", () => {
     expect(() =>
       load({
-        notifyUrl,
         engineers: {
           haiku: { provider: "claude", model: "haiku", environment: "vm" },
           pickle: { provider: "opencode", model: "big-pickle", environment: "vm" },
@@ -115,7 +151,6 @@ describe("engineers", () => {
 describe("environments", () => {
   it("take every limit from the top level, with its defaults, unless they set their own", () => {
     const config = load({
-      notifyUrl,
       maxConcurrentTurns: 3,
       retentionDays: 7,
       environments: {
@@ -140,7 +175,7 @@ describe("environments", () => {
   });
 
   it("use the defaults without top-level limits", () => {
-    expect(load({ notifyUrl }).environments.vm).toEqual({
+    expect(load({}).environments.vm).toEqual({
       rexServer: "ssh://user@engineer",
       maxConcurrentTurns: 2,
       retentionDays: 14,
@@ -158,14 +193,14 @@ describe("environments", () => {
       "environments.vm.maxConcurrentTurns must be an integer of at least 1",
     ],
   ])("are refused when %s", (_, settings, error) => {
-    expect(() => load({ notifyUrl, ...settings })).toThrow(error);
+    expect(() => load({ ...settings })).toThrow(error);
   });
 
   it.each([
     ["without an environment", { provider: "claude", model: "haiku" }],
     ["with an unknown environment", { provider: "claude", model: "haiku", environment: "big" }],
   ])("refuse an engineer %s, listing the environments", (_, haiku) => {
-    expect(() => load({ notifyUrl, engineers: { haiku } })).toThrow(
+    expect(() => load({ engineers: { haiku } })).toThrow(
       "engineers.haiku.environment must name an environment in environments: vm",
     );
   });
@@ -173,7 +208,7 @@ describe("environments", () => {
 
 describe("engineer VM settings", () => {
   it("load engineerLogin", () => {
-    expect(load({ notifyUrl }).engineerLogin).toBe("engineer[bot]");
+    expect(load({}).engineerLogin).toBe("engineer[bot]");
   });
 
   it.each([
@@ -181,13 +216,12 @@ describe("engineer VM settings", () => {
     ["engineerRexServer", "environments.NAME.rexServer"],
     ["agentLogin", "engineerLogin"],
   ])("are refused under the old key %s, naming %s", (old, renamed) => {
-    expect(() => load({ notifyUrl, [old]: "x" })).toThrow(`${old} is now ${renamed}`);
+    expect(() => load({ [old]: "x" })).toThrow(`${old} is now ${renamed}`);
   });
 });
 
 describe("choosing engineers for a run", () => {
   const config = load({
-    notifyUrl,
     engineers: {
       luna: { provider: "codex", model: "gpt-6-luna", environment: "vm" },
       opus: { provider: "claude", model: "opus", environment: "vm" },
@@ -247,7 +281,6 @@ describe("choosing engineers for a run", () => {
 
 describe("full environments", () => {
   const config = load({
-    notifyUrl,
     environments: {
       vm: { rexServer: "ssh://a", maxConcurrentTurns: 1 },
       big: { rexServer: "ssh://b", maxConcurrentTurns: 2 },

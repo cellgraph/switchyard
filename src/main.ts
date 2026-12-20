@@ -12,6 +12,7 @@ import { optInLabel } from "./decide.ts";
 import { GitHub } from "./github.ts";
 import { issueProblems } from "./issue.ts";
 import { planBranch, planIncrement } from "./plan.ts";
+import { send, testNotification } from "./notify.ts";
 import { checkProblems, readPins, readRelease } from "./release.ts";
 import { Rex } from "./rex.ts";
 import { type EngineerDisk, type Measured, status, statusText } from "./status.ts";
@@ -31,6 +32,8 @@ Commands:
   check RELEASE          Fail unless this dispatcher runs RELEASE, reads every enabled
                          repository, and reaches each environment with the release's pinned
                          versions
+  notify                 Send a test notification through the configured channel, and fail
+                         with the channel's error if it isn't delivered
   resume OWNER/REPO#N    Continue a paused workflow, with fresh review, revision and retry counts
   issue start OWNER/REPO#N [--reviewer NAME] [--implementer NAME]
                          Run an open issue whose description has a Goal and Done-when checks:
@@ -151,6 +154,22 @@ switch (command) {
     for (const problem of problems) console.error(`Check failed: ${problem}`);
     if (problems.length > 0) process.exitCode = 1;
     else console.log(`Check passed: the dispatcher runs ${expected}.`);
+    break;
+  }
+  case "notify": {
+    const config = loadConfig(configPath);
+    if (config.notifications === null) {
+      console.error("Direct notifications are off: notifications is false.");
+      process.exitCode = 1;
+      break;
+    }
+    try {
+      await send(config.notifications, testNotification(new Date().toISOString(), config.timeZone));
+      console.log(`Sent a test notification through ${config.notifications.channel}.`);
+    } catch (error) {
+      console.error(`Couldn't send a test notification: ${message(error)}`);
+      process.exitCode = 1;
+    }
     break;
   }
   case "resume": {

@@ -184,7 +184,7 @@ interval=$(config sweepIntervalSeconds)
 login=$(config engineerLogin)
 reviewer=$(config reviewer)
 operator=$(config operatorLogin)
-# "undefined" when unset, which means on.
+# "false" when direct notifications are off.
 notifications=$(config notifications)
 
 step "Engineer clones, pushes, opens a labeled PR and an unlabeled one, reviews the first, sees CI pass on its commit, and is refused on main"
