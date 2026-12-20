@@ -100,6 +100,8 @@ export type TurnRecord = Turn & {
   plan: string | null;
   increment: number | null;
   startedAt: string;
+  /** The name of the configured engineer that ran the turn. */
+  engineer: string;
   session: string | null;
   block: string | null;
   error: string | null;
@@ -109,7 +111,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 6;
+const schemaVersion = 7;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -207,6 +209,7 @@ export class Store {
         plan TEXT,
         increment INTEGER,
         role TEXT NOT NULL,
+        engineer TEXT NOT NULL,
         reason TEXT NOT NULL,
         attempt INTEGER NOT NULL,
         head_sha TEXT,
@@ -692,6 +695,7 @@ export class Store {
     plan: string | null;
     increment: number | null;
     role: Role;
+    engineer: string;
     reason: Reason;
     attempt: number;
     headSha: string | null;
@@ -700,9 +704,9 @@ export class Store {
   }): number {
     const inserted = this.#db
       .prepare(
-        `INSERT INTO turns (repository, number, plan, increment, role, reason, attempt, head_sha,
-           state, started_at, deadline)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+        `INSERT INTO turns (repository, number, plan, increment, role, engineer, reason, attempt,
+           head_sha, state, started_at, deadline)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
       )
       .run(
         turn.repository,
@@ -710,6 +714,7 @@ export class Store {
         turn.plan,
         turn.increment,
         turn.role,
+        turn.engineer,
         turn.reason,
         turn.attempt,
         turn.headSha,
@@ -760,6 +765,7 @@ export class Store {
         increment: row.increment as number | null,
         startedAt: row.started_at as string,
         role: row.role as Role,
+        engineer: row.engineer as string,
         reason: row.reason as Reason,
         attempt: row.attempt as number,
         headSha: row.head_sha as string | null,

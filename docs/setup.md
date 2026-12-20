@@ -54,10 +54,16 @@ Then run `scripts/provision-engineer ENGINEER_HOST ENV_FILE`. It installs the pi
   "engineerLogin": "engineer-app[bot]",
   "operatorLogin": "your-login",
   "timeZone": "America/Chicago",
-  "reviewer": { "provider": "codex", "model": "MODEL", "effort": "high" },
-  "implementer": { "provider": "claude", "model": "MODEL" }
+  "engineers": {
+    "codex-high": { "provider": "codex", "model": "MODEL", "effort": "high" },
+    "claude": { "provider": "claude", "model": "MODEL" }
+  },
+  "reviewer": "codex-high",
+  "implementer": "claude"
 }
 ```
+
+`engineers` names each provider CLI and model that turns can run on, and `reviewer` and `implementer` each name the engineer that runs that role. The [operating guide](guide.md#choosing-engineers) says how to choose them.
 
 Direct notifications are on by default. To turn them off, set `"notifications": false`. Then `notifyUrl` isn't needed. Comments on PRs still mention `operatorLogin`, but paused plans and issue runs, which have no PR yet, and low disk on the engineer VM show only in `switchyard status`.
 

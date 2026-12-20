@@ -8,7 +8,6 @@ const notifyUrl = "https://notify.example/switchyard";
 
 function load(settings: Record<string, unknown>) {
   const path = join(mkdtempSync(join(tmpdir(), "switchyard-config-")), "config.json");
-  const engineer = { provider: "claude", model: "haiku" };
   writeFileSync(
     path,
     JSON.stringify({
@@ -20,8 +19,9 @@ function load(settings: Record<string, unknown>) {
       engineerLogin: "engineer[bot]",
       operatorLogin: "octo-op",
       timeZone: "America/Chicago",
-      reviewer: engineer,
-      implementer: engineer,
+      engineers: { haiku: { provider: "claude", model: "haiku" } },
+      reviewer: "haiku",
+      implementer: "haiku",
       ...settings,
     }),
   );
@@ -47,15 +47,57 @@ describe("notifications", () => {
 });
 
 describe("engineers", () => {
-  it("accepts an OpenCode model as PROVIDER/MODEL, passing it on unchanged", () => {
-    const reviewer = { provider: "opencode", model: "gateway/claude-opus-5-5", effort: "high" };
-    expect(load({ notifyUrl, reviewer }).reviewer).toEqual(reviewer);
+  it("are defined by name, and each role names its default", () => {
+    const engineers = {
+      opus: { provider: "opencode", model: "gateway/claude-opus-5-5", effort: "high" },
+      luna: { provider: "codex", model: "gpt-6-luna" },
+    };
+    const config = load({ notifyUrl, engineers, reviewer: "luna", implementer: "opus" });
+    expect(config.engineers).toEqual(engineers);
+    expect(config.reviewer).toBe("luna");
+    expect(config.implementer).toBe("opus");
   });
 
-  it("refuses an OpenCode model without a provider, showing the expected form", () => {
+  it.each([
+    [
+      "reviewer",
+      { reviewer: "sonnet" },
+      "reviewer names the engineer sonnet, which isn't in engineers: haiku",
+    ],
+    [
+      "implementer",
+      { implementer: "sonnet" },
+      "implementer names the engineer sonnet, which isn't in engineers: haiku",
+    ],
+    ["reviewer", { reviewer: "toString" }, "reviewer names the engineer toString"],
+  ])("refuse a %s that names an unknown engineer, naming both", (_, settings, error) => {
+    expect(() => load({ notifyUrl, ...settings })).toThrow(error);
+  });
+
+  it("refuse a role given as an engineer, the form before named engineers", () => {
+    expect(() => load({ notifyUrl, reviewer: { provider: "claude", model: "haiku" } })).toThrow(
+      'reviewer must name an engineer in engineers, such as "haiku"',
+    );
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", {}],
+    ["a list", [{ provider: "claude", model: "haiku" }]],
+  ])("refuse engineers that are %s", (_, engineers) => {
+    expect(() => load({ notifyUrl, engineers })).toThrow("engineers must map names to engineers");
+  });
+
+  it("refuse an OpenCode model without a provider, naming the engineer and the expected form", () => {
     expect(() =>
-      load({ notifyUrl, implementer: { provider: "opencode", model: "big-pickle" } }),
-    ).toThrow("implementer.model must be PROVIDER/MODEL for OpenCode");
+      load({
+        notifyUrl,
+        engineers: {
+          haiku: { provider: "claude", model: "haiku" },
+          pickle: { provider: "opencode", model: "big-pickle" },
+        },
+      }),
+    ).toThrow("engineers.pickle.model must be PROVIDER/MODEL for OpenCode");
   });
 });
 

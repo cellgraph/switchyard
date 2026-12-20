@@ -23,8 +23,11 @@ export type Config = {
   operatorLogin: string;
   /** IANA time zone for notification and status times. */
   timeZone: string;
-  reviewer: Engineer;
-  implementer: Engineer;
+  /** Engineers by name. */
+  engineers: Record<string, Engineer>;
+  /** The engineer each role defaults to, by name. */
+  reviewer: string;
+  implementer: string;
   maxConcurrentTurns: number;
   turnTimeoutMinutes: number;
   /** Attempts per turn, the first included, before the workflow pauses. */
@@ -56,12 +59,10 @@ export function loadConfig(path: string): Config {
       ? (field as number)
       : fail(`${key} must be an integer of at least ${min}`);
   };
-  const engineer = (key: string): Engineer => {
-    const field = value[key] as
-      { provider?: unknown; model?: unknown; effort?: unknown } | undefined;
-    const provider = field?.provider;
-    const model = field?.model;
-    const effort = field?.effort;
+  const engineer = (key: string, field: unknown): Engineer => {
+    const { provider, model, effort } = (
+      typeof field === "object" && field !== null ? field : {}
+    ) as { provider?: unknown; model?: unknown; effort?: unknown };
     if (
       !(provider === "claude" || provider === "codex" || provider === "opencode") ||
       typeof model !== "string" ||
@@ -80,6 +81,35 @@ export function loadConfig(path: string): Config {
     const parsed: Engineer = { provider: provider as Provider, model: model as string };
     if (typeof effort === "string") parsed.effort = effort;
     return parsed;
+  };
+  const engineersField = value.engineers;
+  if (
+    typeof engineersField !== "object" ||
+    engineersField === null ||
+    Array.isArray(engineersField) ||
+    Object.keys(engineersField).length === 0
+  ) {
+    fail(
+      'engineers must map names to engineers, such as {"NAME": {"provider": ..., "model": ...}}',
+    );
+  }
+  const engineers: Record<string, Engineer> = {};
+  for (const [name, field] of Object.entries(engineersField as Record<string, unknown>)) {
+    engineers[name] = engineer(`engineers.${name}`, field);
+  }
+  const role = (key: "reviewer" | "implementer"): string => {
+    const name = value[key];
+    if (typeof name !== "string") {
+      return fail(
+        `${key} must name an engineer in engineers, such as "${Object.keys(engineers)[0]}"`,
+      );
+    }
+    if (!Object.hasOwn(engineers, name)) {
+      fail(
+        `${key} names the engineer ${name}, which isn't in engineers: ${Object.keys(engineers).join(", ")}`,
+      );
+    }
+    return name;
   };
   for (const [old, renamed] of Object.entries({
     agentRexServer: "engineerRexServer",
@@ -120,8 +150,9 @@ export function loadConfig(path: string): Config {
     engineerLogin: text("engineerLogin"),
     operatorLogin,
     timeZone,
-    reviewer: engineer("reviewer"),
-    implementer: engineer("implementer"),
+    engineers,
+    reviewer: role("reviewer"),
+    implementer: role("implementer"),
     maxConcurrentTurns: integer("maxConcurrentTurns", 1, 2),
     turnTimeoutMinutes: integer("turnTimeoutMinutes", 1, 45),
     maxAttempts: integer("maxAttempts", 1, 3),
@@ -131,4 +162,9 @@ export function loadConfig(path: string): Config {
     retentionDays: integer("retentionDays", 1, 14),
     minFreeDiskGiB: integer("minFreeDiskGiB", 1, 10),
   };
+}
+
+/** The configured engineer with this name, or undefined if there's none. */
+export function configuredEngineer(config: Config, name: string): Engineer | undefined {
+  return Object.hasOwn(config.engineers, name) ? config.engineers[name] : undefined;
 }
