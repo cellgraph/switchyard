@@ -2,7 +2,7 @@
 // Rex server is left as it was.
 // Usage: node scripts/rex-soak.ts REX_SERVER [COUNT]
 //   On the dispatcher VM: sudo -u switchyard node /opt/switchyard/current/scripts/rex-soak.ts \
-//     "$(jq -r .engineerRexServer /etc/switchyard/config.json)"
+//     "$(jq -r .environments.NAME.rexServer /etc/switchyard/config.json)"
 import { setTimeout as sleep } from "node:timers/promises";
 import { Rex } from "../src/rex.ts";
 

@@ -8,7 +8,7 @@ These shared instructions apply to Codex, Claude Code, OpenCode and other coding
 - When a prior decision, repository setting or process rule makes a change expensive, propose revisiting it instead of building mechanism around it. Read decisions at the scope they were made; don't extend them.
 - Requirements come from the plan's Goal and Done-when checks, ADRs and the operator. Don't infer new requirements or restrictions. Propose them as open questions instead.
 - Let engineers implement, validate, commit, push, and publish review content under workflow policy. Use role instructions and task scope to communicate expectations. Delegate credentials and native permissions to the operator.
-- Keep state transitions deterministic and durable. Check that review and CI evidence matches the exact PR head SHA.
+- Keep state transitions deterministic and durable.
 - Never interpret missing review comments as a clean review. Never add a path that merges into the default branch. Switchyard may merge increment PRs into plan branches.
 - Report errors explicitly; do not silently swallow failed side effects. Comments explain why, not what the code already says.
 - Do not add production infrastructure, services, or dependencies beyond the active plan.

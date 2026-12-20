@@ -15,6 +15,70 @@ A Switchyard release is a version tag, such as `v0.2.0`, on a commit of the defa
 
 Don't move or delete a pushed tag. Cut a new release instead.
 
+## Release notes
+
+What changes for an operator upgrading to the next release. When you cut it, title this section's entry with its tag.
+
+### Next release
+
+**Named engineers.** `engineers` in the configuration maps names to engineers, and `reviewer` and `implementer` each name one. A configuration in the earlier form is refused. To convert one, move each role's engineer into `engineers` under a name of your choice, and set the role to that name:
+
+```json
+"reviewer": { "provider": "codex", "model": "MODEL", "effort": "high" },
+"implementer": { "provider": "claude", "model": "MODEL" }
+```
+
+becomes
+
+```json
+"engineers": {
+  "codex-high": { "provider": "codex", "model": "MODEL", "effort": "high" },
+  "claude": { "provider": "claude", "model": "MODEL" }
+},
+"reviewer": "codex-high",
+"implementer": "claude"
+```
+
+Both roles may name the same engineer. The database's schema changes, so the first start of this release empties it, and the dispatcher forgets the plans, issue runs and turns in progress. Deploy it when none are running. Labeled PRs are read again from GitHub on the next sweep.
+
+**Engineers for a run.** `plan start` and `issue start` take `--reviewer NAME` and `--implementer NAME` to choose engineers for one run. The configuration doesn't change.
+
+**Named execution environments.** `environments` in the configuration maps names to engineer VMs, replacing `engineerRexServer`, and each engineer names the environment it runs in. A configuration with `engineerRexServer` is refused. To convert one, move the Rex server into an environment under a name of your choice, and add that name to each engineer:
+
+```json
+"engineerRexServer": "ssh://user@engineer-host",
+"engineers": {
+  "claude": { "provider": "claude", "model": "MODEL" }
+}
+```
+
+becomes
+
+```json
+"environments": {
+  "vm": { "rexServer": "ssh://user@engineer-host" }
+},
+"engineers": {
+  "claude": { "provider": "claude", "model": "MODEL", "environment": "vm" }
+}
+```
+
+`maxConcurrentTurns`, `retentionDays` and `minFreeDiskGiB` now apply to each environment. Left at the top level, they're the default for every environment, so a converted configuration keeps its limits. An environment can set its own, such as `{"rexServer": "...", "maxConcurrentTurns": 4}`. `status` names each environment in its free disk, versions and retention lines, which now start with `Environment NAME`, and the low-disk notification names the environment. The database's schema changes again, so the first start of this release empties it, as above.
+
+**Notification channels.** `notifications` names the channel for direct notifications, exe.dev, Telegram or Slack, and replaces `notifyUrl`. A configuration with `notifyUrl`, or without `notifications`, is refused. To convert one, move the URL into an `exe` channel:
+
+```json
+"notifyUrl": "https://notify.example/switchyard"
+```
+
+becomes
+
+```json
+"notifications": { "channel": "exe", "url": "https://notify.example/switchyard" }
+```
+
+`"notifications": false` stays as it was, and `"notifications": true` becomes the channel above. [Setting up Switchyard](setup.md#notification-channels) describes the Telegram and Slack channels. `switchyard notify` sends a test notification through the configured channel.
+
 ## Deploying a release
 
 From a checkout of the release, on any Linux machine with bash, git and SSH access to the dispatcher VM:

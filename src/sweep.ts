@@ -8,7 +8,13 @@ import {
   turnCommand,
   turnPrompt,
 } from "./engineers.ts";
-import type { Config } from "./config.ts";
+import {
+  type Config,
+  type EngineerChoice,
+  configuredEngineer,
+  fullEnvironments,
+  roleEngineer,
+} from "./config.ts";
 import {
   type Action,
   decide,
@@ -22,7 +28,7 @@ import type { GitHub, OpenPullRequest } from "./github.ts";
 import { comment, type Event, lowDiskNotification, notification, send } from "./notify.ts";
 import { type Increment, incrementBranch, planIncrement, planNotes, planTitle } from "./plan.ts";
 import { issueBranch } from "./issue.ts";
-import { incrementPrompt, issuePrompt, prompt } from "./prompts.ts";
+import { incrementPrompt, issuePrompt, prompt, type TurnContext } from "./prompts.ts";
 import { type Rex, turnDirectory } from "./rex.ts";
 import type { IssueRun, Plan, Store, TurnRecord, Workflow } from "./store.ts";
 
@@ -34,7 +40,8 @@ export class Dispatcher {
   readonly #config: Config;
   readonly #store: Store;
   readonly #github: GitHub;
-  readonly #rex: Rex;
+  /** A Rex client for each configured environment, by name. */
+  readonly #rexes: ReadonlyMap<string, Rex>;
   /** Each repository's open PRs as this sweep read them. */
   readonly #open = new Map<string, OpenPullRequest[]>();
   /** The descriptions of open issues whose runs have no PR yet, as this sweep read them. */
@@ -42,11 +49,21 @@ export class Dispatcher {
   /** Whether a step of this sweep that succeeded committed a transition. */
   #changed = false;
 
-  constructor(config: Config, store: Store, github: GitHub, rex: Rex) {
+  constructor(config: Config, store: Store, github: GitHub, rexes: ReadonlyMap<string, Rex>) {
     this.#config = config;
     this.#store = store;
     this.#github = github;
-    this.#rex = rex;
+    this.#rexes = rexes;
+  }
+
+  /** The Rex client of a turn's environment, or undefined if it's no longer configured. */
+  #turnRex(turn: TurnRecord): Rex | undefined {
+    return turn.environment === null ? undefined : this.#rexes.get(turn.environment);
+  }
+
+  /** For each role in a run with this choice, its engineer's environment if that is full. */
+  #full(choice: EngineerChoice | null) {
+    return fullEnvironments(this.#config, choice, this.#store.runningTurns());
   }
 
   /**
@@ -57,10 +74,12 @@ export class Dispatcher {
     this.#changed = false;
     // Before settling, which removes finished turns' clones, so a build that filled the disk
     // is still seen.
-    let freeBytes: number | null = null;
-    await this.#attempt("measure free disk", async () => {
-      freeBytes = await this.#rex.freeDisk();
-    });
+    const freeBytes = new Map<string, number>();
+    for (const [environment, rex] of this.#rexes) {
+      await this.#attempt(`measure free disk in ${environment}`, async () => {
+        freeBytes.set(environment, await rex.freeDisk());
+      });
+    }
     // Counted even when a repository's later request fails: a plan or issue run that ended before
     // it stays ended, so it can't count again on the next sweep.
     const before = this.#store.transitions;
@@ -69,9 +88,11 @@ export class Dispatcher {
     for (const turn of this.#store.runningTurns()) {
       await this.#attempt(`settle turn ${turn.id}`, () => this.#settle(turn));
     }
+    // Read once for PR and issue advancement: only reading repositories changes issue runs.
+    const issues = this.#store.issues();
     for (const workflow of this.#store.workflows()) {
       await this.#attempt(`advance ${workflow.repository}#${workflow.number}`, () =>
-        this.#advance(workflow),
+        this.#advance(workflow, issues),
       );
     }
     // After the workflows, so an increment merged in this sweep starts the next one at once.
@@ -81,35 +102,43 @@ export class Dispatcher {
         this.#advancePlan(plan),
       );
     }
-    for (const issue of this.#store.issues()) {
+    for (const issue of issues) {
       // A run whose PR is open still needs its opening turn's deadline checked.
       if (issue.pr === null && !this.#issueBodies.has(issueKey(issue))) continue;
       await this.#attempt(`advance ${issue.repository} issue #${issue.number}`, () =>
         this.#advanceIssue(issue),
       );
     }
-    await this.#attempt("housekeeping", () => this.#housekeep());
+    for (const [environment, rex] of this.#rexes) {
+      await this.#attempt(`housekeeping in ${environment}`, () =>
+        this.#housekeep(environment, rex),
+      );
+    }
     await this.#notify(freeBytes);
     log({ event: "swept", changed: this.#changed });
     return this.#changed;
   }
 
   /**
-   * Removes turn directories and Codex and OpenCode sessions past the retention period from the
-   * engineer VM, at most once an hour. A failed run is tried again on the next sweep.
+   * Removes turn directories and Codex and OpenCode sessions past the environment's retention
+   * period from its engineer VM, at most once an hour. A failed run is tried again on the next
+   * sweep.
    */
-  async #housekeep() {
-    const last = this.#store.housekeeping()?.ranAt;
+  async #housekeep(environment: string, rex: Rex) {
+    const last = this.#store.housekeeping(environment)?.ranAt;
     if (last != null && Date.now() - Date.parse(last) < housekeepingIntervalMs) return;
     try {
-      const run = await this.#rex.housekeep(
-        this.#config.retentionDays * 24 * 60,
-        this.#store.runningTurns().map(turnDirectory),
+      const run = await rex.housekeep(
+        this.#config.environments[environment]!.retentionDays * 24 * 60,
+        this.#store
+          .runningTurns()
+          .filter((turn) => turn.environment === environment)
+          .map(turnDirectory),
       );
-      this.#store.recordHousekeeping(run);
-      log({ event: "housekept", ...run });
+      this.#store.recordHousekeeping(environment, run);
+      log({ event: "housekept", environment, ...run });
     } catch (error) {
-      this.#store.recordHousekeepingError(message(error));
+      this.#store.recordHousekeepingError(environment, message(error));
       throw error;
     }
   }
@@ -244,11 +273,15 @@ export class Dispatcher {
 
   /**
    * Kills a turn and records it as unknown, so its workflow retries it if it still applies. If
-   * the kill fails, the turn stays running and a later sweep stops it again.
+   * the kill fails, the turn stays running and a later sweep stops it again. A turn whose
+   * environment is no longer configured can't be reached, so it's only recorded.
    */
   async #stop(turn: TurnRecord, reason: string) {
-    if (turn.session !== null) await this.#rex.kill(turn.session);
-    await this.#rex.clean(turnDirectory(turn));
+    const rex = this.#turnRex(turn);
+    if (rex !== undefined) {
+      if (turn.session !== null) await rex.kill(turn.session);
+      await rex.clean(turnDirectory(turn));
+    }
     this.#store.finishTurn(turn.id, "unknown", null, reason);
     // Counted even when the rest of the step fails: the turn is finished, so it can't count again.
     this.#changed = true;
@@ -257,6 +290,11 @@ export class Dispatcher {
 
   /** Records the outcome of a turn whose block has closed, and stops turns of ended workflows. */
   async #settle(turn: TurnRecord) {
+    const rex = this.#turnRex(turn);
+    if (rex === undefined) {
+      await this.#stop(turn, `The environment ${turn.environment} is no longer configured`);
+      return;
+    }
     const [owner, ended] =
       turn.reason === "issue"
         ? [this.#store.issues(turn.repository).some((i) => i.number === turn.number), "issue run"]
@@ -275,14 +313,14 @@ export class Dispatcher {
       await this.#stop(turn, "The turn didn't start");
       return;
     }
-    if (await this.#rex.running(turn.session, turn.block)) return;
+    if (await rex.running(turn.session, turn.block)) return;
     // Cleaning first keeps the engineer's clones out of the copy back.
     const directory = turnDirectory(turn);
-    await this.#rex.clean(directory);
-    const files = await this.#rex.collect(directory, turn.session, ["exit", "output", "stderr"]);
+    await rex.clean(directory);
+    const files = await rex.collect(directory, turn.session, ["exit", "output", "stderr"]);
     // Until the session is killed, a failed step here is repeated on the next sweep.
     const [state, result, error] = await this.#outcome(turn, files);
-    await this.#rex.kill(turn.session);
+    await rex.kill(turn.session);
     this.#store.finishTurn(turn.id, state, result, error);
     log({
       event: "turn_finished",
@@ -300,7 +338,11 @@ export class Dispatcher {
   ): Promise<["succeeded" | "failed" | "unknown", EngineerResult | null, string | null]> {
     const exit = files.exit?.trim() ?? null;
     if (exit === null) return ["unknown", null, "The turn ended without an exit status"];
-    const provider = this.#config[turn.role].provider;
+    const engineer = configuredEngineer(this.#config, turn.engineer);
+    if (engineer === undefined) {
+      return ["unknown", null, `The engineer ${turn.engineer} is no longer configured`];
+    }
+    const { provider } = engineer;
     const parse = {
       claude: parseClaudeOutput,
       codex: parseCodexOutput,
@@ -318,21 +360,18 @@ export class Dispatcher {
       result.reviewId !== null &&
       (result.outcome === "clean" || result.outcome === "findings")
     ) {
-      // A review counts only if GitHub shows it, by the engineer, on the commit it names.
+      // A review counts only if GitHub shows it by the engineer. It counts for the commit GitHub
+      // shows it on, which may differ from the head the engineer reported.
       const review = (await this.#github.reviews(turn.repository, turn.number!)).find(
         (entry) => entry.id === result.reviewId,
       );
-      if (review?.author !== this.#config.engineerLogin || review.commitId !== result.headSha) {
-        return [
-          "failed",
-          result,
-          `Review ${result.reviewId} isn't an engineer review of ${result.headSha}`,
-        ];
+      if (review?.author !== this.#config.engineerLogin) {
+        return ["failed", result, `Review ${result.reviewId} isn't an engineer review`];
       }
       this.#store.recordReview({
         repository: turn.repository,
         number: turn.number!,
-        headSha: result.headSha,
+        headSha: review.commitId,
         reviewId: result.reviewId,
         outcome: result.outcome,
         turnId: turn.id,
@@ -342,39 +381,44 @@ export class Dispatcher {
   }
 
   /** The plan whose current increment this workflow's PR is, if any. */
-  #incrementPlan(workflow: Workflow): Plan | undefined {
-    return this.#store
-      .plans(workflow.repository)
-      .find(
-        (plan) =>
-          plan.pr === null && plan.incrementPr === workflow.number && plan.branch === workflow.base,
-      );
+  #incrementPlan(workflow: Workflow, plans: Plan[]): Plan | undefined {
+    return plans.find(
+      (plan) =>
+        plan.pr === null && plan.incrementPr === workflow.number && plan.branch === workflow.base,
+    );
   }
 
   /** The plan a workflow's PR belongs to, as an increment PR or as the plan-branch PR. */
-  #planContext(workflow: Workflow) {
-    const increment = this.#incrementPlan(workflow);
-    const plan =
-      increment ??
-      this.#store.plans(workflow.repository).find((p) => p.pr?.number === workflow.number);
+  #planContext(workflow: Workflow, plans: Plan[], increment: Plan | undefined) {
+    const plan = increment ?? plans.find((p) => p.pr?.number === workflow.number);
     if (plan === undefined) return null;
-    const { path, url, defaultBranch } = plan;
-    return { path, url, defaultBranch, increment: increment === undefined ? null : plan.increment };
+    const { path, url, defaultBranch, engineers } = plan;
+    const number = increment === undefined ? null : plan.increment;
+    return { path, url, defaultBranch, increment: number, engineers };
   }
 
   /** The issue whose run opened this workflow's PR, if any. */
-  #issueContext(workflow: Workflow) {
-    const issue = this.#store
-      .issues(workflow.repository)
-      .find((entry) => entry.pr === workflow.number);
-    return issue === undefined ? null : { number: issue.number, url: issue.url };
+  #issueContext(workflow: Workflow, issues: IssueRun[]) {
+    const issue = issues.find(
+      (entry) => entry.repository === workflow.repository && entry.pr === workflow.number,
+    );
+    if (issue === undefined) return null;
+    return { number: issue.number, url: issue.url, engineers: issue.engineers };
   }
 
-  async #advance(workflow: Workflow) {
+  async #advance(workflow: Workflow, issues: IssueRun[]) {
     // CI is read fresh whenever it decides the next step, because a rerun job can change its
     // result without a new head.
     let checksFailed: boolean | null = null;
-    const plan = this.#incrementPlan(workflow);
+    // The run this PR belongs to, read once for merging, capacity, the prompt and the engineer
+    // choice.
+    const plans = this.#store.plans(workflow.repository);
+    const plan = this.#incrementPlan(workflow, plans);
+    const run = {
+      plan: this.#planContext(workflow, plans, plan),
+      issue: this.#issueContext(workflow, issues),
+    };
+    const choice = (run.plan ?? run.issue)?.engineers ?? null;
     // Reading checks or interrupting a turn changes the situation, so decide again.
     for (let step = 0; step < 3; step++) {
       const turns = this.#store.turns(workflow);
@@ -386,7 +430,7 @@ export class Dispatcher {
         turns,
         review: this.#store.latestReview(workflow.repository, workflow.number, workflow.headSha),
         checksFailed,
-        runningTurns: this.#store.runningTurns().length,
+        full: this.#full(choice),
         limits: this.#config,
       });
       if (action.kind === "read-checks") {
@@ -403,7 +447,7 @@ export class Dispatcher {
         await this.#merge(workflow, plan!);
         return;
       }
-      await this.#act(workflow, action);
+      await this.#act(workflow, action, run, choice);
       return;
     }
   }
@@ -440,7 +484,7 @@ export class Dispatcher {
         incrementPr: plan.incrementPr !== null,
         turns,
         hasIncrement: text === null ? null : increment !== null,
-        runningTurns: this.#store.runningTurns().length,
+        full: this.#full(plan.engineers),
         limits: this.#config,
       });
       const state = (why: string) =>
@@ -484,6 +528,7 @@ export class Dispatcher {
               text: increment!.text,
               attempt: action.attempt,
             }),
+            plan.engineers,
           );
           return;
         case "finish":
@@ -502,7 +547,7 @@ export class Dispatcher {
         paused: issue.notice !== null,
         pr: issue.pr !== null,
         turns,
-        runningTurns: this.#store.runningTurns().length,
+        full: this.#full(issue.engineers),
         limits: this.#config,
       });
       switch (action.kind) {
@@ -539,6 +584,7 @@ export class Dispatcher {
               body: this.#issueBodies.get(issueKey(issue))!,
               attempt: action.attempt,
             }),
+            issue.engineers,
           );
           return;
       }
@@ -585,6 +631,8 @@ export class Dispatcher {
   async #act(
     workflow: Workflow,
     action: Exclude<Action, { kind: "read-checks" | "interrupt" | "merge" }>,
+    { plan, issue }: Pick<TurnContext, "plan" | "issue">,
+    choice: EngineerChoice | null,
   ) {
     const { repository, number } = workflow;
     switch (action.kind) {
@@ -597,14 +645,14 @@ export class Dispatcher {
         if (workflow.state !== "ready")
           log({ event: "ready", repository, number, head: workflow.headSha });
         // The plan PR's readiness isn't announced: the operator heard about it when it opened.
-        if (this.#planContext(workflow) === null) this.#store.markReady(repository, number);
+        if (plan === null) this.#store.markReady(repository, number);
         this.#store.setState(repository, number, "ready");
         return;
       case "pause":
         this.#store.pause(repository, number, action.pause);
         log({ event: "paused", repository, number, pause: action.pause });
         return;
-      case "dispatch":
+      case "dispatch": {
         this.#store.clearReady(repository, number);
         this.#store.setState(repository, number, `${action.role} running`);
         await this.#dispatch(
@@ -622,31 +670,56 @@ export class Dispatcher {
             url: workflow.url,
             headSha: workflow.headSha,
             ...action,
-            plan: this.#planContext(workflow),
-            issue: this.#issueContext(workflow),
+            plan,
+            issue,
           }),
+          choice,
         );
+      }
     }
   }
 
-  /** Records a turn and starts it on the engineer VM. */
+  /**
+   * Records a turn and starts it on the engineer VM, as the engineer chosen for its run or the
+   * role's default.
+   */
   async #dispatch(
-    turn: Omit<Parameters<Store["startTurn"]>[0], "startedAt" | "deadline">,
+    turn: Omit<
+      Parameters<Store["startTurn"]>[0],
+      "startedAt" | "deadline" | "engineer" | "environment"
+    >,
     text: string,
+    choice: EngineerChoice | null,
   ) {
+    const name = roleEngineer(this.#config, choice, turn.role);
+    // loadConfig checks the defaults. A chosen engineer may have left the configuration since.
+    const engineer = configuredEngineer(this.#config, name);
+    const environment = engineer?.environment ?? null;
     const now = Date.now();
     const startedAt = new Date(now).toISOString();
     const deadline = new Date(now + this.#config.turnTimeoutMinutes * 60_000).toISOString();
-    const id = this.#store.startTurn({ ...turn, startedAt, deadline });
+    const id = this.#store.startTurn({ ...turn, engineer: name, environment, startedAt, deadline });
+    if (engineer === undefined) {
+      this.#store.finishTurn(
+        id,
+        "failed",
+        null,
+        `The engineer ${name} chosen for this run is no longer configured. ` +
+          `Choose another with --${turn.role}`,
+      );
+      return;
+    }
+    // loadConfig checks that each engineer's environment is configured.
+    const rex = this.#rexes.get(engineer.environment)!;
     let session: string | null = null;
     try {
-      const started = await this.#rex.start(
+      const started = await rex.start(
         turnDirectory({ repository: turn.repository, id, startedAt }),
         {
-          "prompt.md": turnPrompt(this.#config[turn.role], turn.role, text),
+          "prompt.md": turnPrompt(engineer, turn.role, text),
           "schema.json": JSON.stringify(resultSchema(turn.role)),
         },
-        turnCommand(this.#config[turn.role]),
+        turnCommand(engineer),
         (created) => {
           session = created;
           this.#store.setTurnSession(id, created, null);
@@ -661,53 +734,59 @@ export class Dispatcher {
         plan: turn.plan ?? undefined,
         increment: turn.increment ?? undefined,
         role: turn.role,
+        engineer: name,
+        environment,
         attempt: turn.attempt,
       });
     } catch (error) {
       // If the kill fails too, the turn stays running with its session, and settling
       // stops it on a later sweep.
-      if (session !== null) await this.#rex.kill(session);
+      if (session !== null) await rex.kill(session);
       this.#store.finishTurn(id, "failed", null, `Couldn't start the turn: ${message(error)}`);
       throw error;
     }
   }
 
   /**
-   * Notifies about this sweep's free disk once while it's below the threshold. Free disk that
-   * wasn't measured leaves the notification as it is. Then delivers each notice's pending
-   * notification and PR comment. With notifications off, only the comments go out.
+   * Notifies about each environment's free disk in this sweep once while it's below the
+   * environment's threshold. Free disk that wasn't measured leaves the notification as it is.
+   * Then delivers each notice's pending notification and PR comment. With notifications off,
+   * only the comments go out.
    */
-  async #notify(freeBytes: number | null) {
-    const { notifyUrl } = this.#config;
-    const notified = this.#store.housekeeping()?.lowDiskNotifiedAt != null;
-    const low = freeBytes !== null && freeBytes < this.#config.minFreeDiskGiB * 1024 ** 3;
-    if (freeBytes !== null && !low && notified) this.#store.markLowDiskNotified(null);
-    if (notifyUrl !== null && low && !notified) {
-      await this.#attempt("notify low disk", async () => {
+  async #notify(freeBytes: ReadonlyMap<string, number>) {
+    const { notifications } = this.#config;
+    for (const [environment, free] of freeBytes) {
+      const { minFreeDiskGiB } = this.#config.environments[environment]!;
+      const notified = this.#store.housekeeping(environment)?.lowDiskNotifiedAt != null;
+      const low = free < minFreeDiskGiB * 1024 ** 3;
+      if (!low && notified) this.#store.markLowDiskNotified(environment, null);
+      if (notifications === null || !low || notified) continue;
+      await this.#attempt(`notify low disk in ${environment}`, async () => {
         await send(
-          notifyUrl,
+          notifications,
           lowDiskNotification(
             new Date().toISOString(),
             this.#config.timeZone,
-            freeBytes,
-            this.#config.minFreeDiskGiB,
+            environment,
+            free,
+            minFreeDiskGiB,
           ),
         );
-        this.#store.markLowDiskNotified(new Date().toISOString());
-        log({ event: "notified", notice: "low-disk", freeBytes });
+        this.#store.markLowDiskNotified(environment, new Date().toISOString());
+        log({ event: "notified", notice: "low-disk", environment, freeBytes: free });
       });
     }
     for (const plan of this.#store.plans()) {
       if (plan.notice === null || plan.noticeAt === null) continue;
       const { repository, path } = plan;
-      if (notifyUrl !== null && plan.notifiedAt === null) {
+      if (notifications !== null && plan.notifiedAt === null) {
         await this.#attempt(`notify ${repository} ${plan.branch}`, async () => {
           const subject =
             plan.pr === null
               ? { repository, name: path, url: plan.url }
               : { repository, name: `#${plan.pr.number}`, url: plan.pr.url };
           await send(
-            notifyUrl,
+            notifications,
             notification(plan.notice!, plan.noticeAt!, this.#config.timeZone, subject),
           );
           this.#store.markPlanNotified(plan);
@@ -721,12 +800,12 @@ export class Dispatcher {
       }
     }
     for (const issue of this.#store.issues()) {
-      if (notifyUrl === null) break;
+      if (notifications === null) break;
       if (issue.notice === null || issue.noticeAt === null || issue.notifiedAt !== null) continue;
       const { repository, number } = issue;
       await this.#attempt(`notify ${repository} issue #${number}`, async () => {
         await send(
-          notifyUrl,
+          notifications,
           notification(issue.notice!, issue.noticeAt!, this.#config.timeZone, {
             repository,
             name: `issue #${number}`,
@@ -740,10 +819,10 @@ export class Dispatcher {
     for (const workflow of this.#store.workflows()) {
       if (workflow.notice === null || workflow.noticeAt === null) continue;
       const { repository, number, notice } = workflow;
-      if (notifyUrl !== null && workflow.notifiedAt === null) {
+      if (notifications !== null && workflow.notifiedAt === null) {
         await this.#attempt(`notify ${repository}#${number}`, async () => {
           await send(
-            notifyUrl,
+            notifications,
             notification(notice, workflow.noticeAt!, this.#config.timeZone, {
               ...workflow,
               name: `#${number}`,

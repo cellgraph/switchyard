@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { comment, lowDiskNotification, notification } from "../src/notify.ts";
+import { comment, lowDiskNotification, notification, post } from "../src/notify.ts";
 
 const pr = {
   repository: "cellgraph/switchyard",
@@ -61,12 +61,53 @@ describe("comment", () => {
 });
 
 describe("lowDiskNotification", () => {
-  it("says how much is free against the threshold, at the local time", () => {
+  it("names the environment and says how much is free against its threshold, at the local time", () => {
     expect(
-      lowDiskNotification("2026-12-05T14:00:00Z", "America/Chicago", 3.25 * 1024 ** 3, 10),
+      lowDiskNotification("2026-12-05T14:00:00Z", "America/Chicago", "fast", 3.25 * 1024 ** 3, 10),
     ).toEqual({
-      title: "Engineer VM disk space low",
+      title: "Environment fast disk space low",
       body: "Dec 5, 8:00 AM CST\n3.3 GiB free, below 10 GiB",
     });
+  });
+});
+
+describe("post", () => {
+  const message = notification("blocked", "2026-12-05T20:15:00Z", "America/Chicago", {
+    repository: "cellgraph/switchyard",
+    name: "docs/plans/012-a&b.md",
+    url: "https://github.com/cellgraph/switchyard/blob/main/docs/plans/012-a&b.md",
+  });
+  const lines = [
+    "Dec 5, 2:15 PM CST",
+    "cellgraph/switchyard docs/plans/012-a&b.md",
+    "https://github.com/cellgraph/switchyard/blob/main/docs/plans/012-a&b.md",
+  ];
+
+  it.each([
+    [
+      "exe posts the notification as it is",
+      { channel: "exe", url: "https://notify.example/" },
+      { url: "https://notify.example/", body: message },
+    ],
+    [
+      "telegram sends the text to the chat",
+      { channel: "telegram", url: "https://telegram.example/bot", chatId: -100123 },
+      {
+        url: "https://telegram.example/bot/sendMessage",
+        body: { chat_id: -100123, text: ["An engineer is blocked", ...lines].join("\n") },
+      },
+    ],
+    [
+      "slack posts a webhook message with a bold headline and escaped text",
+      { channel: "slack", url: "https://slack.example/" },
+      {
+        url: "https://slack.example/",
+        body: {
+          text: ["*An engineer is blocked*", ...lines].join("\n").replace(/&/g, "&amp;"),
+        },
+      },
+    ],
+  ] as const)("%s, with the headline, time, subject and link", (_, settings, expected) => {
+    expect(post(settings, message)).toEqual(expected);
   });
 });

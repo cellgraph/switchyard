@@ -6,9 +6,10 @@
 #   dispatcher's configuration, run CI on pull requests, have a ruleset that keeps apps off its
 #   default branch, have issues enabled and a switchyard label, and have the two-increment plan
 #   docs/plans/001-statistics.md on its default branch. The dispatcher runs real engineer turns on a
-#   PR, an issue and the plan, so it takes a while.
+#   PR, an issue and the plan, so it takes a while. The dispatcher's configuration must have one
+#   environment, whose Rex server is on ENGINEER_HOST.
 set -euo pipefail
-[[ $# == 3 ]] || { sed -n 2,9p "$0" >&2; exit 2; }
+[[ $# == 3 ]] || { sed -n 2,10p "$0" >&2; exit 2; }
 dispatcher=$1 engineer=$2 repo=$3
 plan=docs/plans/001-statistics.md plan_branch=plan/001-statistics
 label=${engineer%%.*}
@@ -30,7 +31,8 @@ config() {
 }
 
 # Wait until the running dispatcher's own sweeps report PR NUMBER in STATE: "open" at HEAD,
-# "ready" at the PR's head, or "closed". Prints the head. Fails after MINUTES.
+# "ready" at the PR's head, reviewed clean by the configured reviewer engineer, or "closed". Prints
+# the head. Fails after MINUTES.
 expect_status() {
   local number=$1 state=$2 head=${3:-} minutes=$4 deadline
   deadline=$((SECONDS + minutes * 60))
@@ -41,7 +43,7 @@ expect_status() {
 }
 reported() {
   on_dispatcher switchyard status --json | node -e '
-    const [repo, number, state, head, verbose] = process.argv.slice(1);
+    const [repo, reviewer, number, state, head, verbose] = process.argv.slice(1);
     const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const entry = status.repositories.find((r) => r.repository === repo);
     if (!entry) throw new Error(`${repo} is not enabled on the dispatcher`);
@@ -50,7 +52,10 @@ reported() {
     const ok =
       state === "closed" ? !pr
       : state === "open" ? pr?.headSha === head
-      : pr?.state === "ready" && lastReview?.outcome === "clean" && lastReview.headSha === pr.headSha;
+      : pr?.state === "ready" &&
+        lastReview?.outcome === "clean" &&
+        lastReview.headSha === pr.headSha &&
+        lastReview.engineer === reviewer;
     if (ok && state === "ready") console.log(pr.headSha);
     if (!ok) {
       if (pr?.state.startsWith("paused")) {
@@ -59,7 +64,7 @@ reported() {
       }
       if (verbose) console.error(`Expected #${number} ${state}: ${JSON.stringify(pr ?? entry)}`);
       process.exit(1);
-    }' "$repo" "$@" || { (($? == 2)) && exit 1; return 1; }
+    }' "$repo" "$reviewer" "$@" || { (($? == 2)) && exit 1; return 1; }
 }
 # Check that PR NUMBER got one comment starting with TEXT, and still has one after another
 # sweep finished: a sweep reads the repository before it posts comments, so the second sweep to
@@ -164,21 +169,22 @@ turns_cleaned() {
       ! -name stderr ! -name exit")
   [[ -z $left ]] || { echo "Turn directories aren't clean: $left" >&2; return 1; }
   status=$(on_dispatcher switchyard status) || return 1
-  echo "$status" | grep -q '^Engineer VM: .* GiB free' ||
-    { echo "status doesn't show the engineer VM's free disk" >&2; return 1; }
+  echo "$status" | grep -q '^Environment [^ ]*: .* GiB free' ||
+    { echo "status doesn't show the environment's free disk" >&2; return 1; }
   echo "$status" | grep '^Release: ' | grep -qv 'none recorded' ||
     { echo "status doesn't show the deployed release" >&2; return 1; }
-  echo "$status" | grep '^Engineer VM versions: Rex ' | grep -qv 'differ' ||
-    { echo "status doesn't show the engineer VM running the release's pinned versions" >&2; return 1; }
-  echo "$status" | grep '^Retention (' | grep -v 'failed' | grep -q ' removed ' ||
+  echo "$status" | grep '^Environment [^ ]* versions: Rex ' | grep -qv 'differ' ||
+    { echo "status doesn't show the environment running the release's pinned versions" >&2; return 1; }
+  echo "$status" | grep '^Environment [^ ]* retention (' | grep -v 'failed' | grep -q ' removed ' ||
     { echo "status doesn't show a housekeeping run without failure" >&2; return 1; }
 }
 
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" "cat >$script && rm -f $result $result-unlabeled $result-issue $result-issue-pr $log" <"$repo_dir/scripts/remote/smoke-engineer.sh"
 interval=$(config sweepIntervalSeconds)
 login=$(config engineerLogin)
+reviewer=$(config reviewer)
 operator=$(config operatorLogin)
-# "undefined" when unset, which means on.
+# "false" when direct notifications are off.
 notifications=$(config notifications)
 
 step "Engineer clones, pushes, opens a labeled PR and an unlabeled one, reviews the first, sees CI pass on its commit, and is refused on main"

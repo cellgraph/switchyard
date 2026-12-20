@@ -60,28 +60,55 @@ Run `switchyard` on the dispatcher VM. The deploy installs it there as `/usr/loc
 
 ## Choosing engineers
 
-The `reviewer` and `implementer` settings in the configuration each name a provider CLI on the engineer VM and a model: `{"provider": "claude" | "codex" | "opencode", "model": "...", "effort": "..."}`. `effort` is optional.
+`engineers` in the configuration names each engineer, a provider CLI, a model and the environment it runs in: `{"provider": "claude" | "codex" | "opencode", "model": "...", "effort": "...", "environment": "..."}`. `effort` is optional. `environments` names each engineer VM that turns run on, with its Rex server and optional limits: `maxConcurrentTurns`, `retentionDays` and `minFreeDiskGiB` set at the top level are the default for every environment, and an environment can set its own. The `reviewer` and `implementer` settings each name the engineer that runs that role:
+
+```json
+"environments": {
+  "vm": { "rexServer": "ssh://user@engineer-host" }
+},
+"engineers": {
+  "codex-high": { "provider": "codex", "model": "MODEL", "effort": "high", "environment": "vm" },
+  "claude": { "provider": "claude", "model": "MODEL", "environment": "vm" }
+},
+"reviewer": "codex-high",
+"implementer": "claude"
+```
+
+To try another model, add an engineer for it and point a role at it.
 
 - `claude` and `codex` take the provider's own model names. `effort` goes to Claude Code as `--effort` and to Codex as its reasoning effort.
 - `opencode` takes a model as `PROVIDER/MODEL`, which goes to `opencode run --model` unchanged. It can name any provider OpenCode knows on the engineer VM: a built-in one, such as `opencode/big-pickle`, or one that OpenCode's configuration or a plugin adds, such as a gateway serving Claude models. Run `opencode models` on the engineer VM to list them. `effort` becomes the model's variant, `PROVIDER/MODEL#EFFORT`, so use a variant the model has. Switchyard doesn't set up OpenCode's providers or credentials.
 
-A configuration with an `opencode` model that has no `/` is rejected. Restart the service after changing either setting.
+A configuration with an `opencode` model that has no `/`, with a role that names an engineer not in `engineers`, or with an engineer that names an environment not in `environments`, is rejected. Restart the service after changing these settings. Turns that are running keep the engineer and environment they started with. A running turn whose environment you removed counts as unknown and is retried in its engineer's current environment.
+
+### For one run
+
+`plan start` and `issue start` take `--reviewer NAME` and `--implementer NAME` to choose a configured engineer for one plan or issue run, without changing the configuration:
+
+```sh
+switchyard plan start cellgraph/switchyard docs/plans/010-guide.md --reviewer codex-high
+```
+
+A plan's choice applies to its increment PRs and its plan PR, and an issue run's choice to its PR. A role without a flag runs as the configured default when its turn starts, so changing the default and restarting the service applies to it. A name that isn't in `engineers` is refused, and the message lists the configured engineers.
+
+To change the engineer for a running plan or issue run, run its `plan start` or `issue start` again with the flag. Later turns in that role run as the new engineer; a running turn keeps its own. A role without a flag keeps its earlier choice. If a chosen engineer is later removed from the configuration, the run's turns in that role fail and say so: choose another with the flag. Labeled PRs that no plan or issue run opened always use the defaults.
 
 ## Commands
 
-| Command                                  | Reads or changes                                                           |
-| ---------------------------------------- | -------------------------------------------------------------------------- |
-| `switchyard guide`                       | Reads nothing                                                              |
-| `switchyard help`                        | Reads nothing                                                              |
-| `switchyard status [--json]`             | Reads the database and the engineer VM's free disk and versions            |
-| `switchyard reconcile`                   | Reads GitHub, and records what it read in the database                     |
-| `switchyard check RELEASE`               | Reads GitHub and the engineer VM, and records what it read in the database |
-| `switchyard resume OWNER/REPO#N`         | Changes the database only                                                  |
-| `switchyard issue start OWNER/REPO#N`    | Reads GitHub, and changes the database                                     |
-| `switchyard plan resume OWNER/REPO PATH` | Changes the database only                                                  |
-| `switchyard plan stop OWNER/REPO PATH`   | Changes the database only                                                  |
-| `switchyard plan start OWNER/REPO PATH`  | Changes GitHub: creates a branch                                           |
-| `switchyard serve`                       | Changes GitHub: runs engineer turns, merges and comments                   |
+| Command                                  | Reads or changes                                                            |
+| ---------------------------------------- | --------------------------------------------------------------------------- |
+| `switchyard guide`                       | Reads nothing                                                               |
+| `switchyard help`                        | Reads nothing                                                               |
+| `switchyard status [--json]`             | Reads the database and each environment's free disk and versions            |
+| `switchyard reconcile`                   | Reads GitHub, and records what it read in the database                      |
+| `switchyard check RELEASE`               | Reads GitHub and each environment, and records what it read in the database |
+| `switchyard notify`                      | Sends a test notification through the configured channel                    |
+| `switchyard resume OWNER/REPO#N`         | Changes the database only                                                   |
+| `switchyard issue start OWNER/REPO#N`    | Reads GitHub, and changes the database                                      |
+| `switchyard plan resume OWNER/REPO PATH` | Changes the database only                                                   |
+| `switchyard plan stop OWNER/REPO PATH`   | Changes the database only                                                   |
+| `switchyard plan start OWNER/REPO PATH`  | Changes GitHub: creates a branch                                            |
+| `switchyard serve`                       | Changes GitHub: runs engineer turns, merges and comments                    |
 
 Commands that change only the database take effect on GitHub through the next sweep of `serve`.
 
@@ -95,7 +122,7 @@ Prints the list of commands and points to this guide.
 
 ### `switchyard status [--json]`
 
-Shows the deployed release, the GitHub rate limit, the engineer VM's free disk and the versions it runs, the last housekeeping run, when each enabled repository was last swept, each plan's progress, each issue run whose PR isn't open yet, and the state and turns of each PR Switchyard works on. `--json` prints the full report, including every turn, for scripts. See [Reading status](#reading-status).
+Shows the deployed release, the GitHub rate limit, each environment's free disk, running turns, versions and last housekeeping run, when each enabled repository was last swept, each plan's progress, each issue run whose PR isn't open yet, and the state and turns of each PR Switchyard works on. `--json` prints the full report, including every turn, for scripts. See [Reading status](#reading-status).
 
 ### `switchyard reconcile`
 
@@ -105,21 +132,27 @@ Reads the open PRs of each enabled repository from GitHub once, records them as 
 
 Checks a deployed dispatcher against `RELEASE`, a version tag such as `v0.2.0`. It reads the enabled repositories as `reconcile` does, prints `status`, and exits with status 1, naming each problem, if the dispatcher doesn't run `RELEASE`, a repository couldn't be read, the engineer VM couldn't be reached through Rex, or the engineer VM's Rex, Claude Code, Codex or OpenCode version differs from the release's pins. Re-provision the engineer VM with `scripts/provision-engineer` from a checkout of the release to fix the last. `scripts/check HOST RELEASE` runs it over SSH after a deploy. [Releases](releases.md) says how to cut and deploy one.
 
+### `switchyard notify`
+
+Sends a test notification through the configured [channel](#direct-notifications). It fails with the channel's error when the message isn't delivered, and when direct notifications are off. Run it after changing `notifications`.
+
 ### `switchyard resume OWNER/REPO#N`
 
 Continues a paused PR workflow, with fresh review, revision and retry counts. `N` is the PR number, such as `cellgraph/switchyard#42`. It fails unless the PR is open in an enabled repository and Switchyard works on it. The next sweep takes the PR's next step.
 
-### `switchyard issue start OWNER/REPO#N`
+### `switchyard issue start OWNER/REPO#N [--reviewer NAME] [--implementer NAME]`
 
 Runs an open issue: an Implementer opens a PR from `issue/N` against the default branch, labeled `switchyard`, whose description closes the issue when it merges. From then on it's an ordinary opt-in PR, reviewed and revised against the issue's Goal and Done-when checks, and the operator merges it. The command refuses, and says what's missing, unless the issue is open and its description has a `**Goal:**` line, then `**Done when:**` and a list of checks. [Prepare an issue](#prepare-an-issue) says how to write one.
 
-`status` shows the run until its PR is open, and then shows the PR. Run `issue start` again to continue a paused run, with fresh retry counts. It refuses if the run isn't paused or its PR is open. Closing the issue before its PR is open ends the run.
+`status` shows the run until its PR is open, and then shows the PR. Run `issue start` again to continue a paused run, with fresh retry counts. Without a flag, it refuses if the run isn't paused or its PR is open. With `--reviewer` or `--implementer`, it changes the run's engineers, as [Choosing engineers for one run](#for-one-run) says, even then. Closing the issue before its PR is open ends the run.
 
-### `switchyard plan start OWNER/REPO PATH`
+### `switchyard plan start OWNER/REPO PATH [--reviewer NAME] [--implementer NAME]`
 
 Starts a plan. `PATH` is the plan file on the default branch, such as `docs/plans/010-guide.md`, written in the [planning guide](planning.md) format. The command checks that the file has a `### 1. Title` increment, then creates `plan/NAME` from the default branch's head, where `NAME` is the file name without `.md`. The next sweep starts increment 1.
 
-It refuses if the plan is already running. Leave its branch alone then: the running plan uses it. It also refuses if `plan/NAME` exists on GitHub while the plan isn't running, left by an earlier run or a failed start. Only in that case, delete the branch with `git push origin --delete plan/NAME` and run the command again.
+`--reviewer` and `--implementer` choose the plan's engineers, as [Choosing engineers for one run](#for-one-run) says. While the plan runs, running it with either flag changes that role's engineer for later turns and does nothing else.
+
+Without a flag, it refuses if the plan is already running. Leave its branch alone then: the running plan uses it. It also refuses if `plan/NAME` exists on GitHub while the plan isn't running, left by an earlier run or a failed start. Only in that case, delete the branch with `git push origin --delete plan/NAME` and run the command again.
 
 ### `switchyard plan resume OWNER/REPO PATH`
 
@@ -144,39 +177,45 @@ For each PR, a Reviewer engineer reviews every new head. When the review has fin
 ```
 Release: v0.2.0 at 3f2a9c1e7b4d
 GitHub API: 4870 of 5000 requests left until Dec 5, 3:00 PM CST
-Engineer VM: 41.2 GiB free
-Engineer VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0, OpenCode 2.4.3
-Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex and OpenCode sessions
+Environment vm: 1 of 2 turns running, 41.2 GiB free
+Environment vm versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0, OpenCode 2.4.3
+Environment vm retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex and OpenCode sessions
 cellgraph/switchyard: swept Dec 5, 2:15 PM CST
   plan docs/plans/010-guide.md on plan/010-guide: increment 2: increment PR open, #51
+    last turn: claude as implementer: succeeded, done
   issue #57: paused: blocked
+    last turn: claude as implementer: succeeded, blocked
     blocked: The issue doesn't say which time zone the report uses.
   #51 at 3f2a9c1: reviewer running, 3 turns
+    last turn: codex-high as reviewer: running
   #48 at 9b07d2e: paused: allowance, 12 turns
-    last turn: Timed out after 45 minutes
+    last turn: claude as implementer: unknown — Timed out after 45 minutes
 ```
 
 - **Release** is the version tag, or for an untagged commit how far it is from the last tag, and the commit that the dispatcher runs. `none recorded` means `scripts/deploy` didn't install this copy.
 - **GitHub API** is the shared rate limit of the dispatcher and the engineers.
-- **Engineer VM** is its free disk, measured when `status` runs. `free disk unknown` means the dispatcher couldn't reach the engineer VM through Rex.
-- **Engineer VM versions** are those of the engineer VM's running Rex server and its Claude Code, Codex and OpenCode CLIs. `differ from the release's pins` names each one that isn't the version pinned in the release's `scripts/versions`: re-provision the engineer VM from a checkout of the release. `unknown` means the dispatcher couldn't reach the engineer VM through Rex.
-- **Retention** is the last housekeeping run on the engineer VM: the turn directories, Codex sessions and turns' OpenCode sessions it removed, and its failure, if any. Claude Code removes its own sessions after `CLAUDE_RETENTION_DAYS`, set when the engineer VM is provisioned. The next sweep retries a failure.
+  Each environment has three lines:
+
+- **Environment NAME** is how many of its `maxConcurrentTurns` are running, and its engineer VM's free disk, measured when `status` runs. `free disk unknown` means the dispatcher couldn't reach the engineer VM through Rex.
+- **versions** are those of the engineer VM's running Rex server and its Claude Code, Codex and OpenCode CLIs. `differ from the release's pins` names each one that isn't the version pinned in the release's `scripts/versions`: re-provision the engineer VM from a checkout of the release. `unknown` means the dispatcher couldn't reach the engineer VM through Rex.
+- **retention** is the last housekeeping run on the engineer VM, with the environment's `retentionDays`: the turn directories, Codex sessions and turns' OpenCode sessions it removed, and its failure, if any. Claude Code removes its own sessions after `CLAUDE_RETENTION_DAYS`, set when the engineer VM is provisioned. The next sweep retries a failure.
 - Each **repository** line shows its last sweep. `never swept` means `serve` hasn't read it since it was enabled. `failed:` gives the error of the last read.
 - Each **plan** line shows the plan file, its branch, its state, and its current PR.
 - Each **issue** line shows an issue run whose PR isn't open yet, and its state. `blocked:` below it gives the engineer's reason.
 - Each **PR** line shows its number, `(draft)` for a draft, its head commit, its state, and how many turns it has had.
-- **last turn** gives the error of the latest turn, if it had one.
+- **chosen engineers** below a plan, an issue run, or the PR an issue run opened gives the engineers chosen for the run with `--reviewer` and `--implementer` that differ from the defaults.
+- **last turn** gives the latest turn: the engineer that ran it, its role, its state and outcome, and its error, if it had one.
 
 A plan's state is `increment N:` followed by what it's doing:
 
-| Plan state                                  | Meaning                                                                     |
-| ------------------------------------------- | --------------------------------------------------------------------------- |
-| `started` or `resumed`                      | Waiting for the next sweep                                                  |
-| `increment N: implementer running`          | An Implementer is opening increment N's PR                                  |
-| `increment N: increment PR open`            | Increment N's PR is going through review. Its line below shows its progress |
-| `increment N: turn slots full`              | Waiting for a free turn slot (`maxConcurrentTurns`)                         |
-| `ready for review`                          | Every increment merged. The plan PR is open for the operator                |
-| `paused: escalated`, `blocked` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses)         |
+| Plan state                                  | Meaning                                                                                  |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `started` or `resumed`                      | Waiting for the next sweep                                                               |
+| `increment N: implementer running`          | An Implementer is opening increment N's PR                                               |
+| `increment N: increment PR open`            | Increment N's PR is going through review. Its line below shows its progress              |
+| `increment N: turn slots full in ENV`       | Waiting for a free turn slot in the Implementer's environment ENV (`maxConcurrentTurns`) |
+| `ready for review`                          | Every increment merged. The plan PR is open for the operator                             |
+| `paused: escalated`, `blocked` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses)                      |
 
 An issue run's state is one of these until its PR is open. Then the run leaves the list, and the PR has its own line:
 
@@ -184,7 +223,7 @@ An issue run's state is one of these until its PR is open. Then the run leaves t
 | ------------------------------------------- | ------------------------------------------------------------------- |
 | `started` or `resumed`                      | Waiting for the next sweep                                          |
 | `implementer running`                       | An Implementer is opening the issue's PR                            |
-| `turn slots full`                           | Waiting for a free turn slot                                        |
+| `turn slots full in ENV`                    | Waiting for a free turn slot in ENV                                 |
 | `paused: blocked`, `escalated` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses) |
 
 A PR's state is one of:
@@ -193,14 +232,14 @@ A PR's state is one of:
 | -------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `new` or `resumed`                                       | Waiting for the next sweep                                                      |
 | `reviewer running` or `implementer running`              | A turn is running                                                               |
-| `turn slots full`                                        | Waiting for a free turn slot                                                    |
+| `turn slots full in ENV`                                 | Waiting for a free turn slot in ENV                                             |
 | `draft`                                                  | Waiting until the PR is marked ready                                            |
 | `ready`                                                  | Clean review and no failed checks. Waiting for the operator to merge            |
 | `merged`                                                 | An increment PR merged into its plan branch                                     |
 | `merge refused: …`                                       | GitHub refused the merge, often for required checks. The next sweep tries again |
 | `paused: escalated`, `allowance`, `blocked` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses)             |
 
-A failed or timed-out turn is retried on the next sweep, up to `maxAttempts` times. The state and last turn show the latest attempt. Use `status --json` to see every turn, with its role, reason, attempt, outcome, the engineer's summary and error.
+A failed or timed-out turn is retried on the next sweep, up to `maxAttempts` times. The state and last turn show the latest attempt. Use `status --json` to see every turn, with its role, engineer, reason, attempt, outcome, the engineer's summary and error.
 
 ## When work pauses
 
@@ -219,10 +258,10 @@ To end work instead of resuming it, close an opt-in PR or remove its `switchyard
 
 ## Direct notifications
 
-Switchyard sends each pause and each of the [other notices](#other-notices) to `notifyUrl`. Set `"notifications": false` in the dispatcher configuration and restart the service to turn this off. Comments on PRs stay the same, so GitHub still tells you about PRs that need you. A paused plan, a paused issue run without a PR, and low disk space on the engineer VM have no PR to comment on, so check `switchyard status` for them. After you turn notifications on again, the next sweep sends those for pauses and notices that still apply.
+Switchyard sends each pause and each of the [other notices](#other-notices) through the channel that `notifications` names: exe.dev, Telegram or Slack. Each message gives the headline, the local time, the repository and PR or plan, and a link to it. A failed delivery is tried again on the next sweep. `switchyard notify` sends a test message. [Setting up Switchyard](setup.md#notification-channels) says how to set up each channel. Set `"notifications": false` in the dispatcher configuration and restart the service to turn this off. Comments on PRs stay the same, so GitHub still tells you about PRs that need you. A paused plan, a paused issue run without a PR, and low disk space in an environment have no PR to comment on, so check `switchyard status` for them. After you turn notifications on again, the next sweep sends those for pauses and notices that still apply.
 
 ## Other notices
 
 - **Plan ready for review:** every increment merged into the plan branch, and Switchyard opened a PR from it to the default branch. That PR is reviewed like any other and gathers the engineers' notes for the operator in its description. Review and test the plan, and merge it when you're satisfied. Switchyard never merges it. The plan ends when that PR closes.
 - **Ready to merge:** an opt-in PR, such as one from an issue run, has a clean engineer review and no failed checks. Review it and merge it when you're satisfied.
-- **Engineer VM disk space low:** free disk on the engineer VM fell below `minFreeDiskGiB`. Free space there, or lower `retentionDays`.
+- **Environment NAME disk space low:** free disk on that environment's engineer VM fell below its `minFreeDiskGiB`. Free space there, or lower its `retentionDays`.

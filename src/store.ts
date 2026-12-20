@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import type { EngineerChoice } from "./config.ts";
 import type { EngineerResult, Role } from "./engineers.ts";
 import type { Pause, Turn, TurnState } from "./decide.ts";
 import type { OpenPullRequest, RateLimit } from "./github.ts";
@@ -7,7 +8,7 @@ import type { Reason } from "./prompts.ts";
 
 export type RepositoryRecord = { repository: string; sweptAt: string | null; error: string | null };
 
-/** The last retention run on the engineer VM. */
+/** The last retention run in an environment. */
 export type Housekeeping = {
   ranAt: string | null;
   directories: number;
@@ -67,6 +68,8 @@ export type Plan = {
   commentedAt: string | null;
   /** Turns up to this ID belong to before the plan was last resumed. */
   resumedAfter: number;
+  /** The engineers chosen for the plan's increment PRs and plan PR. */
+  engineers: EngineerChoice;
 };
 
 /** An issue run: an Implementer turn opens a PR for the issue, which then is an ordinary labeled PR. */
@@ -88,6 +91,8 @@ export type IssueRun = {
   notifiedAt: string | null;
   /** Turns up to this ID belong to before the run was last continued. */
   resumedAfter: number;
+  /** The engineers chosen for the run and its PR. */
+  engineers: EngineerChoice;
 };
 
 export type TurnRecord = Turn & {
@@ -100,6 +105,13 @@ export type TurnRecord = Turn & {
   plan: string | null;
   increment: number | null;
   startedAt: string;
+  /** The name of the configured engineer that ran the turn. */
+  engineer: string;
+  /**
+   * The environment the turn ran in, or null for a turn that failed before it started because
+   * its engineer is no longer configured.
+   */
+  environment: string | null;
   session: string | null;
   block: string | null;
   error: string | null;
@@ -109,7 +121,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 6;
+const schemaVersion = 9;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -185,6 +197,8 @@ export class Store {
         commented_at TEXT,
         resumed_after INTEGER NOT NULL,
         started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        reviewer TEXT,
+        implementer TEXT,
         PRIMARY KEY (repository, branch)
       );
       CREATE TABLE IF NOT EXISTS issues (
@@ -198,6 +212,8 @@ export class Store {
         notice_at TEXT,
         notified_at TEXT,
         resumed_after INTEGER NOT NULL,
+        reviewer TEXT,
+        implementer TEXT,
         PRIMARY KEY (repository, number)
       );
       CREATE TABLE IF NOT EXISTS turns (
@@ -207,6 +223,8 @@ export class Store {
         plan TEXT,
         increment INTEGER,
         role TEXT NOT NULL,
+        engineer TEXT NOT NULL,
+        environment TEXT,
         reason TEXT NOT NULL,
         attempt INTEGER NOT NULL,
         head_sha TEXT,
@@ -220,7 +238,7 @@ export class Store {
         error TEXT
       );
       CREATE TABLE IF NOT EXISTS housekeeping (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
+        environment TEXT PRIMARY KEY,
         ran_at TEXT,
         directories INTEGER NOT NULL DEFAULT 0,
         session_records INTEGER NOT NULL DEFAULT 0,
@@ -316,9 +334,10 @@ export class Store {
     return row ? { limit: row.rate_limit, remaining: row.remaining, resetAt: row.reset_at } : null;
   }
 
-  housekeeping(): Housekeeping | null {
-    const row = this.#db.prepare("SELECT * FROM housekeeping").get() as
-      Record<string, string | number | null> | undefined;
+  housekeeping(environment: string): Housekeeping | null {
+    const row = this.#db
+      .prepare("SELECT * FROM housekeeping WHERE environment = ?")
+      .get(environment) as Record<string, string | number | null> | undefined;
     if (row === undefined) return null;
     return {
       ranAt: row.ran_at as string | null,
@@ -330,34 +349,40 @@ export class Store {
     };
   }
 
-  recordHousekeeping(run: { directories: number; sessionRecords: number }) {
+  recordHousekeeping(environment: string, run: { directories: number; sessionRecords: number }) {
     this.#db
       .prepare(
-        `INSERT INTO housekeeping (id, ran_at, directories, session_records) VALUES (1, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET ran_at = excluded.ran_at,
+        `INSERT INTO housekeeping (environment, ran_at, directories, session_records)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (environment) DO UPDATE SET ran_at = excluded.ran_at,
            directories = excluded.directories, session_records = excluded.session_records,
            error = NULL, failed_at = NULL`,
       )
-      .run(new Date().toISOString(), run.directories, run.sessionRecords);
+      .run(environment, new Date().toISOString(), run.directories, run.sessionRecords);
   }
 
-  recordHousekeepingError(message: string) {
+  recordHousekeepingError(environment: string, message: string) {
     this.#db
       .prepare(
-        `INSERT INTO housekeeping (id, error, failed_at) VALUES (1, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET error = excluded.error, failed_at = excluded.failed_at`,
+        `INSERT INTO housekeeping (environment, error, failed_at) VALUES (?, ?, ?)
+         ON CONFLICT (environment) DO UPDATE SET error = excluded.error,
+           failed_at = excluded.failed_at`,
       )
-      .run(message, new Date().toISOString());
+      .run(environment, message, new Date().toISOString());
   }
 
-  /** Records when the operator was told that free disk is low, or null once it isn't. */
-  markLowDiskNotified(at: string | null) {
+  /**
+   * Records when the operator was told that an environment's free disk is low, or null once it
+   * isn't.
+   */
+  markLowDiskNotified(environment: string, at: string | null) {
     this.#db
       .prepare(
-        `INSERT INTO housekeeping (id, low_disk_notified_at) VALUES (1, ?)
-         ON CONFLICT (id) DO UPDATE SET low_disk_notified_at = excluded.low_disk_notified_at`,
+        `INSERT INTO housekeeping (environment, low_disk_notified_at) VALUES (?, ?)
+         ON CONFLICT (environment) DO UPDATE SET
+           low_disk_notified_at = excluded.low_disk_notified_at`,
       )
-      .run(at);
+      .run(environment, at);
   }
 
   workflows(repository?: string): Workflow[] {
@@ -469,14 +494,38 @@ export class Store {
     path: string;
     url: string;
     defaultBranch: string;
+    engineers: EngineerChoice;
   }): boolean {
     const { changes } = this.#db
       .prepare(
-        `INSERT INTO plans (repository, branch, path, url, default_branch, resumed_after)
-         VALUES (?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
+        `INSERT INTO plans (repository, branch, path, url, default_branch, reviewer, implementer,
+           resumed_after)
+         VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
          ON CONFLICT (repository, branch) DO NOTHING`,
       )
-      .run(plan.repository, plan.branch, plan.path, plan.url, plan.defaultBranch);
+      .run(
+        plan.repository,
+        plan.branch,
+        plan.path,
+        plan.url,
+        plan.defaultBranch,
+        plan.engineers.reviewer,
+        plan.engineers.implementer,
+      );
+    return changes > 0;
+  }
+
+  /**
+   * Changes the engineers chosen for a plan's later turns. A role chosen as null keeps its earlier
+   * choice. False if there's no such plan.
+   */
+  chooseEngineersForPlan(repository: string, branch: string, choice: EngineerChoice): boolean {
+    const { changes } = this.#db
+      .prepare(
+        `UPDATE plans SET reviewer = coalesce(?, reviewer), implementer = coalesce(?, implementer)
+         WHERE repository = ? AND branch = ?`,
+      )
+      .run(choice.reviewer, choice.implementer, repository, branch);
     return changes > 0;
   }
 
@@ -504,6 +553,10 @@ export class Store {
       notifiedAt: row.notified_at as string | null,
       commentedAt: row.commented_at as string | null,
       resumedAfter: row.resumed_after as number,
+      engineers: {
+        reviewer: row.reviewer as string | null,
+        implementer: row.implementer as string | null,
+      },
     }));
   }
 
@@ -597,14 +650,42 @@ export class Store {
   }
 
   /** Records an issue run as started. False if the issue already has a run. */
-  startIssue(issue: { repository: string; number: number; url: string; defaultBranch: string }) {
+  startIssue(issue: {
+    repository: string;
+    number: number;
+    url: string;
+    defaultBranch: string;
+    engineers: EngineerChoice;
+  }) {
     const { changes } = this.#db
       .prepare(
-        `INSERT INTO issues (repository, number, url, default_branch, resumed_after)
-         VALUES (?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
+        `INSERT INTO issues (repository, number, url, default_branch, reviewer, implementer,
+           resumed_after)
+         VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
          ON CONFLICT (repository, number) DO NOTHING`,
       )
-      .run(issue.repository, issue.number, issue.url, issue.defaultBranch);
+      .run(
+        issue.repository,
+        issue.number,
+        issue.url,
+        issue.defaultBranch,
+        issue.engineers.reviewer,
+        issue.engineers.implementer,
+      );
+    return changes > 0;
+  }
+
+  /**
+   * Changes the engineers chosen for an issue run's later turns. A role chosen as null keeps its
+   * earlier choice. False if there's no such run.
+   */
+  chooseEngineersForIssue(repository: string, number: number, choice: EngineerChoice): boolean {
+    const { changes } = this.#db
+      .prepare(
+        `UPDATE issues SET reviewer = coalesce(?, reviewer), implementer = coalesce(?, implementer)
+         WHERE repository = ? AND number = ?`,
+      )
+      .run(choice.reviewer, choice.implementer, repository, number);
     return changes > 0;
   }
 
@@ -627,6 +708,10 @@ export class Store {
       noticeAt: row.notice_at as string | null,
       notifiedAt: row.notified_at as string | null,
       resumedAfter: row.resumed_after as number,
+      engineers: {
+        reviewer: row.reviewer as string | null,
+        implementer: row.implementer as string | null,
+      },
     }));
   }
 
@@ -692,6 +777,8 @@ export class Store {
     plan: string | null;
     increment: number | null;
     role: Role;
+    engineer: string;
+    environment: string | null;
     reason: Reason;
     attempt: number;
     headSha: string | null;
@@ -700,9 +787,9 @@ export class Store {
   }): number {
     const inserted = this.#db
       .prepare(
-        `INSERT INTO turns (repository, number, plan, increment, role, reason, attempt, head_sha,
-           state, started_at, deadline)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+        `INSERT INTO turns (repository, number, plan, increment, role, engineer, environment,
+           reason, attempt, head_sha, state, started_at, deadline)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
       )
       .run(
         turn.repository,
@@ -710,6 +797,8 @@ export class Store {
         turn.plan,
         turn.increment,
         turn.role,
+        turn.engineer,
+        turn.environment,
         turn.reason,
         turn.attempt,
         turn.headSha,
@@ -760,6 +849,8 @@ export class Store {
         increment: row.increment as number | null,
         startedAt: row.started_at as string,
         role: row.role as Role,
+        engineer: row.engineer as string,
+        environment: row.environment as string | null,
         reason: row.reason as Reason,
         attempt: row.attempt as number,
         headSha: row.head_sha as string | null,

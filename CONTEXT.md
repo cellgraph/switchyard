@@ -8,6 +8,8 @@ This document records current product direction and scope. Architecture rational
 
 **Engineer:** a coding CLI, such as Claude Code, Codex or OpenCode, that takes a turn as Reviewer or Implementer, and the VM it runs on, the engineer VM.
 
+**Environment:** a named engineer VM that turns run on, with its own turn limit. Each engineer runs in one.
+
 **Chief:** the coding assistant that the operator names as chief in an interactive session. It prepares and hands off work, as [Issue runs](#issue-runs) describes.
 
 ADRs in `docs/adr/` and plans 001–011 predate these names and use older words for all three.

@@ -28,9 +28,8 @@ const base: Situation = {
   turns: [],
   review: null,
   checksFailed: null,
-  runningTurns: 0,
+  full: { reviewer: null, implementer: null },
   limits: {
-    maxConcurrentTurns: 2,
     maxAttempts: 3,
     maxReviews: 3,
     maxRevisions: 2,
@@ -225,9 +224,26 @@ const cases: [string, Partial<Situation>, Action][] = [
 
   // Capacity
   [
-    "full turn slots hold back a dispatch",
-    { runningTurns: 2 },
-    { kind: "wait", why: "turn slots full" },
+    "a full environment holds back a dispatch to its engineer",
+    { full: { reviewer: "fast", implementer: null } },
+    { kind: "wait", why: "turn slots full in fast" },
+  ],
+  [
+    "a full environment doesn't hold back a turn whose engineer runs in another",
+    {
+      turns: [reviewed],
+      review: { outcome: "findings", turnId: reviewed.id },
+      full: { reviewer: "fast", implementer: null },
+    },
+    dispatch("implementer", "findings"),
+  ],
+  [
+    "a retry waits for its engineer's environment",
+    {
+      turns: [turn({ state: "failed", outcome: null })],
+      full: { reviewer: "fast", implementer: null },
+    },
+    { kind: "wait", why: "turn slots full in fast" },
   ],
 ];
 
@@ -244,7 +260,7 @@ const plan: PlanSituation = {
   incrementPr: false,
   turns: [],
   hasIncrement: null,
-  runningTurns: 0,
+  full: base.full,
   limits: base.limits,
 };
 
@@ -270,9 +286,14 @@ const planCases: [string, Partial<PlanSituation>, PlanAction][] = [
     startIncrement(),
   ],
   [
-    "full turn slots hold back the start",
-    { hasIncrement: true, runningTurns: 2 },
-    { kind: "wait", why: "turn slots full" },
+    "a full environment holds back the start",
+    { hasIncrement: true, full: { reviewer: null, implementer: "fast" } },
+    { kind: "wait", why: "turn slots full in fast" },
+  ],
+  [
+    "a full environment for another role doesn't hold back the start",
+    { hasIncrement: true, full: { reviewer: "fast", implementer: null } },
+    startIncrement(),
   ],
   ["after the last increment, the plan finishes", { hasIncrement: false }, { kind: "finish" }],
   [
@@ -341,7 +362,7 @@ const issue: IssueSituation = {
   paused: false,
   pr: false,
   turns: [],
-  runningTurns: 0,
+  full: base.full,
   limits: base.limits,
 };
 
@@ -358,9 +379,9 @@ const openPr = (attempt = 1): IssueAction => ({
 const issueCases: [string, Partial<IssueSituation>, IssueAction][] = [
   ["a new run starts with an Implementer turn", {}, openPr()],
   [
-    "full turn slots hold back the start",
-    { runningTurns: 2 },
-    { kind: "wait", why: "turn slots full" },
+    "a full environment holds back the start",
+    { full: { reviewer: null, implementer: "fast" } },
+    { kind: "wait", why: "turn slots full in fast" },
   ],
   [
     "a running turn is left alone before its deadline",
