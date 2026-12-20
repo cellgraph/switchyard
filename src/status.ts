@@ -35,47 +35,24 @@ export function status(
     engineerDisk,
     retentionDays: config.retentionDays,
     housekeeping: store.housekeeping(),
-    repositories: config.repositories.map((name) => ({
-      ...store.repository(name),
-      plans: store.plans(name).map((plan) => ({
-        path: plan.path,
-        branch: plan.branch,
-        increment: plan.increment,
-        incrementPr: plan.incrementPr,
-        pr: plan.pr,
-        state: plan.state,
-        notice: plan.notice,
-        notifiedAt: plan.notifiedAt,
-        /** The chosen engineers that differ from the defaults, or "". */
-        engineers: choiceText(config, plan.engineers),
-        commentedAt: plan.commentedAt,
-        turns: store
-          .planTurns(plan)
-          .map(({ id, role, engineer, reason, attempt, state, outcome, summary, error }) => ({
-            id,
-            role,
-            engineer,
-            reason,
-            attempt,
-            state,
-            outcome,
-            summary,
-            error,
-          })),
-      })),
-      // A run whose PR is open shows as that PR's workflow.
-      issues: store
-        .issues(name)
-        .filter((issue) => issue.pr === null)
-        .map((issue) => ({
-          number: issue.number,
-          url: issue.url,
-          state: issue.state,
-          notice: issue.notice,
-          notifiedAt: issue.notifiedAt,
-          engineers: choiceText(config, issue.engineers),
+    repositories: config.repositories.map((name) => {
+      const issues = store.issues(name);
+      return {
+        ...store.repository(name),
+        plans: store.plans(name).map((plan) => ({
+          path: plan.path,
+          branch: plan.branch,
+          increment: plan.increment,
+          incrementPr: plan.incrementPr,
+          pr: plan.pr,
+          state: plan.state,
+          notice: plan.notice,
+          notifiedAt: plan.notifiedAt,
+          /** The chosen engineers that differ from the defaults, or "". */
+          engineers: choiceText(config, plan.engineers),
+          commentedAt: plan.commentedAt,
           turns: store
-            .issueTurns(issue)
+            .planTurns(plan)
             .map(({ id, role, engineer, reason, attempt, state, outcome, summary, error }) => ({
               id,
               role,
@@ -88,44 +65,80 @@ export function status(
               error,
             })),
         })),
-      workflows: store.workflows(name).map((workflow) => ({
-        number: workflow.number,
-        url: workflow.url,
-        headSha: workflow.headSha,
-        draft: workflow.draft,
-        state: workflow.state,
-        notice: workflow.notice,
-        notifiedAt: workflow.notifiedAt,
-        commentedAt: workflow.commentedAt,
-        // The issue line is gone once its run's PR is open, so the PR shows the run's engineers.
-        engineers: choiceText(
-          config,
-          store.issues(name).find((issue) => issue.pr === workflow.number)?.engineers ?? {
-            reviewer: null,
-            implementer: null,
-          },
-        ),
-        turns: store
-          .turns(workflow)
-          .map(
-            ({ id, role, engineer, reason, attempt, headSha, state, outcome, summary, error }) => ({
-              id,
-              role,
-              engineer,
-              reason,
-              attempt,
-              headSha,
-              state,
-              outcome,
-              summary,
-              error,
-            }),
+        // A run whose PR is open shows as that PR's workflow.
+        issues: issues
+          .filter((issue) => issue.pr === null)
+          .map((issue) => ({
+            number: issue.number,
+            url: issue.url,
+            state: issue.state,
+            notice: issue.notice,
+            notifiedAt: issue.notifiedAt,
+            engineers: choiceText(config, issue.engineers),
+            turns: store
+              .issueTurns(issue)
+              .map(({ id, role, engineer, reason, attempt, state, outcome, summary, error }) => ({
+                id,
+                role,
+                engineer,
+                reason,
+                attempt,
+                state,
+                outcome,
+                summary,
+                error,
+              })),
+          })),
+        workflows: store.workflows(name).map((workflow) => ({
+          number: workflow.number,
+          url: workflow.url,
+          headSha: workflow.headSha,
+          draft: workflow.draft,
+          state: workflow.state,
+          notice: workflow.notice,
+          notifiedAt: workflow.notifiedAt,
+          commentedAt: workflow.commentedAt,
+          // The issue line is gone once its run's PR is open, so the PR shows the run's engineers.
+          engineers: choiceText(
+            config,
+            issues.find((issue) => issue.pr === workflow.number)?.engineers ?? {
+              reviewer: null,
+              implementer: null,
+            },
           ),
-        running: running
-          .filter((turn) => turn.repository === name && turn.number === workflow.number)
-          .map(({ id, session }) => ({ id, session })),
-      })),
-    })),
+          turns: store
+            .turns(workflow)
+            .map(
+              ({
+                id,
+                role,
+                engineer,
+                reason,
+                attempt,
+                headSha,
+                state,
+                outcome,
+                summary,
+                error,
+              }) => ({
+                id,
+                role,
+                engineer,
+                reason,
+                attempt,
+                headSha,
+                state,
+                outcome,
+                summary,
+                error,
+              }),
+            ),
+          running: running
+            .filter((turn) => turn.repository === name && turn.number === workflow.number)
+            .map(({ id, session }) => ({ id, session })),
+        })),
+      };
+    }),
   };
 }
 
