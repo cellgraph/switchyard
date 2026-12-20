@@ -19,7 +19,7 @@ Don't move or delete a pushed tag. Cut a new release instead.
 
 What changes for an operator upgrading to the next release. When you cut it, title this section's entry with its tag.
 
-### Next release
+### v0.7.0
 
 **Named engineers.** `engineers` in the configuration maps names to engineers, and `reviewer` and `implementer` each name one. A configuration in the earlier form is refused. To convert one, move each role's engineer into `engineers` under a name of your choice, and set the role to that name:
 
