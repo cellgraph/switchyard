@@ -6,7 +6,7 @@ describe("statusText", () => {
     const text = statusText({
       release: { release: "v0.2.0", commit: "0123456789abcdef0123456789abcdef01234567" },
       pins: { rex: "1.0.1-preview.1", claudeCode: "2.1.335", codex: "0.173.0", opencode: "2.4.3" },
-      agentVersions: {
+      engineerVersions: {
         rex: "1.0.1-preview.1",
         claudeCode: "2.1.300",
         codex: "0.173.0",
@@ -14,7 +14,7 @@ describe("statusText", () => {
       },
       timeZone: "America/Chicago",
       rateLimit: { limit: 5000, remaining: 4900, resetAt: "2026-12-05T21:00:00Z" },
-      agentDisk: { freeBytes: 20 * 1024 ** 3 },
+      engineerDisk: { freeBytes: 20 * 1024 ** 3 },
       retentionDays: 14,
       housekeeping: {
         ranAt: "2026-07-04T02:05:00Z",
@@ -65,7 +65,7 @@ describe("statusText", () => {
       "  issue #120: paused: blocked\n    blocked: The issue doesn't say which API version to target.",
     );
     expect(text).toContain(
-      "Agent VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.300, Codex 0.173.0, " +
+      "Engineer VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.300, Codex 0.173.0, " +
         "OpenCode 2.4.3 — differ " +
         "from the release's pins: Claude Code 2.1.300 (pinned 2.1.335). Re-provision it",
     );

@@ -1,7 +1,7 @@
 import type { Config } from "./config.ts";
 import { localTime } from "./notify.ts";
 import {
-  type AgentVersions,
+  type EngineerVersions,
   type Release,
   type Versions,
   versionDifferences,
@@ -9,26 +9,30 @@ import {
 } from "./release.ts";
 import type { Store } from "./store.ts";
 
-/** The agent VM's free disk, or why it couldn't be measured. */
-export type AgentDisk = { freeBytes: number } | { error: string };
+/** The engineer VM's free disk, or why it couldn't be measured. */
+export type EngineerDisk = { freeBytes: number } | { error: string };
 
-/** The deployed release, its pins, and the versions the agent VM runs. */
-export type Deployment = { release: Release | null; pins: Versions; agentVersions: AgentVersions };
+/** The deployed release, its pins, and the versions the engineer VM runs. */
+export type Deployment = {
+  release: Release | null;
+  pins: Versions;
+  engineerVersions: EngineerVersions;
+};
 
 export function status(
   config: Config,
   store: Store,
-  agentDisk: AgentDisk,
-  { release, pins, agentVersions }: Deployment,
+  engineerDisk: EngineerDisk,
+  { release, pins, engineerVersions }: Deployment,
 ) {
   const running = store.runningTurns();
   return {
     release,
     pins,
-    agentVersions,
+    engineerVersions,
     timeZone: config.timeZone,
     rateLimit: store.rateLimit(),
-    agentDisk,
+    engineerDisk,
     retentionDays: config.retentionDays,
     housekeeping: store.housekeeping(),
     repositories: config.repositories.map((name) => ({
@@ -122,16 +126,16 @@ export function statusText(report: ReturnType<typeof status>): string {
     lines.push(`GitHub API: ${remaining} of ${limit} requests left until ${at(resetAt)}`);
   }
   lines.push(
-    "freeBytes" in report.agentDisk
-      ? `Agent VM: ${(report.agentDisk.freeBytes / 1024 ** 3).toFixed(1)} GiB free`
-      : `Agent VM: free disk unknown: ${report.agentDisk.error}`,
+    "freeBytes" in report.engineerDisk
+      ? `Engineer VM: ${(report.engineerDisk.freeBytes / 1024 ** 3).toFixed(1)} GiB free`
+      : `Engineer VM: free disk unknown: ${report.engineerDisk.error}`,
   );
-  if ("error" in report.agentVersions) {
-    lines.push(`Agent VM versions unknown: ${report.agentVersions.error}`);
+  if ("error" in report.engineerVersions) {
+    lines.push(`Engineer VM versions unknown: ${report.engineerVersions.error}`);
   } else {
-    const differences = versionDifferences(report.agentVersions, report.pins);
+    const differences = versionDifferences(report.engineerVersions, report.pins);
     lines.push(
-      `Agent VM versions: ${versionsText(report.agentVersions)}` +
+      `Engineer VM versions: ${versionsText(report.engineerVersions)}` +
         (differences.length === 0
           ? ""
           : ` — differ from the release's pins: ${differences.join(", ")}. Re-provision it`),

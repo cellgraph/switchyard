@@ -40,49 +40,49 @@ describe("checkProblems", () => {
   it.each([
     {
       name: "passes when everything matches",
-      report: { release: deployed, agentVersions: pins, repositories: [read] },
+      report: { release: deployed, engineerVersions: pins, repositories: [read] },
       problems: [],
     },
     {
       name: "fails on another release",
       report: {
         release: { ...deployed, release: "v0.1.0" },
-        agentVersions: pins,
+        engineerVersions: pins,
         repositories: [read],
       },
-      problems: ["The controller runs v0.1.0 (0123456789ab), not v0.2.0"],
+      problems: ["The dispatcher runs v0.1.0 (0123456789ab), not v0.2.0"],
     },
     {
       name: "fails without a release record",
-      report: { release: null, agentVersions: pins, repositories: [read] },
-      problems: ["The controller has no release record. Deploy v0.2.0 with scripts/deploy"],
+      report: { release: null, engineerVersions: pins, repositories: [read] },
+      problems: ["The dispatcher has no release record. Deploy v0.2.0 with scripts/deploy"],
     },
     {
       name: "fails when a repository can't be read",
       report: {
         release: deployed,
-        agentVersions: pins,
+        engineerVersions: pins,
         repositories: [read, { repository: "cellgraph/other", error: "GitHub returned 404" }],
       },
       problems: ["Couldn't read cellgraph/other: GitHub returned 404"],
     },
     {
-      name: "fails when the agent VM can't be reached",
-      report: { release: deployed, agentVersions: { error: "timeout" }, repositories: [read] },
-      problems: ["Couldn't reach the agent VM through Rex: timeout"],
+      name: "fails when the engineer VM can't be reached",
+      report: { release: deployed, engineerVersions: { error: "timeout" }, repositories: [read] },
+      problems: ["Couldn't reach the engineer VM through Rex: timeout"],
     },
     {
-      name: "fails and says to re-provision when the agent VM's versions differ",
+      name: "fails and says to re-provision when the engineer VM's versions differ",
       report: {
         release: deployed,
-        agentVersions: { ...pins, rex: "1.0.0-preview.3", codex: "", opencode: "2.4.2" },
+        engineerVersions: { ...pins, rex: "1.0.0-preview.3", codex: "", opencode: "2.4.2" },
         repositories: [read],
       },
       problems: [
-        "The agent VM's versions differ from the release's pins: Rex 1.0.0-preview.3 " +
+        "The engineer VM's versions differ from the release's pins: Rex 1.0.0-preview.3 " +
           "(pinned 1.0.1-preview.1), Codex missing (pinned 0.173.0), OpenCode 2.4.2 (pinned " +
           "2.4.3). Re-provision it with " +
-          "scripts/provision-agent from a checkout of v0.2.0",
+          "scripts/provision-engineer from a checkout of v0.2.0",
       ],
     },
   ])("$name", ({ report, problems }) => {

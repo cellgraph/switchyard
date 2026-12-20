@@ -1,4 +1,4 @@
-import type { AgentResult, Role } from "./agents.ts";
+import type { EngineerResult, Role } from "./engineers.ts";
 import type { OpenPullRequest } from "./github.ts";
 import type { Reason } from "./prompts.ts";
 
@@ -13,7 +13,7 @@ export type Turn = {
   headSha: string | null;
   state: TurnState;
   deadline: string;
-  outcome: AgentResult["outcome"] | null;
+  outcome: EngineerResult["outcome"] | null;
 };
 
 export type Pause = "escalated" | "allowance" | "retries" | "blocked";
@@ -33,7 +33,7 @@ export type Situation = {
   paused: boolean;
   /** The workflow's turns since it started or was last resumed, oldest first. */
   turns: Turn[];
-  /** The latest verified agent review of the current head. */
+  /** The latest verified engineer review of the current head. */
   review: { outcome: "clean" | "findings"; turnId: number } | null;
   /** Whether any check on the current head failed, or null until it's read. */
   checksFailed: boolean | null;

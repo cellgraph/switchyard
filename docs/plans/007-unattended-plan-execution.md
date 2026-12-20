@@ -44,7 +44,7 @@ This plan is a rewrite of the controller, done outside Switchyard with the contr
 **Done when:**
 
 - `plan start OWNER/REPO docs/plans/NNN.md` creates `plan/NNN-…` from the default branch and starts increment 1.
-- Increment PRs target the plan branch. Switchyard merges each one after a clean review of its head, then starts the next increment. GitHub enforces the repository's own rules, such as required checks ([ADR-0009](../adr/0009-controller-writes-and-repository-rules.md)).
+- Increment PRs target the plan branch. Switchyard merges each one after a clean review of its head, then starts the next increment. GitHub enforces the repository's own rules, such as required checks ([ADR-0009](../adr/0009-dispatcher-writes-and-repository-rules.md)).
 - In a repository without CI, an increment PR still merges after a clean review.
 - Each increment reads its scope from the plan file on the default branch when it starts.
 - After the last increment, Switchyard opens the plan-branch PR to the default branch and notifies the operator.

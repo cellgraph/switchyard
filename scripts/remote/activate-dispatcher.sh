@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs as root on the controller VM after the release and config are copied.
-# Usage: activate-controller.sh COMMIT_SHA RELEASE
+# Runs as root on the dispatcher VM after the release and config are copied.
+# Usage: activate-dispatcher.sh COMMIT_SHA RELEASE
 set -euo pipefail
 sha=$1 name=$2
 root=/opt/switchyard
@@ -14,7 +14,7 @@ if [[ -d $release.staged ]]; then
   mv "$release.staged" "$release"
 fi
 [[ -f $release/src/main.ts ]] || { echo "Release $sha is not staged" >&2; exit 1; }
-# status and check report the release the controller runs from this file.
+# status and check report the release the dispatcher runs from this file.
 printf '{"release": "%s", "commit": "%s"}\n' "$name" "$sha" >"$release/release.json"
 
 id switchyard >/dev/null 2>&1 ||
@@ -22,7 +22,7 @@ id switchyard >/dev/null 2>&1 ||
 
 cat >/etc/systemd/system/switchyard.service <<UNIT
 [Unit]
-Description=Switchyard controller
+Description=Switchyard dispatcher
 Wants=network-online.target
 After=network-online.target
 
@@ -46,11 +46,11 @@ WRAPPER
 chmod 0755 /usr/local/bin/switchyard
 
 install -d -o switchyard -g switchyard -m 0755 /var/lib/switchyard
-# Rex reaches the agent VM over SSH with this key. The environment authorizes it there.
+# Rex reaches the engineer VM over SSH with this key. The environment authorizes it there.
 key=/var/lib/switchyard/.ssh/id_ed25519
 install -d -o switchyard -g switchyard -m 0700 /var/lib/switchyard/.ssh
-[[ -f $key ]] || sudo -u switchyard ssh-keygen -q -t ed25519 -N '' -C switchyard-controller -f "$key"
-echo "Controller SSH key: $(cat "$key.pub")"
+[[ -f $key ]] || sudo -u switchyard ssh-keygen -q -t ed25519 -N '' -C switchyard-dispatcher -f "$key"
+echo "Dispatcher SSH key: $(cat "$key.pub")"
 ln -sfn "$release" "$root/current.next"
 mv -T "$root/current.next" "$root/current"
 systemctl daemon-reload

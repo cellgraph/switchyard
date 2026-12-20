@@ -8,7 +8,7 @@ Switchyard is an open-source project. Before proposing implementation changes, r
 2. Make a focused change, tested according to the [testing guide](docs/testing.md).
 3. Run `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, and `pnpm test`.
 4. Use a semantic commit message and open a pull request to `main`.
-5. Allow independent agent review and CI to complete, and resolve blocking findings. [Review guidance](docs/reviews.md)
+5. Allow independent engineer review and CI to complete, and resolve blocking findings. [Review guidance](docs/reviews.md)
 
 Pull requests are required for merging. Independent review does not require repository-owner approval on every pull request. Do not weaken repository security settings to make automation pass. No contribution author or automation merges into `main`. Switchyard may merge increment PRs into plan branches.
 

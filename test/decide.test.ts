@@ -115,9 +115,9 @@ const cases: [string, Partial<Situation>, Action][] = [
     dispatch("reviewer", "review"),
   ],
 
-  // Agent reports
+  // Engineer reports
   [
-    "a blocked agent pauses the workflow",
+    "a blocked engineer pauses the workflow",
     { turns: [turn({ outcome: "blocked" })] },
     { kind: "pause", pause: "blocked" },
   ],

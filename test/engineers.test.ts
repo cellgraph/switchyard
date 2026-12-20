@@ -8,9 +8,9 @@ import {
   resultSchema,
   turnCommand,
   turnPrompt,
-} from "../src/agents.ts";
+} from "../src/engineers.ts";
 
-// Real output from the pinned CLIs on the agent VM, run with each role's result schema.
+// Real output from the pinned CLIs on the engineer VM, run with each role's result schema.
 // claude-ok.out keeps the stray fragment Claude Code wrote after its JSON line. opencode-ok.out
 // ran a tool before its final message, and opencode-err.out asked for a model OpenCode lacks.
 const output = (name: string) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), "utf8");

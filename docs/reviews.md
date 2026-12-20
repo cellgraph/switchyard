@@ -17,10 +17,10 @@ Prefer simple, coherent invariants that cover related cases. Add special-case pr
 
 Judge findings against how Switchyard actually runs:
 
-- one controller process
+- one dispatcher process
 - one operator
 - trusted hosts
-- duplicate agent work is acceptable
+- duplicate engineer work is acceptable
 - reconciliation after restart, and retrying a turn, are the recovery mechanisms
 
 Normal operation is the expected path plus ordinary retries and restarts. These are not normal operation unless they have been observed in practice:
@@ -60,7 +60,7 @@ Unneeded mechanism is a blocking finding. This includes new states, flags, table
 
 ### Notes for the operator
 
-Agents have no access to a repository's infrastructure, such as cloud accounts, databases and deployments. Concerns about deployment, configuration, tooling, migration or operations go to the operator as notes, under a `## Notes for the operator` heading: the Implementer's in the PR description, the Reviewer's in the review body. They aren't handled in code, and they don't block. When a plan finishes, the plan PR's description gathers the notes from its increment PRs.
+Engineers have no access to a repository's infrastructure, such as cloud accounts, databases and deployments. Concerns about deployment, configuration, tooling, migration or operations go to the operator as notes, under a `## Notes for the operator` heading: the Implementer's in the PR description, the Reviewer's in the review body. They aren't handled in code, and they don't block. When a plan finishes, the plan PR's description gathers the notes from its increment PRs.
 
 ### Implementer responsibilities
 

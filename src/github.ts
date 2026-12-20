@@ -33,7 +33,7 @@ export type MergedPullRequest = { number: number; body: string; mergedAt: string
 export type RateLimit = { limit: number; remaining: number; resetAt: string };
 
 // GitHub caps a page at 100. More PRs, reviews or check runs than that is beyond this
-// controller's scale.
+// dispatcher's scale.
 const pageSize = 100;
 
 export function parsePullRequests(data: unknown, repository: string): OpenPullRequest[] {
@@ -88,7 +88,7 @@ export function parseReviews(data: unknown): Review[] {
     if (typeof review.id !== "number" || typeof review.commit_id !== "string") {
       throw new Error(`Unexpected review shape`);
     }
-    // A deleted account leaves user null; such a review can't be an agent's.
+    // A deleted account leaves user null; such a review can't be an engineer's.
     return {
       id: review.id,
       author: typeof review.user?.login === "string" ? review.user.login : "",
@@ -186,7 +186,7 @@ function readRateLimit(headers: Headers): RateLimit | null {
 }
 
 /**
- * Reads and writes GitHub through the configured URL. Agents and the controller share one rate
+ * Reads and writes GitHub through the configured URL. Engineers and the dispatcher share one rate
  * limit, so the caller records `rateLimit` from every response.
  *
  * The only merge this client makes is of an increment PR into its plan branch: Switchyard has

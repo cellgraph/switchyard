@@ -1,4 +1,4 @@
-import type { Agent } from "./config.ts";
+import type { Engineer } from "./config.ts";
 
 export type Role = "reviewer" | "implementer";
 
@@ -13,7 +13,7 @@ export type ImplementerResult = {
   headSha: string;
   summary: string;
 };
-export type AgentResult = ReviewerResult | ImplementerResult;
+export type EngineerResult = ReviewerResult | ImplementerResult;
 
 const outcomes: Record<Role, string[]> = {
   reviewer: ["clean", "findings", "blocked"],
@@ -46,25 +46,25 @@ const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
  * It leaves the CLI's output in `output` and its exit status in `exit`. A missing `exit` means
  * the turn was interrupted.
  */
-export function turnCommand(agent: Agent): string {
+export function turnCommand(engineer: Engineer): string {
   let cli: string;
-  if (agent.provider === "claude") {
+  if (engineer.provider === "claude") {
     cli =
-      `claude -p "$(cat prompt.md)" --model ${quote(agent.model)}` +
-      (agent.effort ? ` --effort ${quote(agent.effort)}` : "") +
+      `claude -p "$(cat prompt.md)" --model ${quote(engineer.model)}` +
+      (engineer.effort ? ` --effort ${quote(engineer.effort)}` : "") +
       ` --output-format json --json-schema "$(cat schema.json)"` +
       ` --dangerously-skip-permissions --no-session-persistence`;
-  } else if (agent.provider === "codex") {
+  } else if (engineer.provider === "codex") {
     cli =
       `codex exec --json --output-schema schema.json --dangerously-bypass-approvals-and-sandbox` +
-      ` --skip-git-repo-check --ephemeral -m ${quote(agent.model)}` +
-      (agent.effort ? ` -c ${quote(`model_reasoning_effort="${agent.effort}"`)}` : "") +
+      ` --skip-git-repo-check --ephemeral -m ${quote(engineer.model)}` +
+      (engineer.effort ? ` -c ${quote(`model_reasoning_effort="${engineer.effort}"`)}` : "") +
       ` "$(cat prompt.md)"`;
   } else {
     // --standalone runs a private server that ends with the turn. Without it, OpenCode starts or
     // joins a shared background server that outlives the turn's Rex session. Effort is
     // OpenCode's model variant.
-    const model = agent.effort ? `${agent.model}#${agent.effort}` : agent.model;
+    const model = engineer.effort ? `${engineer.model}#${engineer.effort}` : engineer.model;
     cli =
       `opencode run --format json --auto --standalone --archived --model ${quote(model)}` +
       ` "$(cat prompt.md)"`;
@@ -73,8 +73,8 @@ export function turnCommand(agent: Agent): string {
 }
 
 /** The turn's prompt.md. OpenCode's asks for the final message as JSON matching schema.json. */
-export function turnPrompt(agent: Agent, role: Role, text: string): string {
-  if (agent.provider !== "opencode") return text;
+export function turnPrompt(engineer: Engineer, role: Role, text: string): string {
+  if (engineer.provider !== "opencode") return text;
   return (
     `${text}\nYour final message must be only a JSON object with those fields, with no other ` +
     `text and no Markdown fence. It must match this JSON Schema, which schema.json in the ` +
@@ -163,7 +163,7 @@ export function parseOpenCodeOutput(text: string): Parsed {
 }
 
 /** Checks a parsed result against the role's schema. Claude Code and Codex already enforce it. */
-export function readResult(role: Role, value: unknown): AgentResult | string {
+export function readResult(role: Role, value: unknown): EngineerResult | string {
   const result = value as Record<string, unknown> | null;
   if (
     typeof result !== "object" ||

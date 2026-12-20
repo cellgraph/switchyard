@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Provision an agent VM over SSH with the Rex and provider CLI versions pinned in
+# Provision an engineer VM over SSH with the Rex and provider CLI versions pinned in
 # scripts/versions, on Node.js.
-# Agents set up each repository's own tools as its agent instructions say.
-# Usage: scripts/provision-agent HOST ENV_FILE
+# Engineers set up each repository's own tools as its own instructions (such as AGENTS.md) say.
+# Usage: scripts/provision-engineer HOST ENV_FILE
 #   HOST      SSH destination with passwordless sudo, running Ubuntu with systemd
 #   ENV_FILE  shell file setting GIT_URL, GH_HOST, GIT_USER_NAME, GIT_USER_EMAIL and
-#             CLAUDE_RETENTION_DAYS (see scripts/remote/configure-agent.sh), and
-#             AGENT_INSTRUCTIONS: a Markdown file, relative to ENV_FILE, installed as every
+#             CLAUDE_RETENTION_DAYS (see scripts/remote/configure-engineer.sh), and
+#             ENGINEER_INSTRUCTIONS: a Markdown file, relative to ENV_FILE, installed as every
 #             provider CLI's global instructions
 # Provider logins are interactive and stay with the operator: run `claude` and `codex login`
 # on the VM once after the first provisioning. OpenCode's providers, credentials and plugins
@@ -18,8 +18,8 @@ host=$1
 source "$2"
 [[ ${CLAUDE_RETENTION_DAYS:-} =~ ^[1-9][0-9]*$ ]] ||
   { echo "CLAUDE_RETENTION_DAYS must be a whole number of days, at least 1" >&2; exit 1; }
-instructions=$(dirname "$2")/$AGENT_INSTRUCTIONS
-[[ -f $instructions ]] || { echo "AGENT_INSTRUCTIONS not found: $instructions" >&2; exit 1; }
+instructions=$(dirname "$2")/$ENGINEER_INSTRUCTIONS
+[[ -f $instructions ]] || { echo "ENGINEER_INSTRUCTIONS not found: $instructions" >&2; exit 1; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/versions
 source "$repo/scripts/versions"
@@ -31,12 +31,12 @@ remote "sudo bash -s -- $OPENCODE" <"$repo/scripts/remote/install-opencode.sh"
 remote "sudo bash -s -- $REX_CHANNEL $REX" <"$repo/scripts/remote/install-rex.sh"
 remote "bash -s -- $(printf '%q ' "$GIT_URL" "$GH_HOST" "$GIT_USER_NAME" "$GIT_USER_EMAIL" \
   "$CLAUDE_RETENTION_DAYS")" \
-  <"$repo/scripts/remote/configure-agent.sh"
+  <"$repo/scripts/remote/configure-engineer.sh"
 remote 'mkdir -p ~/.codex ~/.claude ~/.config/opencode &&
   tee ~/.codex/AGENTS.md ~/.config/opencode/AGENTS.md >~/.claude/CLAUDE.md' <"$instructions"
-# Starts the agent account's server at boot, and adds the host to this workstation's Rex hosts.
+# Starts the engineer account's server at boot, and adds the host to this workstation's Rex hosts.
 # Safe to repeat. A running server keeps its version until it restarts, so restart one that runs
-# another version. That ends its running turns, which the controller retries.
+# another version. That ends its running turns, which the dispatcher retries.
 rex server install --yes --label "${host%%.*}" "ssh://$host"
 remote "rex --autostart=false whoami --json | grep -qF '\"rex_version\": \"$REX\"' ||
   systemctl --user restart rex.service"

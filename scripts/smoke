@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-# End-to-end check of a deployed controller and a provisioned agent VM.
-# Usage: scripts/smoke CONTROLLER_HOST AGENT_HOST FIXTURE_REPO
-#   The agent VM's Rex server must be in this workstation's Rex hosts under the first label of
-#   AGENT_HOST, as scripts/provision-agent adds it. FIXTURE_REPO must be enabled in the
-#   controller's configuration, run CI on pull requests, have a ruleset that keeps apps off its
+# End-to-end check of a deployed dispatcher and a provisioned engineer VM.
+# Usage: scripts/smoke DISPATCHER_HOST ENGINEER_HOST FIXTURE_REPO
+#   The engineer VM's Rex server must be in this workstation's Rex hosts under the first label of
+#   ENGINEER_HOST, as scripts/provision-engineer adds it. FIXTURE_REPO must be enabled in the
+#   dispatcher's configuration, run CI on pull requests, have a ruleset that keeps apps off its
 #   default branch, have issues enabled and a switchyard label, and have the two-increment plan
-#   docs/plans/001-statistics.md on its default branch. The controller runs real agent turns on a
+#   docs/plans/001-statistics.md on its default branch. The dispatcher runs real engineer turns on a
 #   PR, an issue and the plan, so it takes a while.
 set -euo pipefail
 [[ $# == 3 ]] || { sed -n 2,9p "$0" >&2; exit 2; }
-controller=$1 agent=$2 repo=$3
+dispatcher=$1 engineer=$2 repo=$3
 plan=docs/plans/001-statistics.md plan_branch=plan/001-statistics
-label=${agent%%.*}
+label=${engineer%%.*}
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
 branch=smoke/$(date -u +%Y%m%d-%H%M%S)
 script=/tmp/switchyard-smoke.sh result=/tmp/switchyard-smoke-result
 log=/tmp/switchyard-smoke.log
 session=
-on_controller() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$controller" "$@"; }
-on_agent() {
+on_dispatcher() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$dispatcher" "$@"; }
+on_engineer() {
   rex -S "$label" run -s "$session" --wait --focus=false --label smoke -- \
     bash -c 'bash "$0" "$@" >>'"$log"' 2>&1' "$script" "$@" ||
-    { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$log" >&2; return 1; }
+    { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" cat "$log" >&2; return 1; }
 }
 step() { printf '\n== %s\n' "$*"; }
 config() {
-  on_controller cat /etc/switchyard/config.json |
+  on_dispatcher cat /etc/switchyard/config.json |
     node -p "JSON.parse(require('fs').readFileSync(0, 'utf8'))[process.argv[1]]" "$1"
 }
 
-# Wait until the running controller's own sweeps report PR NUMBER in STATE: "open" at HEAD,
+# Wait until the running dispatcher's own sweeps report PR NUMBER in STATE: "open" at HEAD,
 # "ready" at the PR's head, or "closed". Prints the head. Fails after MINUTES.
 expect_status() {
   local number=$1 state=$2 head=${3:-} minutes=$4 deadline
@@ -40,11 +40,11 @@ expect_status() {
   done
 }
 reported() {
-  on_controller switchyard status --json | node -e '
+  on_dispatcher switchyard status --json | node -e '
     const [repo, number, state, head, verbose] = process.argv.slice(1);
     const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const entry = status.repositories.find((r) => r.repository === repo);
-    if (!entry) throw new Error(`${repo} is not enabled on the controller`);
+    if (!entry) throw new Error(`${repo} is not enabled on the dispatcher`);
     const pr = entry.workflows.find((w) => w.number === Number(number));
     const lastReview = pr?.turns.filter((t) => t.role === "reviewer" && t.state === "succeeded").at(-1);
     const ok =
@@ -66,22 +66,22 @@ reported() {
 # start after the first count begins after the first one finished.
 commented_once() {
   local number=$1 text=$2 last now sweeps=0 deadline=$((SECONDS + 3 * interval + 60))
-  on_agent commented "$repo" "$number" "$operator" "$text"
+  on_engineer commented "$repo" "$number" "$operator" "$text"
   last=$(swept)
   until ((sweeps == 2)); do
-    ((SECONDS < deadline)) || { echo "The controller didn't sweep twice" >&2; return 1; }
+    ((SECONDS < deadline)) || { echo "The dispatcher didn't sweep twice" >&2; return 1; }
     sleep 15
     now=$(swept)
     [[ $now == "$last" ]] || { last=$now; sweeps=$((sweeps + 1)); }
   done
-  on_agent commented "$repo" "$number" "$operator" "$text"
+  on_engineer commented "$repo" "$number" "$operator" "$text"
 }
 swept() {
-  on_controller switchyard status --json | node -p '
+  on_dispatcher switchyard status --json | node -p '
     JSON.parse(require("fs").readFileSync(0, "utf8"))
       .repositories.find((r) => r.repository === process.argv[1]).sweptAt' "$repo"
 }
-# Wait until the controller reports the plan "ready", with its plan-branch PR open and the
+# Wait until the dispatcher reports the plan "ready", with its plan-branch PR open and the
 # plan-ready notification recorded as sent, or with notifications off, the PR commented on, or
 # "ended". Prints the plan PR's number. Fails after MINUTES, or at once if the plan or any PR
 # workflow pauses, or if a notification is recorded with notifications off.
@@ -94,11 +94,11 @@ expect_plan() {
   done
 }
 plan_reported() {
-  on_controller switchyard status --json | node -e '
+  on_dispatcher switchyard status --json | node -e '
     const [repo, path, notifications, state, verbose] = process.argv.slice(1);
     const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const entry = status.repositories.find((r) => r.repository === repo);
-    if (!entry) throw new Error(`${repo} is not enabled on the controller`);
+    if (!entry) throw new Error(`${repo} is not enabled on the dispatcher`);
     const plan = entry.plans.find((p) => p.path === path);
     const paused = [plan, ...entry.workflows].find((w) => w?.state.startsWith("paused"));
     if (paused) {
@@ -119,7 +119,7 @@ plan_reported() {
       process.exit(1);
     }' "$repo" "$plan" "$notifications" "$@" || { (($? == 2)) && exit 1; return 1; }
 }
-# Wait until the controller reports the issue run "running" or "opened", which means it left the
+# Wait until the dispatcher reports the issue run "running" or "opened", which means it left the
 # run list because its PR is open. Fails after MINUTES, or at once if the run pauses.
 expect_issue() {
   local number=$1 state=$2 minutes=$3 deadline
@@ -130,11 +130,11 @@ expect_issue() {
   done
 }
 issue_reported() {
-  on_controller switchyard status --json | node -e '
+  on_dispatcher switchyard status --json | node -e '
     const [repo, number, state, verbose] = process.argv.slice(1);
     const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const entry = status.repositories.find((r) => r.repository === repo);
-    if (!entry) throw new Error(`${repo} is not enabled on the controller`);
+    if (!entry) throw new Error(`${repo} is not enabled on the dispatcher`);
     const run = entry.issues.find((i) => i.number === Number(number));
     if (run?.state.startsWith("paused")) {
       console.error(`Issue #${number} paused: ${JSON.stringify(run)}`);
@@ -150,11 +150,11 @@ turn_sessions() {
     JSON.parse(require("fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === "switchyard-turn").length'
 }
 # Fails if the fixture has no finished turn directories, if one still holds anything but the
-# controller's files or lacks the prompt or error file, or if status doesn't show the deployed
-# release, the agent VM's free disk and pinned versions, and a housekeeping run that didn't fail.
+# dispatcher's files or lacks the prompt or error file, or if status doesn't show the deployed
+# release, the engineer VM's free disk and pinned versions, and a housekeeping run that didn't fail.
 turns_cleaned() {
   local left status
-  left=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "
+  left=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" "
     set -- ~/switchyard-turn-${repo#*/}-*/
     [ -d \"\$1\" ] || echo 'no turn directories'
     for d; do
@@ -163,47 +163,47 @@ turns_cleaned() {
     find \"\$@\" -mindepth 1 -maxdepth 1 ! -name prompt.md ! -name schema.json ! -name output \\
       ! -name stderr ! -name exit")
   [[ -z $left ]] || { echo "Turn directories aren't clean: $left" >&2; return 1; }
-  status=$(on_controller switchyard status) || return 1
-  echo "$status" | grep -q '^Agent VM: .* GiB free' ||
-    { echo "status doesn't show the agent VM's free disk" >&2; return 1; }
+  status=$(on_dispatcher switchyard status) || return 1
+  echo "$status" | grep -q '^Engineer VM: .* GiB free' ||
+    { echo "status doesn't show the engineer VM's free disk" >&2; return 1; }
   echo "$status" | grep '^Release: ' | grep -qv 'none recorded' ||
     { echo "status doesn't show the deployed release" >&2; return 1; }
-  echo "$status" | grep '^Agent VM versions: Rex ' | grep -qv 'differ' ||
-    { echo "status doesn't show the agent VM running the release's pinned versions" >&2; return 1; }
+  echo "$status" | grep '^Engineer VM versions: Rex ' | grep -qv 'differ' ||
+    { echo "status doesn't show the engineer VM running the release's pinned versions" >&2; return 1; }
   echo "$status" | grep '^Retention (' | grep -v 'failed' | grep -q ' removed ' ||
     { echo "status doesn't show a housekeeping run without failure" >&2; return 1; }
 }
 
-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" "cat >$script && rm -f $result $result-unlabeled $result-issue $result-issue-pr $log" <"$repo_dir/scripts/remote/smoke-agent.sh"
+ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" "cat >$script && rm -f $result $result-unlabeled $result-issue $result-issue-pr $log" <"$repo_dir/scripts/remote/smoke-engineer.sh"
 interval=$(config sweepIntervalSeconds)
-login=$(config agentLogin)
+login=$(config engineerLogin)
 operator=$(config operatorLogin)
 # "undefined" when unset, which means on.
 notifications=$(config notifications)
 
-step "Agent clones, pushes, opens a labeled PR and an unlabeled one, reviews the first, sees CI pass on its commit, and is refused on main"
+step "Engineer clones, pushes, opens a labeled PR and an unlabeled one, reviews the first, sees CI pass on its commit, and is refused on main"
 number= unlabeled= issue= plan_started=
 cleanup() {
-  [[ -z $number ]] || on_agent close "$repo" "$number" "$branch" "$clone" || true
+  [[ -z $number ]] || on_engineer close "$repo" "$number" "$branch" "$clone" || true
   [[ -z $unlabeled ]] ||
-    on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$clone" || true
-  [[ -z $issue ]] || on_agent issue-cleanup "$repo" "$issue" || true
+    on_engineer close "$repo" "$unlabeled" "$branch-unlabeled" "$clone" || true
+  [[ -z $issue ]] || on_engineer issue-cleanup "$repo" "$issue" || true
   if [[ -n $plan_started ]]; then
-    on_controller switchyard plan stop "$repo" "$plan" || true
-    on_agent plan-cleanup "$repo" "$plan_branch" || true
+    on_dispatcher switchyard plan stop "$repo" "$plan" || true
+    on_engineer plan-cleanup "$repo" "$plan_branch" || true
   fi
   rex -S "$label" kill "$session" >/dev/null || true
 }
 trap cleanup EXIT
 session=$(rex -S "$label" new "$branch" --json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).session_id')
-on_agent open "$repo" "$branch" "$result"
-read -r number head clone < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result")
+on_engineer open "$repo" "$branch" "$result"
+read -r number head clone < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" cat "$result")
 echo "Opened #$number at $head, labeled switchyard"
-on_agent open-unlabeled "$repo" "$branch-unlabeled" "$clone" "$result-unlabeled"
-read -r unlabeled < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result-unlabeled")
+on_engineer open-unlabeled "$repo" "$branch-unlabeled" "$clone" "$result-unlabeled"
+read -r unlabeled < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" cat "$result-unlabeled")
 echo "Opened unlabeled #$unlabeled"
 
-step "The controller's periodic sweep reports the PR at its head"
+step "The dispatcher's periodic sweep reports the PR at its head"
 expect_status "$number" open "$head" $(((2 * interval + 59) / 60))
 
 step "Review and revision bring the PR to a ready head without the operator"
@@ -212,73 +212,73 @@ ready=$(expect_status "$number" ready "" 60)
 echo "Ready at $ready after $(((SECONDS - start) / 60)) minutes"
 # The planted defect means a ready PR must have been revised.
 [[ $ready != "$head" ]] || { echo "#$number became ready without a revision" >&2; exit 1; }
-on_agent reviewed "$repo" "$number" "$ready" "$login" max 5
+on_engineer reviewed "$repo" "$number" "$ready" "$login" max 5
 commented_once "$number" "Ready to merge."
-on_controller switchyard status
+on_dispatcher switchyard status
 left=$(turn_sessions)
-((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
+((left == 0)) || { echo "$left turn sessions are still open on the engineer's Rex server" >&2; exit 1; }
 turns_cleaned
 
 step "The unlabeled PR got no turns"
 # The labeled PR's review and revision took many sweeps, all of which read the unlabeled PR.
 reported "$unlabeled" closed "" verbose ||
-  { echo "The controller works on unlabeled #$unlabeled" >&2; exit 1; }
-on_agent unreviewed "$repo" "$unlabeled" "$login"
-on_agent close "$repo" "$unlabeled" "$branch-unlabeled" "$clone"
+  { echo "The dispatcher works on unlabeled #$unlabeled" >&2; exit 1; }
+on_engineer unreviewed "$repo" "$unlabeled" "$login"
+on_engineer close "$repo" "$unlabeled" "$branch-unlabeled" "$clone"
 unlabeled=
 
-step "PR closes and the controller stops reporting it"
-on_agent close "$repo" "$number" "$branch" "$clone"
+step "PR closes and the dispatcher stops reporting it"
+on_engineer close "$repo" "$number" "$branch" "$clone"
 closed=$number number=
 expect_status "$closed" closed "" $(((2 * interval + 59) / 60))
 
 step "An issue runs to a ready PR without the operator"
-on_agent issue-open "$repo" "Add spread ($branch)" "$result-issue"
-read -r issue < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result-issue")
-on_controller switchyard issue start "$repo#$issue"
+on_engineer issue-open "$repo" "Add spread ($branch)" "$result-issue"
+read -r issue < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" cat "$result-issue")
+on_dispatcher switchyard issue start "$repo#$issue"
 start=$SECONDS
 expect_issue "$issue" running 1
 expect_issue "$issue" opened 60
-on_agent issue-pr "$repo" "$issue" "$result-issue-pr"
-read -r issue_pr < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$agent" cat "$result-issue-pr")
+on_engineer issue-pr "$repo" "$issue" "$result-issue-pr"
+read -r issue_pr < <(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" cat "$result-issue-pr")
 echo "Issue #$issue got PR #$issue_pr after $(((SECONDS - start) / 60)) minutes"
 issue_head=$(expect_status "$issue_pr" ready "" 60)
 echo "Ready at $issue_head after $(((SECONDS - start) / 60)) minutes"
-on_agent reviewed "$repo" "$issue_pr" "$issue_head" "$login" spread 3
+on_engineer reviewed "$repo" "$issue_pr" "$issue_head" "$login" spread 3
 commented_once "$issue_pr" "Ready to merge."
-on_controller switchyard status
+on_dispatcher switchyard status
 left=$(turn_sessions)
-((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
+((left == 0)) || { echo "$left turn sessions are still open on the engineer's Rex server" >&2; exit 1; }
 turns_cleaned
 
-step "The issue and its PR close and the controller stops reporting the PR"
-on_agent issue-cleanup "$repo" "$issue"
+step "The issue and its PR close and the dispatcher stops reporting the PR"
+on_engineer issue-cleanup "$repo" "$issue"
 issue=
 expect_status "$issue_pr" closed "" $(((2 * interval + 59) / 60))
 
 step "A two-increment plan runs to a plan-branch PR without the operator"
-on_agent plan-check "$repo" "$plan" "$plan_branch"
+on_engineer plan-check "$repo" "$plan" "$plan_branch"
 plan_started=1 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-on_controller switchyard plan start "$repo" "$plan"
+on_dispatcher switchyard plan start "$repo" "$plan"
 start=$SECONDS
 plan_pr=$(expect_plan ready 120)
-# notifiedAt is the controller's record that the notification service accepted the message.
+# notifiedAt is the dispatcher's record that the notification service accepted the message.
 [[ $notifications == false ]] && notified="sent no notification, as configured" ||
   notified="recorded the plan-ready notification as sent"
-echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the controller $notified"
-on_agent plan-done "$repo" "$plan_branch" "$plan_pr" "$login" "$since"
+echo "Plan PR #$plan_pr opened after $(((SECONDS - start) / 60)) minutes, and the dispatcher $notified"
+on_engineer plan-done "$repo" "$plan_branch" "$plan_pr" "$login" "$since"
 commented_once "$plan_pr" "Plan ready for review."
 
 step "The plan PR goes through review like any other PR"
 plan_head=$(expect_status "$plan_pr" ready "" 60)
-on_agent reviewed-plan "$repo" "$plan_pr" "$plan_head" "$login"
-on_controller switchyard status
+on_engineer reviewed-plan "$repo" "$plan_pr" "$plan_head" "$login"
+on_dispatcher switchyard status
 left=$(turn_sessions)
-((left == 0)) || { echo "$left turn sessions are still open on the agent's Rex server" >&2; exit 1; }
+((left == 0)) || { echo "$left turn sessions are still open on the engineer's Rex server" >&2; exit 1; }
 turns_cleaned
 
-step "Plan PR closes, the controller stops reporting the plan, and its branches are deleted"
-on_agent plan-cleanup "$repo" "$plan_branch"
+step "Plan PR closes, the dispatcher stops reporting the plan, and its branches are deleted"
+on_engineer plan-cleanup "$repo" "$plan_branch"
 plan_started=
 expect_plan ended $(((2 * interval + 59) / 60))
 
