@@ -6,11 +6,11 @@ When this plan is done, the operator can define engineers and the VMs they run o
 
 ### 1. Review evidence without exact-head matching
 
-**Goal:** Engineer instructions no longer require review and CI evidence to match the exact PR head SHA. A Reviewer turn no longer fails because its review is on a different commit from the one it reported.
+**Goal:** Agent instructions no longer require review and CI evidence to match the exact PR head SHA. A Reviewer turn no longer fails because its review is on a different commit from the one it reported.
 
 **Done when:**
 
-- `AGENTS.md` no longer tells engineers to check that review and CI evidence matches the exact PR head SHA. Its other working agreements are unchanged.
+- `AGENTS.md` no longer tells agents to check that review and CI evidence matches the exact PR head SHA. Its other working agreements are unchanged.
 - When a Reviewer turn reports a review that GitHub shows by `engineerLogin`, the review counts for the commit GitHub shows it on.
 - A Reviewer turn whose review GitHub doesn't show, or shows under another author, still fails as it does today.
 - `docs/architecture.md` describes the review check as it now works.
