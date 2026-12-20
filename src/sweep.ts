@@ -379,21 +379,16 @@ export class Dispatcher {
   }
 
   /** The plan whose current increment this workflow's PR is, if any. */
-  #incrementPlan(workflow: Workflow): Plan | undefined {
-    return this.#store
-      .plans(workflow.repository)
-      .find(
-        (plan) =>
-          plan.pr === null && plan.incrementPr === workflow.number && plan.branch === workflow.base,
-      );
+  #incrementPlan(workflow: Workflow, plans: Plan[]): Plan | undefined {
+    return plans.find(
+      (plan) =>
+        plan.pr === null && plan.incrementPr === workflow.number && plan.branch === workflow.base,
+    );
   }
 
   /** The plan a workflow's PR belongs to, as an increment PR or as the plan-branch PR. */
-  #planContext(workflow: Workflow) {
-    const increment = this.#incrementPlan(workflow);
-    const plan =
-      increment ??
-      this.#store.plans(workflow.repository).find((p) => p.pr?.number === workflow.number);
+  #planContext(workflow: Workflow, plans: Plan[], increment: Plan | undefined) {
+    const plan = increment ?? plans.find((p) => p.pr?.number === workflow.number);
     if (plan === undefined) return null;
     const { path, url, defaultBranch, engineers } = plan;
     const number = increment === undefined ? null : plan.increment;
@@ -413,9 +408,14 @@ export class Dispatcher {
     // CI is read fresh whenever it decides the next step, because a rerun job can change its
     // result without a new head.
     let checksFailed: boolean | null = null;
-    const plan = this.#incrementPlan(workflow);
-    // The run this PR belongs to, read once for capacity, the prompt and the engineer choice.
-    const run = { plan: this.#planContext(workflow), issue: this.#issueContext(workflow) };
+    // The run this PR belongs to, read once for merging, capacity, the prompt and the engineer
+    // choice.
+    const plans = this.#store.plans(workflow.repository);
+    const plan = this.#incrementPlan(workflow, plans);
+    const run = {
+      plan: this.#planContext(workflow, plans, plan),
+      issue: this.#issueContext(workflow),
+    };
     const choice = (run.plan ?? run.issue)?.engineers ?? null;
     // Reading checks or interrupting a turn changes the situation, so decide again.
     for (let step = 0; step < 3; step++) {
