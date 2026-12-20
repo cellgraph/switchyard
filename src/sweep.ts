@@ -359,22 +359,9 @@ export class Dispatcher {
       increment ??
       this.#store.plans(workflow.repository).find((p) => p.pr?.number === workflow.number);
     if (plan === undefined) return null;
-    const { path, url, defaultBranch } = plan;
-    return { path, url, defaultBranch, increment: increment === undefined ? null : plan.increment };
-  }
-
-  /**
-   * The engineers chosen for the plan or issue run this workflow's PR belongs to, or null for a
-   * labeled PR that no run opened.
-   */
-  #runEngineers(workflow: Workflow): EngineerChoice | null {
-    const plan =
-      this.#incrementPlan(workflow) ??
-      this.#store.plans(workflow.repository).find((p) => p.pr?.number === workflow.number);
-    const issue = this.#store
-      .issues(workflow.repository)
-      .find((entry) => entry.pr === workflow.number);
-    return (plan ?? issue)?.engineers ?? null;
+    const { path, url, defaultBranch, engineers } = plan;
+    const number = increment === undefined ? null : plan.increment;
+    return { path, url, defaultBranch, increment: number, engineers };
   }
 
   /** The issue whose run opened this workflow's PR, if any. */
@@ -382,7 +369,8 @@ export class Dispatcher {
     const issue = this.#store
       .issues(workflow.repository)
       .find((entry) => entry.pr === workflow.number);
-    return issue === undefined ? null : { number: issue.number, url: issue.url };
+    if (issue === undefined) return null;
+    return { number: issue.number, url: issue.url, engineers: issue.engineers };
   }
 
   async #advance(workflow: Workflow) {
@@ -621,7 +609,9 @@ export class Dispatcher {
         this.#store.pause(repository, number, action.pause);
         log({ event: "paused", repository, number, pause: action.pause });
         return;
-      case "dispatch":
+      case "dispatch": {
+        const plan = this.#planContext(workflow);
+        const issue = this.#issueContext(workflow);
         this.#store.clearReady(repository, number);
         this.#store.setState(repository, number, `${action.role} running`);
         await this.#dispatch(
@@ -639,11 +629,12 @@ export class Dispatcher {
             url: workflow.url,
             headSha: workflow.headSha,
             ...action,
-            plan: this.#planContext(workflow),
-            issue: this.#issueContext(workflow),
+            plan,
+            issue,
           }),
-          this.#runEngineers(workflow),
+          (plan ?? issue)?.engineers ?? null,
         );
+      }
     }
   }
 

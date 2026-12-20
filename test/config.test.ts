@@ -148,9 +148,14 @@ describe("choosing engineers for a run", () => {
       ["--reviewer", "sonnet"],
       "sonnet isn't a configured engineer: luna, opus",
     ],
-    ["a flag without a name", ["--implementer"], "--implementer needs an engineer: luna, opus"],
   ])("refuses %s and lists the configured engineers", (_, args, error) => {
     expect(engineerFlags(config, args)).toEqual({ error });
+  });
+
+  it("refuses a flag without a name", () => {
+    expect(engineerFlags(config, ["--implementer"])).toEqual({
+      error: "Option '--implementer <value>' argument missing",
+    });
   });
 
   it.each([

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
 export type Provider = "claude" | "codex" | "opencode";
 /**
@@ -180,24 +181,24 @@ export function engineerFlags(
   config: Config,
   args: string[],
 ): { args: string[]; choice: EngineerChoice } | { error: string } {
-  const rest: string[] = [];
-  const choice: EngineerChoice = { reviewer: null, implementer: null };
-  for (let i = 0; i < args.length; i++) {
-    const role = { "--reviewer": "reviewer", "--implementer": "implementer" }[args[i]!] as
-      keyof EngineerChoice | undefined;
-    if (role === undefined) {
-      rest.push(args[i]!);
-      continue;
-    }
-    const name = args[++i];
-    const configured = Object.keys(config.engineers).join(", ");
-    if (name === undefined) return { error: `${args[i - 1]} needs an engineer: ${configured}` };
-    if (configuredEngineer(config, name) === undefined) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: { reviewer: { type: "string" }, implementer: { type: "string" } },
+    });
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+  const { reviewer = null, implementer = null } = parsed.values;
+  for (const name of [reviewer, implementer]) {
+    if (name !== null && configuredEngineer(config, name) === undefined) {
+      const configured = Object.keys(config.engineers).join(", ");
       return { error: `${name} isn't a configured engineer: ${configured}` };
     }
-    choice[role] = name;
   }
-  return { args: rest, choice };
+  return { args: parsed.positionals, choice: { reviewer, implementer } };
 }
 
 /** The engineer a role runs as in a run with this choice: the chosen one, or the default. */
