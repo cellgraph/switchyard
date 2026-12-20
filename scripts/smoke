@@ -180,10 +180,6 @@ turns_cleaned() {
 }
 
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" "cat >$script && rm -f $result $result-unlabeled $result-issue $result-issue-pr $log" <"$repo_dir/scripts/remote/smoke-engineer.sh"
-environments=$(on_dispatcher cat /etc/switchyard/config.json |
-  node -p 'Object.keys(JSON.parse(require("fs").readFileSync(0, "utf8")).environments).length')
-((environments == 1)) ||
-  { echo "The dispatcher has $environments environments configured; the smoke test needs one" >&2; exit 2; }
 interval=$(config sweepIntervalSeconds)
 login=$(config engineerLogin)
 reviewer=$(config reviewer)
