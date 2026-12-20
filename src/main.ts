@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Config, loadConfig } from "./config.ts";
+import {
+  type Config,
+  type EngineerChoice,
+  choiceText,
+  engineerFlags,
+  loadConfig,
+} from "./config.ts";
 import { optInLabel } from "./decide.ts";
 import { GitHub } from "./github.ts";
 import { issueProblems } from "./issue.ts";
@@ -25,23 +31,37 @@ Commands:
   check RELEASE          Fail unless this dispatcher runs RELEASE, reads every enabled
                          repository, and reaches an engineer VM with the release's pinned versions
   resume OWNER/REPO#N    Continue a paused workflow, with fresh review, revision and retry counts
-  issue start OWNER/REPO#N
+  issue start OWNER/REPO#N [--reviewer NAME] [--implementer NAME]
                          Run an open issue whose description has a Goal and Done-when checks:
                          an Implementer opens a PR labeled switchyard that closes it. Run it
-                         again to continue a paused run
-  plan start OWNER/REPO PATH
+                         again to continue a paused run or to choose other engineers
+  plan start OWNER/REPO PATH [--reviewer NAME] [--implementer NAME]
                          Create plan/NAME from the default branch for the plan file at PATH
-                         there, such as docs/plans/NAME.md, and run its increments
+                         there, such as docs/plans/NAME.md, and run its increments. Run it again
+                         to choose other engineers for a running plan
   plan resume OWNER/REPO PATH
                          Continue a paused plan, with fresh retry counts
   plan stop OWNER/REPO PATH
                          Stop running a plan. Its branch and PRs stay on GitHub.
+
+--reviewer and --implementer choose a configured engineer for the run's turns in that role,
+instead of the role's default.
 
 Reads its configuration from SWITCHYARD_CONFIG (default /etc/switchyard/config.json).
 Run \`switchyard guide\` to learn how to operate Switchyard.`;
 
 const [command, ...args] = process.argv.slice(2);
 const configPath = process.env.SWITCHYARD_CONFIG ?? "/etc/switchyard/config.json";
+
+const choiceGiven = (choice: EngineerChoice) =>
+  choice.reviewer !== null || choice.implementer !== null;
+
+/** Confirms a changed choice of engineers, such as `Later reviewer turns run as luna.` */
+const chosenText = (choice: EngineerChoice) =>
+  (["reviewer", "implementer"] as const)
+    .filter((role) => choice[role] !== null)
+    .map((role) => `Later ${role} turns run as ${choice[role]}.`)
+    .join(" ");
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -150,15 +170,22 @@ switch (command) {
     break;
   }
   case "issue": {
-    const [action, target] = args;
+    const config = loadConfig(configPath);
+    const flags = engineerFlags(config, args);
+    if ("error" in flags) {
+      console.error(flags.error);
+      process.exitCode = 2;
+      break;
+    }
+    const { choice } = flags;
+    const [action, target, extra] = flags.args;
     const match = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(target ?? "");
-    if (action !== "start" || match === null) {
+    if (action !== "start" || match === null || extra !== undefined) {
       console.error(usage);
       process.exitCode = 2;
       break;
     }
     const number = Number(match[2]);
-    const config = loadConfig(configPath);
     const repository = config.repositories.find(
       (entry) => entry.toLowerCase() === match[1]!.toLowerCase(),
     );
@@ -171,8 +198,15 @@ switch (command) {
     const name = `${repository}#${number}`;
     const existing = store.issues(repository).find((issue) => issue.number === number);
     if (existing !== undefined) {
+      const chose =
+        choiceGiven(choice) && store.chooseEngineersForIssue(repository, number, choice);
+      const chosen = chose ? ` ${chosenText(choice)}` : "";
       if (store.resumeIssue(repository, number)) {
-        console.log(`Continued ${name}, with fresh retry counts. The next sweep continues it.`);
+        console.log(
+          `Continued ${name}, with fresh retry counts.${chosen} The next sweep continues it.`,
+        );
+      } else if (chose) {
+        console.log(`${name} keeps running.${chosen}`);
       } else {
         console.error(
           existing.pr === null
@@ -200,8 +234,12 @@ switch (command) {
         break;
       }
       const { defaultBranch } = await github.repository(repository);
-      store.startIssue({ repository, number, url: issue.url, defaultBranch });
-      console.log(`Started ${name}. The next sweep has an Implementer open its PR.`);
+      store.startIssue({ repository, number, url: issue.url, defaultBranch, engineers: choice });
+      const chosen = choiceText(config, choice);
+      console.log(
+        `Started ${name}${chosen === "" ? "" : ` with ${chosen}`}. ` +
+          `The next sweep has an Implementer open its PR.`,
+      );
     } catch (error) {
       console.error(`Couldn't start ${name}: ${message(error)}`);
       process.exitCode = 1;
@@ -211,13 +249,25 @@ switch (command) {
     break;
   }
   case "plan": {
-    const [action, name, path] = args;
     const config = loadConfig(configPath);
+    const flags = engineerFlags(config, args);
+    if ("error" in flags) {
+      console.error(flags.error);
+      process.exitCode = 2;
+      break;
+    }
+    const { choice } = flags;
+    const [action, name, path, extra] = flags.args;
     const repository = config.repositories.find(
       (entry) => entry.toLowerCase() === name?.toLowerCase(),
     );
     const branch = path === undefined ? null : planBranch(path);
-    if (!["start", "resume", "stop"].includes(action ?? "") || branch === null) {
+    if (
+      !["start", "resume", "stop"].includes(action ?? "") ||
+      branch === null ||
+      extra !== undefined ||
+      (action !== "start" && choiceGiven(choice))
+    ) {
       console.error(usage);
       process.exitCode = 2;
       break;
@@ -249,6 +299,10 @@ switch (command) {
       break;
     }
     if (store.plans(repository).some((plan) => plan.branch === branch)) {
+      if (choiceGiven(choice) && store.chooseEngineersForPlan(repository, branch, choice)) {
+        console.log(`${path} keeps running. ${chosenText(choice)}`);
+        break;
+      }
       console.error(`${path} is already running in ${repository}`);
       process.exitCode = 1;
       break;
@@ -276,8 +330,13 @@ switch (command) {
         path: path!,
         url: `${url}/blob/${defaultBranch}/${path}`,
         defaultBranch,
+        engineers: choice,
       });
-      console.log(`Created ${branch} from ${defaultBranch}. The next sweep starts increment 1.`);
+      const chosen = choiceText(config, choice);
+      console.log(
+        `Created ${branch} from ${defaultBranch}${chosen === "" ? "" : ` with ${chosen}`}. ` +
+          `The next sweep starts increment 1.`,
+      );
     } catch (error) {
       console.error(`Couldn't start ${path}: ${error instanceof Error ? error.message : error}`);
       process.exitCode = 1;

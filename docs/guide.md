@@ -78,6 +78,18 @@ To try another model, add an engineer for it and point a role at it.
 
 A configuration with an `opencode` model that has no `/`, or with a role that names an engineer not in `engineers`, is rejected. Restart the service after changing these settings. Turns that are running keep the engineer they started with.
 
+### For one run
+
+`plan start` and `issue start` take `--reviewer NAME` and `--implementer NAME` to choose a configured engineer for one plan or issue run, without changing the configuration:
+
+```sh
+switchyard plan start cellgraph/switchyard docs/plans/010-guide.md --reviewer codex-high
+```
+
+A plan's choice applies to its increment PRs and its plan PR, and an issue run's choice to its PR. A role without a flag runs as the configured default when its turn starts, so changing the default and restarting the service applies to it. A name that isn't in `engineers` is refused, and the message lists the configured engineers.
+
+To change the engineer for a running plan or issue run, run its `plan start` or `issue start` again with the flag. Later turns in that role run as the new engineer; a running turn keeps its own. A role without a flag keeps its earlier choice. If a chosen engineer is later removed from the configuration, the run's turns in that role fail and say so: choose another with the flag. Labeled PRs that no plan or issue run opened always use the defaults.
+
 ## Commands
 
 | Command                                  | Reads or changes                                                           |
@@ -120,17 +132,19 @@ Checks a deployed dispatcher against `RELEASE`, a version tag such as `v0.2.0`. 
 
 Continues a paused PR workflow, with fresh review, revision and retry counts. `N` is the PR number, such as `cellgraph/switchyard#42`. It fails unless the PR is open in an enabled repository and Switchyard works on it. The next sweep takes the PR's next step.
 
-### `switchyard issue start OWNER/REPO#N`
+### `switchyard issue start OWNER/REPO#N [--reviewer NAME] [--implementer NAME]`
 
 Runs an open issue: an Implementer opens a PR from `issue/N` against the default branch, labeled `switchyard`, whose description closes the issue when it merges. From then on it's an ordinary opt-in PR, reviewed and revised against the issue's Goal and Done-when checks, and the operator merges it. The command refuses, and says what's missing, unless the issue is open and its description has a `**Goal:**` line, then `**Done when:**` and a list of checks. [Prepare an issue](#prepare-an-issue) says how to write one.
 
-`status` shows the run until its PR is open, and then shows the PR. Run `issue start` again to continue a paused run, with fresh retry counts. It refuses if the run isn't paused or its PR is open. Closing the issue before its PR is open ends the run.
+`status` shows the run until its PR is open, and then shows the PR. Run `issue start` again to continue a paused run, with fresh retry counts. Without a flag, it refuses if the run isn't paused or its PR is open. With `--reviewer` or `--implementer`, it changes the run's engineers, as [Choosing engineers for one run](#for-one-run) says, even then. Closing the issue before its PR is open ends the run.
 
-### `switchyard plan start OWNER/REPO PATH`
+### `switchyard plan start OWNER/REPO PATH [--reviewer NAME] [--implementer NAME]`
 
 Starts a plan. `PATH` is the plan file on the default branch, such as `docs/plans/010-guide.md`, written in the [planning guide](planning.md) format. The command checks that the file has a `### 1. Title` increment, then creates `plan/NAME` from the default branch's head, where `NAME` is the file name without `.md`. The next sweep starts increment 1.
 
-It refuses if the plan is already running. Leave its branch alone then: the running plan uses it. It also refuses if `plan/NAME` exists on GitHub while the plan isn't running, left by an earlier run or a failed start. Only in that case, delete the branch with `git push origin --delete plan/NAME` and run the command again.
+`--reviewer` and `--implementer` choose the plan's engineers, as [Choosing engineers for one run](#for-one-run) says. While the plan runs, running it with either flag changes that role's engineer for later turns and does nothing else.
+
+Without a flag, it refuses if the plan is already running. Leave its branch alone then: the running plan uses it. It also refuses if `plan/NAME` exists on GitHub while the plan isn't running, left by an earlier run or a failed start. Only in that case, delete the branch with `git push origin --delete plan/NAME` and run the command again.
 
 ### `switchyard plan resume OWNER/REPO PATH`
 
@@ -179,6 +193,7 @@ cellgraph/switchyard: swept Dec 5, 2:15 PM CST
 - Each **plan** line shows the plan file, its branch, its state, and its current PR.
 - Each **issue** line shows an issue run whose PR isn't open yet, and its state. `blocked:` below it gives the engineer's reason.
 - Each **PR** line shows its number, `(draft)` for a draft, its head commit, its state, and how many turns it has had.
+- **chosen engineers** below a plan, an issue run, or the PR an issue run opened gives the engineers chosen for the run with `--reviewer` and `--implementer` that differ from the defaults.
 - **last turn** gives the latest turn: the engineer that ran it, its role, its state and outcome, and its error, if it had one.
 
 A plan's state is `increment N:` followed by what it's doing:

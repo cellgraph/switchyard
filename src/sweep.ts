@@ -8,7 +8,7 @@ import {
   turnCommand,
   turnPrompt,
 } from "./engineers.ts";
-import { type Config, configuredEngineer } from "./config.ts";
+import { type Config, type EngineerChoice, configuredEngineer, roleEngineer } from "./config.ts";
 import {
   type Action,
   decide,
@@ -363,6 +363,20 @@ export class Dispatcher {
     return { path, url, defaultBranch, increment: increment === undefined ? null : plan.increment };
   }
 
+  /**
+   * The engineers chosen for the plan or issue run this workflow's PR belongs to, or null for a
+   * labeled PR that no run opened.
+   */
+  #runEngineers(workflow: Workflow): EngineerChoice | null {
+    const plan =
+      this.#incrementPlan(workflow) ??
+      this.#store.plans(workflow.repository).find((p) => p.pr?.number === workflow.number);
+    const issue = this.#store
+      .issues(workflow.repository)
+      .find((entry) => entry.pr === workflow.number);
+    return (plan ?? issue)?.engineers ?? null;
+  }
+
   /** The issue whose run opened this workflow's PR, if any. */
   #issueContext(workflow: Workflow) {
     const issue = this.#store
@@ -485,6 +499,7 @@ export class Dispatcher {
               text: increment!.text,
               attempt: action.attempt,
             }),
+            plan.engineers,
           );
           return;
         case "finish":
@@ -540,6 +555,7 @@ export class Dispatcher {
               body: this.#issueBodies.get(issueKey(issue))!,
               attempt: action.attempt,
             }),
+            issue.engineers,
           );
           return;
       }
@@ -626,22 +642,37 @@ export class Dispatcher {
             plan: this.#planContext(workflow),
             issue: this.#issueContext(workflow),
           }),
+          this.#runEngineers(workflow),
         );
     }
   }
 
-  /** Records a turn and starts it on the engineer VM. */
+  /**
+   * Records a turn and starts it on the engineer VM, as the engineer chosen for its run or the
+   * role's default.
+   */
   async #dispatch(
     turn: Omit<Parameters<Store["startTurn"]>[0], "startedAt" | "deadline" | "engineer">,
     text: string,
+    choice: EngineerChoice | null,
   ) {
-    const name = this.#config[turn.role];
-    // loadConfig checks that each role names a configured engineer.
-    const engineer = configuredEngineer(this.#config, name)!;
+    const name = roleEngineer(this.#config, choice, turn.role);
+    // loadConfig checks the defaults. A chosen engineer may have left the configuration since.
+    const engineer = configuredEngineer(this.#config, name);
     const now = Date.now();
     const startedAt = new Date(now).toISOString();
     const deadline = new Date(now + this.#config.turnTimeoutMinutes * 60_000).toISOString();
     const id = this.#store.startTurn({ ...turn, engineer: name, startedAt, deadline });
+    if (engineer === undefined) {
+      this.#store.finishTurn(
+        id,
+        "failed",
+        null,
+        `The engineer ${name} chosen for this run is no longer configured. ` +
+          `Choose another with --${turn.role}`,
+      );
+      return;
+    }
     let session: string | null = null;
     try {
       const started = await this.#rex.start(

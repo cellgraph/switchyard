@@ -1,4 +1,4 @@
-import type { Config } from "./config.ts";
+import { type Config, choiceText } from "./config.ts";
 import { localTime } from "./notify.ts";
 import {
   type EngineerVersions,
@@ -46,6 +46,8 @@ export function status(
         state: plan.state,
         notice: plan.notice,
         notifiedAt: plan.notifiedAt,
+        /** The chosen engineers that differ from the defaults, or "". */
+        engineers: choiceText(config, plan.engineers),
         commentedAt: plan.commentedAt,
         turns: store
           .planTurns(plan)
@@ -71,6 +73,7 @@ export function status(
           state: issue.state,
           notice: issue.notice,
           notifiedAt: issue.notifiedAt,
+          engineers: choiceText(config, issue.engineers),
           turns: store
             .issueTurns(issue)
             .map(({ id, role, engineer, reason, attempt, state, outcome, summary, error }) => ({
@@ -94,6 +97,14 @@ export function status(
         notice: workflow.notice,
         notifiedAt: workflow.notifiedAt,
         commentedAt: workflow.commentedAt,
+        // The issue line is gone once its run's PR is open, so the PR shows the run's engineers.
+        engineers: choiceText(
+          config,
+          store.issues(name).find((issue) => issue.pr === workflow.number)?.engineers ?? {
+            reviewer: null,
+            implementer: null,
+          },
+        ),
         turns: store
           .turns(workflow)
           .map(
@@ -185,11 +196,13 @@ export function statusText(report: ReturnType<typeof status>): string {
             ? `, #${plan.incrementPr}`
             : "";
       lines.push(`  plan ${plan.path} on ${plan.branch}: ${plan.state}${pr}`);
+      if (plan.engineers !== "") lines.push(`    chosen engineers: ${plan.engineers}`);
       const last = plan.turns.at(-1);
       if (last) lines.push(`    last turn: ${turnText(last)}`);
     }
     for (const issue of repo.issues) {
       lines.push(`  issue #${issue.number}: ${issue.state}`);
+      if (issue.engineers !== "") lines.push(`    chosen engineers: ${issue.engineers}`);
       const last = issue.turns.at(-1);
       if (last) lines.push(`    last turn: ${turnText(last)}`);
       if (issue.notice === "blocked" && last?.summary) lines.push(`    blocked: ${last.summary}`);
@@ -200,6 +213,7 @@ export function statusText(report: ReturnType<typeof status>): string {
       lines.push(
         `  #${workflow.number}${workflow.draft ? " (draft)" : ""} at ${workflow.headSha.slice(0, 7)}: ${workflow.state}${turns}`,
       );
+      if (workflow.engineers !== "") lines.push(`    chosen engineers: ${workflow.engineers}`);
       const last = workflow.turns.at(-1);
       if (last) lines.push(`    last turn: ${turnText(last)}`);
     }

@@ -168,3 +168,54 @@ export function loadConfig(path: string): Config {
 export function configuredEngineer(config: Config, name: string): Engineer | undefined {
   return Object.hasOwn(config.engineers, name) ? config.engineers[name] : undefined;
 }
+
+/** The engineers the operator chose for a plan or issue run. Null means the role's default. */
+export type EngineerChoice = { reviewer: string | null; implementer: string | null };
+
+/**
+ * Takes `--reviewer NAME` and `--implementer NAME` out of a command's arguments. Returns the
+ * remaining arguments and the choice, or why the flags are refused.
+ */
+export function engineerFlags(
+  config: Config,
+  args: string[],
+): { args: string[]; choice: EngineerChoice } | { error: string } {
+  const rest: string[] = [];
+  const choice: EngineerChoice = { reviewer: null, implementer: null };
+  for (let i = 0; i < args.length; i++) {
+    const role = { "--reviewer": "reviewer", "--implementer": "implementer" }[args[i]!] as
+      keyof EngineerChoice | undefined;
+    if (role === undefined) {
+      rest.push(args[i]!);
+      continue;
+    }
+    const name = args[++i];
+    const configured = Object.keys(config.engineers).join(", ");
+    if (name === undefined) return { error: `${args[i - 1]} needs an engineer: ${configured}` };
+    if (configuredEngineer(config, name) === undefined) {
+      return { error: `${name} isn't a configured engineer: ${configured}` };
+    }
+    choice[role] = name;
+  }
+  return { args: rest, choice };
+}
+
+/** The engineer a role runs as in a run with this choice: the chosen one, or the default. */
+export function roleEngineer(
+  config: Config,
+  choice: EngineerChoice | null,
+  role: keyof EngineerChoice,
+): string {
+  return choice?.[role] ?? config[role];
+}
+
+/** The chosen engineers that differ from the defaults, such as `reviewer luna`, or "". */
+export function choiceText(
+  defaults: { reviewer: string; implementer: string },
+  choice: EngineerChoice,
+): string {
+  return (["reviewer", "implementer"] as const)
+    .filter((role) => choice[role] !== null && choice[role] !== defaults[role])
+    .map((role) => `${role} ${choice[role]}`)
+    .join(", ");
+}
