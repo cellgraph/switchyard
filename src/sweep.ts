@@ -88,9 +88,11 @@ export class Dispatcher {
     for (const turn of this.#store.runningTurns()) {
       await this.#attempt(`settle turn ${turn.id}`, () => this.#settle(turn));
     }
+    // Read once for PR and issue advancement: only reading repositories changes issue runs.
+    const issues = this.#store.issues();
     for (const workflow of this.#store.workflows()) {
       await this.#attempt(`advance ${workflow.repository}#${workflow.number}`, () =>
-        this.#advance(workflow),
+        this.#advance(workflow, issues),
       );
     }
     // After the workflows, so an increment merged in this sweep starts the next one at once.
@@ -100,7 +102,7 @@ export class Dispatcher {
         this.#advancePlan(plan),
       );
     }
-    for (const issue of this.#store.issues()) {
+    for (const issue of issues) {
       // A run whose PR is open still needs its opening turn's deadline checked.
       if (issue.pr === null && !this.#issueBodies.has(issueKey(issue))) continue;
       await this.#attempt(`advance ${issue.repository} issue #${issue.number}`, () =>
@@ -396,15 +398,15 @@ export class Dispatcher {
   }
 
   /** The issue whose run opened this workflow's PR, if any. */
-  #issueContext(workflow: Workflow) {
-    const issue = this.#store
-      .issues(workflow.repository)
-      .find((entry) => entry.pr === workflow.number);
+  #issueContext(workflow: Workflow, issues: IssueRun[]) {
+    const issue = issues.find(
+      (entry) => entry.repository === workflow.repository && entry.pr === workflow.number,
+    );
     if (issue === undefined) return null;
     return { number: issue.number, url: issue.url, engineers: issue.engineers };
   }
 
-  async #advance(workflow: Workflow) {
+  async #advance(workflow: Workflow, issues: IssueRun[]) {
     // CI is read fresh whenever it decides the next step, because a rerun job can change its
     // result without a new head.
     let checksFailed: boolean | null = null;
@@ -414,7 +416,7 @@ export class Dispatcher {
     const plan = this.#incrementPlan(workflow, plans);
     const run = {
       plan: this.#planContext(workflow, plans, plan),
-      issue: this.#issueContext(workflow),
+      issue: this.#issueContext(workflow, issues),
     };
     const choice = (run.plan ?? run.issue)?.engineers ?? null;
     // Reading checks or interrupting a turn changes the situation, so decide again.
