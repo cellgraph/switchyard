@@ -30,7 +30,8 @@ config() {
 }
 
 # Wait until the running dispatcher's own sweeps report PR NUMBER in STATE: "open" at HEAD,
-# "ready" at the PR's head, or "closed". Prints the head. Fails after MINUTES.
+# "ready" at the PR's head, reviewed clean by the configured reviewer engineer, or "closed". Prints
+# the head. Fails after MINUTES.
 expect_status() {
   local number=$1 state=$2 head=${3:-} minutes=$4 deadline
   deadline=$((SECONDS + minutes * 60))
@@ -41,7 +42,7 @@ expect_status() {
 }
 reported() {
   on_dispatcher switchyard status --json | node -e '
-    const [repo, number, state, head, verbose] = process.argv.slice(1);
+    const [repo, reviewer, number, state, head, verbose] = process.argv.slice(1);
     const status = JSON.parse(require("fs").readFileSync(0, "utf8"));
     const entry = status.repositories.find((r) => r.repository === repo);
     if (!entry) throw new Error(`${repo} is not enabled on the dispatcher`);
@@ -50,7 +51,10 @@ reported() {
     const ok =
       state === "closed" ? !pr
       : state === "open" ? pr?.headSha === head
-      : pr?.state === "ready" && lastReview?.outcome === "clean" && lastReview.headSha === pr.headSha;
+      : pr?.state === "ready" &&
+        lastReview?.outcome === "clean" &&
+        lastReview.headSha === pr.headSha &&
+        lastReview.engineer === reviewer;
     if (ok && state === "ready") console.log(pr.headSha);
     if (!ok) {
       if (pr?.state.startsWith("paused")) {
@@ -59,7 +63,7 @@ reported() {
       }
       if (verbose) console.error(`Expected #${number} ${state}: ${JSON.stringify(pr ?? entry)}`);
       process.exit(1);
-    }' "$repo" "$@" || { (($? == 2)) && exit 1; return 1; }
+    }' "$repo" "$reviewer" "$@" || { (($? == 2)) && exit 1; return 1; }
 }
 # Check that PR NUMBER got one comment starting with TEXT, and still has one after another
 # sweep finished: a sweep reads the repository before it posts comments, so the second sweep to
@@ -177,6 +181,7 @@ turns_cleaned() {
 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$engineer" "cat >$script && rm -f $result $result-unlabeled $result-issue $result-issue-pr $log" <"$repo_dir/scripts/remote/smoke-engineer.sh"
 interval=$(config sweepIntervalSeconds)
 login=$(config engineerLogin)
+reviewer=$(config reviewer)
 operator=$(config operatorLogin)
 # "undefined" when unset, which means on.
 notifications=$(config notifications)
