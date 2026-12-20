@@ -98,7 +98,7 @@ export function localTime(at: string, timeZone: string) {
  */
 export type NotificationChannel =
   | { channel: "exe"; url: string }
-  /** `url` is the Bot API base with the bot's token, such as an integration's `/bot`. */
+  /** `url` is the Bot API base with the bot's token, or an integration that adds the token. */
   | { channel: "telegram"; url: string; chatId: string | number }
   /** `url` posts to a Slack incoming webhook. */
   | { channel: "slack"; url: string };
