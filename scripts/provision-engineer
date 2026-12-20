@@ -40,12 +40,6 @@ remote "bash -s -- $(printf '%q ' "$REX" "$GH_HOST")" <"$repo/scripts/remote/sta
 # Add the engineer VM to this workstation's Rex hosts. Only `rex hosts` runs here: this
 # workstation's `rex server install` would install its own build on the engineer VM.
 label=${host%%.*}
-if rex hosts list --json | node -e '
-  const { hosts } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  process.exit(hosts.some((h) => h.label.toLowerCase() === process.argv[1].toLowerCase()) ? 0 : 1);
-' "$label"; then
-  rex hosts edit "$label" --endpoint "ssh://$host"
-else
-  rex hosts add "$label" "ssh://$host"
-fi
+# `edit` fails when no host has the label, as on the first run; `add` then creates it.
+rex hosts edit "$label" --endpoint "ssh://$host" 2>/dev/null || rex hosts add "$label" "ssh://$host"
 remote 'rex version && claude --version && codex --version && opencode --version'

@@ -28,7 +28,6 @@ running_gh_host() {
 }
 # whoami starts a stopped server through rex.socket, so the environment check sees it running.
 if [[ $(running_version) != "$version" || $(running_gh_host) != "$gh_host" ]]; then
-  systemctl --user daemon-reload
   systemctl --user restart rex.service
   actual=$(running_version)
   [[ $actual == "$version" ]] ||
