@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
 export type Provider = "claude" | "codex" | "opencode";
 /**
@@ -167,4 +168,55 @@ export function loadConfig(path: string): Config {
 /** The configured engineer with this name, or undefined if there's none. */
 export function configuredEngineer(config: Config, name: string): Engineer | undefined {
   return Object.hasOwn(config.engineers, name) ? config.engineers[name] : undefined;
+}
+
+/** The engineers the operator chose for a plan or issue run. Null means the role's default. */
+export type EngineerChoice = { reviewer: string | null; implementer: string | null };
+
+/**
+ * Takes `--reviewer NAME` and `--implementer NAME` out of a command's arguments. Returns the
+ * remaining arguments and the choice, or why the flags are refused.
+ */
+export function engineerFlags(
+  config: Config,
+  args: string[],
+): { args: string[]; choice: EngineerChoice } | { error: string } {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: { reviewer: { type: "string" }, implementer: { type: "string" } },
+    });
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+  const { reviewer = null, implementer = null } = parsed.values;
+  for (const name of [reviewer, implementer]) {
+    if (name !== null && configuredEngineer(config, name) === undefined) {
+      const configured = Object.keys(config.engineers).join(", ");
+      return { error: `${name} isn't a configured engineer: ${configured}` };
+    }
+  }
+  return { args: parsed.positionals, choice: { reviewer, implementer } };
+}
+
+/** The engineer a role runs as in a run with this choice: the chosen one, or the default. */
+export function roleEngineer(
+  config: Config,
+  choice: EngineerChoice | null,
+  role: keyof EngineerChoice,
+): string {
+  return choice?.[role] ?? config[role];
+}
+
+/** The chosen engineers that differ from the defaults, such as `reviewer luna`, or "". */
+export function choiceText(
+  defaults: { reviewer: string; implementer: string },
+  choice: EngineerChoice,
+): string {
+  return (["reviewer", "implementer"] as const)
+    .filter((role) => choice[role] !== null && choice[role] !== defaults[role])
+    .map((role) => `${role} ${choice[role]}`)
+    .join(", ");
 }

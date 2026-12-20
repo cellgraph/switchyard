@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import type { EngineerChoice } from "./config.ts";
 import type { EngineerResult, Role } from "./engineers.ts";
 import type { Pause, Turn, TurnState } from "./decide.ts";
 import type { OpenPullRequest, RateLimit } from "./github.ts";
@@ -67,6 +68,8 @@ export type Plan = {
   commentedAt: string | null;
   /** Turns up to this ID belong to before the plan was last resumed. */
   resumedAfter: number;
+  /** The engineers chosen for the plan's increment PRs and plan PR. */
+  engineers: EngineerChoice;
 };
 
 /** An issue run: an Implementer turn opens a PR for the issue, which then is an ordinary labeled PR. */
@@ -88,6 +91,8 @@ export type IssueRun = {
   notifiedAt: string | null;
   /** Turns up to this ID belong to before the run was last continued. */
   resumedAfter: number;
+  /** The engineers chosen for the run and its PR. */
+  engineers: EngineerChoice;
 };
 
 export type TurnRecord = Turn & {
@@ -111,7 +116,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 7;
+const schemaVersion = 8;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -187,6 +192,8 @@ export class Store {
         commented_at TEXT,
         resumed_after INTEGER NOT NULL,
         started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        reviewer TEXT,
+        implementer TEXT,
         PRIMARY KEY (repository, branch)
       );
       CREATE TABLE IF NOT EXISTS issues (
@@ -200,6 +207,8 @@ export class Store {
         notice_at TEXT,
         notified_at TEXT,
         resumed_after INTEGER NOT NULL,
+        reviewer TEXT,
+        implementer TEXT,
         PRIMARY KEY (repository, number)
       );
       CREATE TABLE IF NOT EXISTS turns (
@@ -472,14 +481,38 @@ export class Store {
     path: string;
     url: string;
     defaultBranch: string;
+    engineers: EngineerChoice;
   }): boolean {
     const { changes } = this.#db
       .prepare(
-        `INSERT INTO plans (repository, branch, path, url, default_branch, resumed_after)
-         VALUES (?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
+        `INSERT INTO plans (repository, branch, path, url, default_branch, reviewer, implementer,
+           resumed_after)
+         VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
          ON CONFLICT (repository, branch) DO NOTHING`,
       )
-      .run(plan.repository, plan.branch, plan.path, plan.url, plan.defaultBranch);
+      .run(
+        plan.repository,
+        plan.branch,
+        plan.path,
+        plan.url,
+        plan.defaultBranch,
+        plan.engineers.reviewer,
+        plan.engineers.implementer,
+      );
+    return changes > 0;
+  }
+
+  /**
+   * Changes the engineers chosen for a plan's later turns. A role chosen as null keeps its earlier
+   * choice. False if there's no such plan.
+   */
+  chooseEngineersForPlan(repository: string, branch: string, choice: EngineerChoice): boolean {
+    const { changes } = this.#db
+      .prepare(
+        `UPDATE plans SET reviewer = coalesce(?, reviewer), implementer = coalesce(?, implementer)
+         WHERE repository = ? AND branch = ?`,
+      )
+      .run(choice.reviewer, choice.implementer, repository, branch);
     return changes > 0;
   }
 
@@ -507,6 +540,10 @@ export class Store {
       notifiedAt: row.notified_at as string | null,
       commentedAt: row.commented_at as string | null,
       resumedAfter: row.resumed_after as number,
+      engineers: {
+        reviewer: row.reviewer as string | null,
+        implementer: row.implementer as string | null,
+      },
     }));
   }
 
@@ -600,14 +637,42 @@ export class Store {
   }
 
   /** Records an issue run as started. False if the issue already has a run. */
-  startIssue(issue: { repository: string; number: number; url: string; defaultBranch: string }) {
+  startIssue(issue: {
+    repository: string;
+    number: number;
+    url: string;
+    defaultBranch: string;
+    engineers: EngineerChoice;
+  }) {
     const { changes } = this.#db
       .prepare(
-        `INSERT INTO issues (repository, number, url, default_branch, resumed_after)
-         VALUES (?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
+        `INSERT INTO issues (repository, number, url, default_branch, reviewer, implementer,
+           resumed_after)
+         VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(max(id), 0) FROM turns))
          ON CONFLICT (repository, number) DO NOTHING`,
       )
-      .run(issue.repository, issue.number, issue.url, issue.defaultBranch);
+      .run(
+        issue.repository,
+        issue.number,
+        issue.url,
+        issue.defaultBranch,
+        issue.engineers.reviewer,
+        issue.engineers.implementer,
+      );
+    return changes > 0;
+  }
+
+  /**
+   * Changes the engineers chosen for an issue run's later turns. A role chosen as null keeps its
+   * earlier choice. False if there's no such run.
+   */
+  chooseEngineersForIssue(repository: string, number: number, choice: EngineerChoice): boolean {
+    const { changes } = this.#db
+      .prepare(
+        `UPDATE issues SET reviewer = coalesce(?, reviewer), implementer = coalesce(?, implementer)
+         WHERE repository = ? AND number = ?`,
+      )
+      .run(choice.reviewer, choice.implementer, repository, number);
     return changes > 0;
   }
 
@@ -630,6 +695,10 @@ export class Store {
       noticeAt: row.notice_at as string | null,
       notifiedAt: row.notified_at as string | null,
       resumedAfter: row.resumed_after as number,
+      engineers: {
+        reviewer: row.reviewer as string | null,
+        implementer: row.implementer as string | null,
+      },
     }));
   }
 

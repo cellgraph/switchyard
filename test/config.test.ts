@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadConfig } from "../src/config.ts";
+import { choiceText, engineerFlags, loadConfig, roleEngineer } from "../src/config.ts";
 
 const notifyUrl = "https://notify.example/switchyard";
 
@@ -113,5 +113,65 @@ describe("engineer VM settings", () => {
     ["agentLogin", "engineerLogin"],
   ])("are refused under the old key %s, naming %s", (old, renamed) => {
     expect(() => load({ notifyUrl, [old]: "x" })).toThrow(`${old} is now ${renamed}`);
+  });
+});
+
+describe("choosing engineers for a run", () => {
+  const config = load({
+    notifyUrl,
+    engineers: {
+      luna: { provider: "codex", model: "gpt-6-luna" },
+      opus: { provider: "claude", model: "opus" },
+    },
+    reviewer: "luna",
+    implementer: "opus",
+  });
+
+  it.each([
+    ["no flags", ["o/r", "p.md"], { reviewer: null, implementer: null }],
+    ["--reviewer", ["o/r", "--reviewer", "opus", "p.md"], { reviewer: "opus", implementer: null }],
+    [
+      "both flags",
+      ["--implementer", "luna", "o/r", "--reviewer", "opus"],
+      { reviewer: "opus", implementer: "luna" },
+    ],
+  ])("takes %s out of the arguments", (_, args, choice) => {
+    expect(engineerFlags(config, args)).toEqual({
+      args: args.filter((arg, i) => !arg.startsWith("--") && !args[i - 1]?.startsWith("--")),
+      choice,
+    });
+  });
+
+  it.each([
+    [
+      "an unknown engineer",
+      ["--reviewer", "sonnet"],
+      "sonnet isn't a configured engineer: luna, opus",
+    ],
+  ])("refuses %s and lists the configured engineers", (_, args, error) => {
+    expect(engineerFlags(config, args)).toEqual({ error });
+  });
+
+  it("refuses a flag without a name", () => {
+    expect(engineerFlags(config, ["--implementer"])).toEqual({
+      error: "Option '--implementer <value>' argument missing",
+    });
+  });
+
+  it.each([
+    ["no choice", null, "reviewer", "luna"],
+    ["no choice for the role", { reviewer: null, implementer: "luna" }, "reviewer", "luna"],
+    ["the chosen engineer", { reviewer: "opus", implementer: null }, "reviewer", "opus"],
+  ] as const)("runs a role with %s as the default or the choice", (_, choice, role, name) => {
+    expect(roleEngineer(config, choice, role)).toBe(name);
+  });
+
+  it.each([
+    [{ reviewer: null, implementer: null }, ""],
+    [{ reviewer: "luna", implementer: "opus" }, ""],
+    [{ reviewer: "opus", implementer: "opus" }, "reviewer opus"],
+    [{ reviewer: "opus", implementer: "luna" }, "reviewer opus, implementer luna"],
+  ])("shows only the choices that differ from the defaults: %j", (choice, text) => {
+    expect(choiceText(config, choice)).toBe(text);
   });
 });

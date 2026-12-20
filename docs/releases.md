@@ -41,6 +41,8 @@ becomes
 
 Both roles may name the same engineer. The database's schema changes, so the first start of this release empties it, and the dispatcher forgets the plans, issue runs and turns in progress. Deploy it when none are running. Labeled PRs are read again from GitHub on the next sweep.
 
+**Engineers for a run.** `plan start` and `issue start` take `--reviewer NAME` and `--implementer NAME` to choose engineers for one run. The configuration doesn't change.
+
 ## Deploying a release
 
 From a checkout of the release, on any Linux machine with bash, git and SSH access to the dispatcher VM:

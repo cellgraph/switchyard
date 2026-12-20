@@ -37,6 +37,7 @@ describe("statusText", () => {
               state: "paused: blocked",
               notice: "blocked",
               notifiedAt: null,
+              engineers: "reviewer luna",
               turns: [
                 {
                   id: 9,
@@ -64,6 +65,7 @@ describe("statusText", () => {
     expect(text).toContain("Release: v0.2.0 at 0123456789ab");
     expect(text).toContain(
       "  issue #120: paused: blocked\n" +
+        "    chosen engineers: reviewer luna\n" +
         "    last turn: opus as implementer: succeeded, blocked\n" +
         "    blocked: The issue doesn't say which API version to target.",
     );
