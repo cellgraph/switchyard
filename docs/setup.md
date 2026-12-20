@@ -8,7 +8,7 @@ Keep the configuration and the engineer VM's environment file with your environm
 
 - **Two Ubuntu VMs** with systemd, x86_64 or arm64, reachable over SSH with passwordless sudo. The **dispatcher VM** runs Switchyard and its SQLite database. The **engineer VM** runs engineer turns. Treat it as disposable: engineers run there without permission prompts.
 - **GitHub access that adds credentials outside the VMs.** Neither VM holds a GitHub token. The engineer VM needs a base URL that `git` uses in place of `https://github.com/` and a host for `gh`. The dispatcher needs a GitHub REST API URL. Both act as one GitHub App installation with read-write access to each enabled repository, and engineer reviews appear under one GitHub login.
-- **A notification endpoint** that accepts a `POST` of JSON `{"title", "body", "url"}` and answers with a 2xx status. It's optional: you can [turn direct notifications off](#3-deploy-the-dispatcher).
+- **A notification channel:** exe.dev, Telegram or Slack, reached through an integration that holds its secret, as [Notification channels](#notification-channels) describes. It's optional: you can turn direct notifications off.
 - **A Claude Code or Codex subscription**, or both, for the engineer VM to log in with, or models that OpenCode reaches on the engineer VM.
 - **A workstation** running Linux with bash, git, SSH access to both VMs, and the Rex CLI, which registers the engineer VM's Rex server. Use a checkout of a release tag, as [Releases](releases.md) describes.
 
@@ -20,7 +20,7 @@ Keep the configuration and the engineer VM's environment file with your environm
 - the engineer VM's `git` base URL and `gh` host
 - the dispatcher's GitHub API URL
 - the GitHub login engineer reviews appear under, and your own login
-- the notification URL, or that you want direct notifications off
+- the [notification channel](#notification-channels) and its URL, and for Telegram the chat, or that you want direct notifications off
 
 ## 2. Provision the engineer VM
 
@@ -46,7 +46,7 @@ Then run `scripts/provision-engineer ENGINEER_HOST ENV_FILE`. It installs the pi
 ```json
 {
   "githubApiUrl": "https://github-api-proxy.example",
-  "notifyUrl": "https://notify.example/switchyard",
+  "notifications": { "channel": "exe", "url": "https://notify.example/switchyard" },
   "repositories": [],
   "sweepIntervalSeconds": 60,
   "databasePath": "/var/lib/switchyard/switchyard.db",
@@ -67,13 +67,13 @@ Then run `scripts/provision-engineer ENGINEER_HOST ENV_FILE`. It installs the pi
 
 `environments` names each engineer VM that turns run on, by its Rex server. `engineers` names each provider CLI and model that turns can run, and the environment each runs in, and `reviewer` and `implementer` each name the engineer that runs that role. The [operating guide](guide.md#choosing-engineers) says how to choose them.
 
-Direct notifications are on by default. To turn them off, set `"notifications": false`. Then `notifyUrl` isn't needed. Comments on PRs still mention `operatorLogin`, but paused plans and issue runs, which have no PR yet, and low disk on the engineer VM show only in `switchyard status`.
+`notifications` names the [channel](#notification-channels) for direct notifications. To turn them off, set `"notifications": false`. Comments on PRs still mention `operatorLogin`, but paused plans and issue runs, which have no PR yet, and low disk on the engineer VM show only in `switchyard status`.
 
 The [architecture overview](architecture.md#configuration) lists every setting and the optional limits.
 
 Then run `scripts/deploy DISPATCHER_HOST RELEASE CONFIG_JSON`. It installs the release, writes the configuration to `/etc/switchyard/config.json` and starts the `switchyard` service. It prints the dispatcher's SSH key. Add that key to `~/.ssh/authorized_keys` of the account on each environment's engineer VM, so the dispatcher reaches its Rex server. If you can't reach the engineer VM, ask the operator to add it.
 
-Check with `scripts/check DISPATCHER_HOST RELEASE`. It fails, naming the problem, unless the dispatcher runs the release, reads every enabled repository, and reaches each environment at the release's pinned versions.
+Check with `scripts/check DISPATCHER_HOST RELEASE`. With notifications on, also run `switchyard notify` on the dispatcher VM: it fails with the channel's error unless the test message arrives. It fails, naming the problem, unless the dispatcher runs the release, reads every enabled repository, and reaches each environment at the release's pinned versions.
 
 ## 4. Enable a repository
 
@@ -114,3 +114,11 @@ Optional:
 ## 5. Try it
 
 **Operator.** Label a small PR `switchyard`. Within a few sweeps, `switchyard status` on the dispatcher VM shows a Reviewer turn, and an engineer review appears on the PR. The [operating guide](guide.md) explains the rest, including how to start a plan.
+
+## Notification channels
+
+Switchyard holds no channel secrets ([ADR-0010](adr/0010-notification-channels.md)). Each channel's `url` points at an integration that stores the secret and adds it to the request. With exe.dev, create the integration and attach it to the dispatcher VM, such as with `integrations attach NAME vm:DISPATCHER_VM`, so the dispatcher reaches it at `https://NAME.int.exe.xyz`. Then run `switchyard notify` on the dispatcher VM to check it.
+
+- **exe.dev.** Notifications go to the operator's exe.dev app. Set up exe.dev's `notify` integration for the dispatcher VM, and configure `{"channel": "exe", "url": "https://NAME.int.exe.xyz/"}`. Any endpoint that accepts a `POST` of JSON `{"title", "body", "url"}` and answers with a 2xx status works too.
+- **Telegram.** Create a bot with @BotFather, add it to the chat that should get notifications, and find the chat's ID with the Bot API's `getUpdates`, or use `@channelusername` for a public channel. Add exe.dev's `telegram` integration with the bot's token, for example from `https://exe.dev/integrations/add?service=telegram&attach=vm:DISPATCHER_VM`. It adds the token to the path, so configure `{"channel": "telegram", "url": "https://NAME.int.exe.xyz/bot", "chatId": CHAT_ID}`. Switchyard calls `sendMessage` at `url/sendMessage`.
+- **Slack.** Create a Slack incoming webhook for the channel, or let exe.dev create one with `integrations setup slack`. To add an existing webhook, run `ssh exe.dev integrations add slack --name NAME --webhook-url WEBHOOK_URL --attach vm:DISPATCHER_VM`. Configure `{"channel": "slack", "url": "https://NAME.int.exe.xyz/"}`. exe.dev limits Slack messages to 5 a minute.

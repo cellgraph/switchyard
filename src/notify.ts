@@ -92,17 +92,69 @@ export function localTime(at: string, timeZone: string) {
   );
 }
 
-/** Sends a push notification through the exe.dev notify integration. */
-export async function send(notifyUrl: string, message: Notification) {
-  const response = await fetch(notifyUrl, {
+/**
+ * Where direct notifications go. Each URL points at an integration that holds the channel's
+ * secret and adds it to the request, so the configuration holds none. (ADR-0010)
+ */
+export type NotificationChannel =
+  | { channel: "exe"; url: string }
+  /** `url` is the Bot API base with the bot's token, such as an integration's `/bot`. */
+  | { channel: "telegram"; url: string; chatId: string | number }
+  /** `url` posts to a Slack incoming webhook. */
+  | { channel: "slack"; url: string };
+
+type Post = { url: string; body: unknown };
+
+/** How each channel posts a notification. Adding a channel means adding an entry here. */
+const channels: {
+  [Name in NotificationChannel["channel"]]: (
+    settings: Extract<NotificationChannel, { channel: Name }>,
+    message: Notification,
+  ) => Post;
+} = {
+  exe: ({ url }, message) => ({ url, body: message }),
+  telegram: ({ url, chatId }, { title, body }) => ({
+    url: `${url}/sendMessage`,
+    body: { chat_id: chatId, text: `${title}\n${body}` },
+  }),
+  slack: ({ url }, { title, body }) => ({
+    url,
+    body: { text: `*${mrkdwn(title)}*\n${mrkdwn(body)}` },
+  }),
+};
+
+/** Slack reads &, < and > as markup in message text. */
+const mrkdwn = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** The request that sends a notification through a channel. */
+export function post(settings: NotificationChannel, message: Notification): Post {
+  return (channels[settings.channel] as (s: NotificationChannel, m: Notification) => Post)(
+    settings,
+    message,
+  );
+}
+
+/** Sends a notification through a channel. A failed delivery throws with the channel's response. */
+export async function send(settings: NotificationChannel, message: Notification) {
+  const { url, body } = post(settings, message);
+  const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(message),
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) {
     throw new Error(
-      `Notification returned ${response.status}: ${(await response.text()).slice(0, 200)}`,
+      `${settings.channel} notification returned ${response.status}: ${(await response.text()).slice(0, 200)}`,
     );
   }
+}
+
+/** The message `switchyard notify` sends to check the channel. */
+export function testNotification(at: string, timeZone: string): Notification {
+  return {
+    title: "Test notification",
+    body: `${localTime(at, timeZone)}\nSwitchyard sends direct notifications here.`,
+  };
 }

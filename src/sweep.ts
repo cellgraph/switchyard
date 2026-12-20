@@ -755,16 +755,16 @@ export class Dispatcher {
    * only the comments go out.
    */
   async #notify(freeBytes: ReadonlyMap<string, number>) {
-    const { notifyUrl } = this.#config;
+    const { notifications } = this.#config;
     for (const [environment, free] of freeBytes) {
       const { minFreeDiskGiB } = this.#config.environments[environment]!;
       const notified = this.#store.housekeeping(environment)?.lowDiskNotifiedAt != null;
       const low = free < minFreeDiskGiB * 1024 ** 3;
       if (!low && notified) this.#store.markLowDiskNotified(environment, null);
-      if (notifyUrl === null || !low || notified) continue;
+      if (notifications === null || !low || notified) continue;
       await this.#attempt(`notify low disk in ${environment}`, async () => {
         await send(
-          notifyUrl,
+          notifications,
           lowDiskNotification(
             new Date().toISOString(),
             this.#config.timeZone,
@@ -780,14 +780,14 @@ export class Dispatcher {
     for (const plan of this.#store.plans()) {
       if (plan.notice === null || plan.noticeAt === null) continue;
       const { repository, path } = plan;
-      if (notifyUrl !== null && plan.notifiedAt === null) {
+      if (notifications !== null && plan.notifiedAt === null) {
         await this.#attempt(`notify ${repository} ${plan.branch}`, async () => {
           const subject =
             plan.pr === null
               ? { repository, name: path, url: plan.url }
               : { repository, name: `#${plan.pr.number}`, url: plan.pr.url };
           await send(
-            notifyUrl,
+            notifications,
             notification(plan.notice!, plan.noticeAt!, this.#config.timeZone, subject),
           );
           this.#store.markPlanNotified(plan);
@@ -801,12 +801,12 @@ export class Dispatcher {
       }
     }
     for (const issue of this.#store.issues()) {
-      if (notifyUrl === null) break;
+      if (notifications === null) break;
       if (issue.notice === null || issue.noticeAt === null || issue.notifiedAt !== null) continue;
       const { repository, number } = issue;
       await this.#attempt(`notify ${repository} issue #${number}`, async () => {
         await send(
-          notifyUrl,
+          notifications,
           notification(issue.notice!, issue.noticeAt!, this.#config.timeZone, {
             repository,
             name: `issue #${number}`,
@@ -820,10 +820,10 @@ export class Dispatcher {
     for (const workflow of this.#store.workflows()) {
       if (workflow.notice === null || workflow.noticeAt === null) continue;
       const { repository, number, notice } = workflow;
-      if (notifyUrl !== null && workflow.notifiedAt === null) {
+      if (notifications !== null && workflow.notifiedAt === null) {
         await this.#attempt(`notify ${repository}#${number}`, async () => {
           await send(
-            notifyUrl,
+            notifications,
             notification(notice, workflow.noticeAt!, this.#config.timeZone, {
               ...workflow,
               name: `#${number}`,

@@ -12,7 +12,7 @@ Every `sweepIntervalSeconds`, or at once after a sweep that moved work forward, 
 2. Stops the running turns of ended workflows, plans and issue runs, and settles turns whose Rex block has closed. It copies the turn's output back, parses it, and for a Reviewer checks that GitHub shows the named review by `engineerLogin`. The review counts for the commit GitHub shows it on, even if that isn't the head the Reviewer reported.
 3. Takes each workflow's next step, then each plan's, then each issue run's. Pure functions in `src/decide.ts` choose them: `decide` for a PR, `decidePlan` for a plan and `decideIssue` for an issue run.
 4. At most once an hour in each environment, removes old turn directories and Codex and OpenCode sessions from its engineer VM, as described under [Turns](#turns). Other sweeps only measure each environment's free disk.
-5. Sends notifications for newly paused workflows, plans and issue runs, for plans ready for review, for opt-in PRs that become ready to merge, and when an environment's free disk is low. Each notification about a PR is also a comment on it that mentions `operatorLogin` and says what the PR needs, so it shows up in the operator's GitHub notifications. The dispatcher records each notification and comment once it's accepted, so each event gets one of each, and retries a failed one on the next sweep. With `notifications` off, it sends nothing to `notifyUrl` and records no notification. The comments are the same.
+5. Sends notifications for newly paused workflows, plans and issue runs, for plans ready for review, for opt-in PRs that become ready to merge, and when an environment's free disk is low. Each notification about a PR is also a comment on it that mentions `operatorLogin` and says what the PR needs, so it shows up in the operator's GitHub notifications. The dispatcher records each notification and comment once it's accepted, so each event gets one of each, and retries a failed one on the next sweep. Notifications go through the channel that `notifications` names, exe.dev, Telegram or Slack, and each channel is one implementation in `src/notify.ts` ([ADR-0010](adr/0010-notification-channels.md)). With `notifications` off, it sends none and records no notification. The comments are the same.
 
 Every step commits as it goes. SIGTERM ends the process, and the next start continues from GitHub and the recorded turns.
 
@@ -72,8 +72,10 @@ The file at `SWITCHYARD_CONFIG` (default `/etc/switchyard/config.json`) sets:
 
 - `githubApiUrl`, `sweepIntervalSeconds`, `databasePath`
 - `repositories`: each `OWNER/REPO` set up as [Setting up Switchyard](setup.md#4-enable-a-repository) describes
-- `notifications`: whether the dispatcher sends direct notifications, `true` (default) or `false`. Comments on PRs don't depend on it.
-- `notifyUrl`: the endpoint for direct notifications, required unless `notifications` is `false`
+- `notifications`: the channel for direct notifications, or `false` to send none. Comments on PRs don't depend on it. Each channel's `url` points at an integration that adds the channel's secret, so the configuration holds none:
+  - `{"channel": "exe", "url": "..."}` posts JSON `{"title", "body", "url"}` to `url`.
+  - `{"channel": "telegram", "url": "...", "chatId": ...}` calls the Telegram Bot API's `sendMessage` at `url/sendMessage` for the chat, by ID or `@username`. `url` stands for `https://api.telegram.org/botTOKEN`.
+  - `{"channel": "slack", "url": "..."}` posts an incoming-webhook message to `url`.
 - `environments`: engineer VMs by name, each `{"rexServer": "...", "maxConcurrentTurns": N, "retentionDays": N, "minFreeDiskGiB": N}`. `rexServer` is the VM's Rex server, as `rex -S` takes it. The limits are optional: each defaults to the top-level setting of the same name.
 - `engineerLogin`: the GitHub login engineer reviews appear under
 - `operatorLogin`: the GitHub login of the operator, which comments mention when a PR needs them
