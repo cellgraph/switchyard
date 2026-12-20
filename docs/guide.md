@@ -60,12 +60,23 @@ Run `switchyard` on the dispatcher VM. The deploy installs it there as `/usr/loc
 
 ## Choosing engineers
 
-The `reviewer` and `implementer` settings in the configuration each name a provider CLI on the engineer VM and a model: `{"provider": "claude" | "codex" | "opencode", "model": "...", "effort": "..."}`. `effort` is optional.
+`engineers` in the configuration names each engineer, a provider CLI on the engineer VM and a model: `{"provider": "claude" | "codex" | "opencode", "model": "...", "effort": "..."}`. `effort` is optional. The `reviewer` and `implementer` settings each name the engineer that runs that role:
+
+```json
+"engineers": {
+  "codex-high": { "provider": "codex", "model": "MODEL", "effort": "high" },
+  "claude": { "provider": "claude", "model": "MODEL" }
+},
+"reviewer": "codex-high",
+"implementer": "claude"
+```
+
+To try another model, add an engineer for it and point a role at it.
 
 - `claude` and `codex` take the provider's own model names. `effort` goes to Claude Code as `--effort` and to Codex as its reasoning effort.
 - `opencode` takes a model as `PROVIDER/MODEL`, which goes to `opencode run --model` unchanged. It can name any provider OpenCode knows on the engineer VM: a built-in one, such as `opencode/big-pickle`, or one that OpenCode's configuration or a plugin adds, such as a gateway serving Claude models. Run `opencode models` on the engineer VM to list them. `effort` becomes the model's variant, `PROVIDER/MODEL#EFFORT`, so use a variant the model has. Switchyard doesn't set up OpenCode's providers or credentials.
 
-A configuration with an `opencode` model that has no `/` is rejected. Restart the service after changing either setting.
+A configuration with an `opencode` model that has no `/`, or with a role that names an engineer not in `engineers`, is rejected. Restart the service after changing these settings. Turns that are running keep the engineer they started with.
 
 ## Commands
 
@@ -149,11 +160,14 @@ Engineer VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0, O
 Retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex and OpenCode sessions
 cellgraph/switchyard: swept Dec 5, 2:15 PM CST
   plan docs/plans/010-guide.md on plan/010-guide: increment 2: increment PR open, #51
+    last turn: claude as implementer: succeeded, done
   issue #57: paused: blocked
+    last turn: claude as implementer: succeeded, blocked
     blocked: The issue doesn't say which time zone the report uses.
   #51 at 3f2a9c1: reviewer running, 3 turns
+    last turn: codex-high as reviewer: running
   #48 at 9b07d2e: paused: allowance, 12 turns
-    last turn: Timed out after 45 minutes
+    last turn: claude as implementer: unknown — Timed out after 45 minutes
 ```
 
 - **Release** is the version tag, or for an untagged commit how far it is from the last tag, and the commit that the dispatcher runs. `none recorded` means `scripts/deploy` didn't install this copy.
@@ -165,7 +179,7 @@ cellgraph/switchyard: swept Dec 5, 2:15 PM CST
 - Each **plan** line shows the plan file, its branch, its state, and its current PR.
 - Each **issue** line shows an issue run whose PR isn't open yet, and its state. `blocked:` below it gives the engineer's reason.
 - Each **PR** line shows its number, `(draft)` for a draft, its head commit, its state, and how many turns it has had.
-- **last turn** gives the error of the latest turn, if it had one.
+- **last turn** gives the latest turn: the engineer that ran it, its role, its state and outcome, and its error, if it had one.
 
 A plan's state is `increment N:` followed by what it's doing:
 
@@ -200,7 +214,7 @@ A PR's state is one of:
 | `merge refused: …`                                       | GitHub refused the merge, often for required checks. The next sweep tries again |
 | `paused: escalated`, `allowance`, `blocked` or `retries` | Waiting for the operator. See [When work pauses](#when-work-pauses)             |
 
-A failed or timed-out turn is retried on the next sweep, up to `maxAttempts` times. The state and last turn show the latest attempt. Use `status --json` to see every turn, with its role, reason, attempt, outcome, the engineer's summary and error.
+A failed or timed-out turn is retried on the next sweep, up to `maxAttempts` times. The state and last turn show the latest attempt. Use `status --json` to see every turn, with its role, engineer, reason, attempt, outcome, the engineer's summary and error.
 
 ## When work pauses
 

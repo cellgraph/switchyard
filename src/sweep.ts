@@ -8,7 +8,7 @@ import {
   turnCommand,
   turnPrompt,
 } from "./engineers.ts";
-import type { Config } from "./config.ts";
+import { type Config, configuredEngineer } from "./config.ts";
 import {
   type Action,
   decide,
@@ -300,7 +300,11 @@ export class Dispatcher {
   ): Promise<["succeeded" | "failed" | "unknown", EngineerResult | null, string | null]> {
     const exit = files.exit?.trim() ?? null;
     if (exit === null) return ["unknown", null, "The turn ended without an exit status"];
-    const provider = this.#config[turn.role].provider;
+    const engineer = configuredEngineer(this.#config, turn.engineer);
+    if (engineer === undefined) {
+      return ["unknown", null, `The engineer ${turn.engineer} is no longer configured`];
+    }
+    const { provider } = engineer;
     const parse = {
       claude: parseClaudeOutput,
       codex: parseCodexOutput,
@@ -628,22 +632,25 @@ export class Dispatcher {
 
   /** Records a turn and starts it on the engineer VM. */
   async #dispatch(
-    turn: Omit<Parameters<Store["startTurn"]>[0], "startedAt" | "deadline">,
+    turn: Omit<Parameters<Store["startTurn"]>[0], "startedAt" | "deadline" | "engineer">,
     text: string,
   ) {
+    const name = this.#config[turn.role];
+    // loadConfig checks that each role names a configured engineer.
+    const engineer = configuredEngineer(this.#config, name)!;
     const now = Date.now();
     const startedAt = new Date(now).toISOString();
     const deadline = new Date(now + this.#config.turnTimeoutMinutes * 60_000).toISOString();
-    const id = this.#store.startTurn({ ...turn, startedAt, deadline });
+    const id = this.#store.startTurn({ ...turn, engineer: name, startedAt, deadline });
     let session: string | null = null;
     try {
       const started = await this.#rex.start(
         turnDirectory({ repository: turn.repository, id, startedAt }),
         {
-          "prompt.md": turnPrompt(this.#config[turn.role], turn.role, text),
+          "prompt.md": turnPrompt(engineer, turn.role, text),
           "schema.json": JSON.stringify(resultSchema(turn.role)),
         },
-        turnCommand(this.#config[turn.role]),
+        turnCommand(engineer),
         (created) => {
           session = created;
           this.#store.setTurnSession(id, created, null);
@@ -658,6 +665,7 @@ export class Dispatcher {
         plan: turn.plan ?? undefined,
         increment: turn.increment ?? undefined,
         role: turn.role,
+        engineer: name,
         attempt: turn.attempt,
       });
     } catch (error) {

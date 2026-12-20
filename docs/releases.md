@@ -15,6 +15,32 @@ A Switchyard release is a version tag, such as `v0.2.0`, on a commit of the defa
 
 Don't move or delete a pushed tag. Cut a new release instead.
 
+## Release notes
+
+What changes for an operator upgrading to the next release. When you cut it, title this section's entry with its tag.
+
+### Next release
+
+**Named engineers.** `engineers` in the configuration maps names to engineers, and `reviewer` and `implementer` each name one. A configuration in the earlier form is refused. To convert one, move each role's engineer into `engineers` under a name of your choice, and set the role to that name:
+
+```json
+"reviewer": { "provider": "codex", "model": "MODEL", "effort": "high" },
+"implementer": { "provider": "claude", "model": "MODEL" }
+```
+
+becomes
+
+```json
+"engineers": {
+  "codex-high": { "provider": "codex", "model": "MODEL", "effort": "high" },
+  "claude": { "provider": "claude", "model": "MODEL" }
+},
+"reviewer": "codex-high",
+"implementer": "claude"
+```
+
+Both roles may name the same engineer. The database's schema changes, so the first start of this release empties it, and the dispatcher forgets the plans, issue runs and turns in progress. Deploy it when none are running. Labeled PRs are read again from GitHub on the next sweep.
+
 ## Deploying a release
 
 From a checkout of the release, on any Linux machine with bash, git and SSH access to the dispatcher VM:

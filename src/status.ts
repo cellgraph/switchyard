@@ -49,9 +49,10 @@ export function status(
         commentedAt: plan.commentedAt,
         turns: store
           .planTurns(plan)
-          .map(({ id, role, reason, attempt, state, outcome, summary, error }) => ({
+          .map(({ id, role, engineer, reason, attempt, state, outcome, summary, error }) => ({
             id,
             role,
+            engineer,
             reason,
             attempt,
             state,
@@ -72,9 +73,10 @@ export function status(
           notifiedAt: issue.notifiedAt,
           turns: store
             .issueTurns(issue)
-            .map(({ id, role, reason, attempt, state, outcome, summary, error }) => ({
+            .map(({ id, role, engineer, reason, attempt, state, outcome, summary, error }) => ({
               id,
               role,
+              engineer,
               reason,
               attempt,
               state,
@@ -94,23 +96,40 @@ export function status(
         commentedAt: workflow.commentedAt,
         turns: store
           .turns(workflow)
-          .map(({ id, role, reason, attempt, headSha, state, outcome, summary, error }) => ({
-            id,
-            role,
-            reason,
-            attempt,
-            headSha,
-            state,
-            outcome,
-            summary,
-            error,
-          })),
+          .map(
+            ({ id, role, engineer, reason, attempt, headSha, state, outcome, summary, error }) => ({
+              id,
+              role,
+              engineer,
+              reason,
+              attempt,
+              headSha,
+              state,
+              outcome,
+              summary,
+              error,
+            }),
+          ),
         running: running
           .filter((turn) => turn.repository === name && turn.number === workflow.number)
           .map(({ id, session }) => ({ id, session })),
       })),
     })),
   };
+}
+
+type TurnSummary = {
+  role: string;
+  engineer: string;
+  state: string;
+  outcome: string | null;
+  error: string | null;
+};
+
+/** The turn, the engineer that ran it, and how it went. */
+function turnText(turn: TurnSummary): string {
+  const result = turn.outcome === null ? turn.state : `${turn.state}, ${turn.outcome}`;
+  return `${turn.engineer} as ${turn.role}: ${result}${turn.error ? ` — ${turn.error}` : ""}`;
 }
 
 export function statusText(report: ReturnType<typeof status>): string {
@@ -167,13 +186,13 @@ export function statusText(report: ReturnType<typeof status>): string {
             : "";
       lines.push(`  plan ${plan.path} on ${plan.branch}: ${plan.state}${pr}`);
       const last = plan.turns.at(-1);
-      if (last?.error) lines.push(`    last turn: ${last.error}`);
+      if (last) lines.push(`    last turn: ${turnText(last)}`);
     }
     for (const issue of repo.issues) {
       lines.push(`  issue #${issue.number}: ${issue.state}`);
       const last = issue.turns.at(-1);
+      if (last) lines.push(`    last turn: ${turnText(last)}`);
       if (issue.notice === "blocked" && last?.summary) lines.push(`    blocked: ${last.summary}`);
-      else if (last?.error) lines.push(`    last turn: ${last.error}`);
     }
     if (repo.workflows.length === 0) lines.push("  no PRs to work on");
     for (const workflow of repo.workflows) {
@@ -182,7 +201,7 @@ export function statusText(report: ReturnType<typeof status>): string {
         `  #${workflow.number}${workflow.draft ? " (draft)" : ""} at ${workflow.headSha.slice(0, 7)}: ${workflow.state}${turns}`,
       );
       const last = workflow.turns.at(-1);
-      if (last?.error) lines.push(`    last turn: ${last.error}`);
+      if (last) lines.push(`    last turn: ${turnText(last)}`);
     }
   }
   return lines.join("\n");

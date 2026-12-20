@@ -41,6 +41,7 @@ describe("statusText", () => {
                 {
                   id: 9,
                   role: "implementer",
+                  engineer: "opus",
                   reason: "issue",
                   attempt: 1,
                   state: "succeeded",
@@ -62,7 +63,9 @@ describe("statusText", () => {
     expect(text).toContain("cellgraph/switchyard: swept Dec 5, 2:15 PM CST");
     expect(text).toContain("Release: v0.2.0 at 0123456789ab");
     expect(text).toContain(
-      "  issue #120: paused: blocked\n    blocked: The issue doesn't say which API version to target.",
+      "  issue #120: paused: blocked\n" +
+        "    last turn: opus as implementer: succeeded, blocked\n" +
+        "    blocked: The issue doesn't say which API version to target.",
     );
     expect(text).toContain(
       "Engineer VM versions: Rex 1.0.1-preview.1, Claude Code 2.1.300, Codex 0.173.0, " +
