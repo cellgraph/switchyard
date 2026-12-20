@@ -61,11 +61,11 @@ describe("comment", () => {
 });
 
 describe("lowDiskNotification", () => {
-  it("says how much is free against the threshold, at the local time", () => {
+  it("names the environment and says how much is free against its threshold, at the local time", () => {
     expect(
-      lowDiskNotification("2026-12-05T14:00:00Z", "America/Chicago", 3.25 * 1024 ** 3, 10),
+      lowDiskNotification("2026-12-05T14:00:00Z", "America/Chicago", "fast", 3.25 * 1024 ** 3, 10),
     ).toEqual({
-      title: "Engineer VM disk space low",
+      title: "Environment fast disk space low",
       body: "Dec 5, 8:00 AM CST\n3.3 GiB free, below 10 GiB",
     });
   });

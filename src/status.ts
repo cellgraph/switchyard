@@ -9,32 +9,37 @@ import {
 } from "./release.ts";
 import type { Store } from "./store.ts";
 
-/** The engineer VM's free disk, or why it couldn't be measured. */
+/** An engineer VM's free disk, or why it couldn't be measured. */
 export type EngineerDisk = { freeBytes: number } | { error: string };
 
-/** The deployed release, its pins, and the versions the engineer VM runs. */
-export type Deployment = {
-  release: Release | null;
-  pins: Versions;
-  engineerVersions: EngineerVersions;
-};
+/** What `status` measured in an environment through Rex. */
+export type Measured = { disk: EngineerDisk; versions: EngineerVersions };
+
+/** The deployed release and its pins. */
+export type Deployment = { release: Release | null; pins: Versions };
 
 export function status(
   config: Config,
   store: Store,
-  engineerDisk: EngineerDisk,
-  { release, pins, engineerVersions }: Deployment,
+  measured: Record<string, Measured>,
+  { release, pins }: Deployment,
 ) {
   const running = store.runningTurns();
   return {
     release,
     pins,
-    engineerVersions,
     timeZone: config.timeZone,
     rateLimit: store.rateLimit(),
-    engineerDisk,
-    retentionDays: config.retentionDays,
-    housekeeping: store.housekeeping(),
+    environments: Object.entries(config.environments).map(([name, environment]) => ({
+      name,
+      maxConcurrentTurns: environment.maxConcurrentTurns,
+      runningTurns: running.filter((turn) => turn.environment === name).length,
+      retentionDays: environment.retentionDays,
+      minFreeDiskGiB: environment.minFreeDiskGiB,
+      disk: measured[name]!.disk,
+      versions: measured[name]!.versions,
+      housekeeping: store.housekeeping(name),
+    })),
     repositories: config.repositories.map((name) => {
       const issues = store.issues(name);
       return {
@@ -53,17 +58,31 @@ export function status(
           commentedAt: plan.commentedAt,
           turns: store
             .planTurns(plan)
-            .map(({ id, role, engineer, reason, attempt, state, outcome, summary, error }) => ({
-              id,
-              role,
-              engineer,
-              reason,
-              attempt,
-              state,
-              outcome,
-              summary,
-              error,
-            })),
+            .map(
+              ({
+                id,
+                role,
+                engineer,
+                environment,
+                reason,
+                attempt,
+                state,
+                outcome,
+                summary,
+                error,
+              }) => ({
+                id,
+                role,
+                engineer,
+                environment,
+                reason,
+                attempt,
+                state,
+                outcome,
+                summary,
+                error,
+              }),
+            ),
         })),
         // A run whose PR is open shows as that PR's workflow.
         issues: issues
@@ -77,17 +96,31 @@ export function status(
             engineers: choiceText(config, issue.engineers),
             turns: store
               .issueTurns(issue)
-              .map(({ id, role, engineer, reason, attempt, state, outcome, summary, error }) => ({
-                id,
-                role,
-                engineer,
-                reason,
-                attempt,
-                state,
-                outcome,
-                summary,
-                error,
-              })),
+              .map(
+                ({
+                  id,
+                  role,
+                  engineer,
+                  environment,
+                  reason,
+                  attempt,
+                  state,
+                  outcome,
+                  summary,
+                  error,
+                }) => ({
+                  id,
+                  role,
+                  engineer,
+                  environment,
+                  reason,
+                  attempt,
+                  state,
+                  outcome,
+                  summary,
+                  error,
+                }),
+              ),
           })),
         workflows: store.workflows(name).map((workflow) => ({
           number: workflow.number,
@@ -113,6 +146,7 @@ export function status(
                 id,
                 role,
                 engineer,
+                environment,
                 reason,
                 attempt,
                 headSha,
@@ -124,6 +158,7 @@ export function status(
                 id,
                 role,
                 engineer,
+                environment,
                 reason,
                 attempt,
                 headSha,
@@ -168,34 +203,38 @@ export function statusText(report: ReturnType<typeof status>): string {
     const { remaining, limit, resetAt } = report.rateLimit;
     lines.push(`GitHub API: ${remaining} of ${limit} requests left until ${at(resetAt)}`);
   }
-  lines.push(
-    "freeBytes" in report.engineerDisk
-      ? `Engineer VM: ${(report.engineerDisk.freeBytes / 1024 ** 3).toFixed(1)} GiB free`
-      : `Engineer VM: free disk unknown: ${report.engineerDisk.error}`,
-  );
-  if ("error" in report.engineerVersions) {
-    lines.push(`Engineer VM versions unknown: ${report.engineerVersions.error}`);
-  } else {
-    const differences = versionDifferences(report.engineerVersions, report.pins);
+  for (const environment of report.environments) {
+    const name = `Environment ${environment.name}`;
+    const turns = `${environment.runningTurns} of ${environment.maxConcurrentTurns} turns running`;
     lines.push(
-      `Engineer VM versions: ${versionsText(report.engineerVersions)}` +
-        (differences.length === 0
+      "freeBytes" in environment.disk
+        ? `${name}: ${turns}, ${(environment.disk.freeBytes / 1024 ** 3).toFixed(1)} GiB free`
+        : `${name}: ${turns}, free disk unknown: ${environment.disk.error}`,
+    );
+    if ("error" in environment.versions) {
+      lines.push(`${name} versions unknown: ${environment.versions.error}`);
+    } else {
+      const differences = versionDifferences(environment.versions, report.pins);
+      lines.push(
+        `${name} versions: ${versionsText(environment.versions)}` +
+          (differences.length === 0
+            ? ""
+            : ` — differ from the release's pins: ${differences.join(", ")}. Re-provision it`),
+      );
+    }
+    const housekeeping = environment.housekeeping;
+    const removed =
+      housekeeping?.ranAt == null
+        ? "not run yet"
+        : `${at(housekeeping.ranAt)} removed ${housekeeping.directories} turn directories ` +
+          `and ${housekeeping.sessionRecords} Codex and OpenCode sessions`;
+    lines.push(
+      `${name} retention (${environment.retentionDays} days): ${removed}` +
+        (housekeeping?.error == null
           ? ""
-          : ` — differ from the release's pins: ${differences.join(", ")}. Re-provision it`),
+          : ` — failed ${at(housekeeping.failedAt!)}: ${housekeeping.error}`),
     );
   }
-  const housekeeping = report.housekeeping;
-  const removed =
-    housekeeping?.ranAt == null
-      ? "not run yet"
-      : `${at(housekeeping.ranAt)} removed ${housekeeping.directories} turn directories ` +
-        `and ${housekeeping.sessionRecords} Codex and OpenCode sessions`;
-  lines.push(
-    `Retention (${report.retentionDays} days): ${removed}` +
-      (housekeeping?.error == null
-        ? ""
-        : ` — failed ${at(housekeeping.failedAt!)}: ${housekeeping.error}`),
-  );
   for (const repo of report.repositories) {
     const swept = repo.sweptAt === null ? "never swept" : `swept ${at(repo.sweptAt)}`;
     lines.push(

@@ -61,15 +61,16 @@ export function comment(
   return `@${operatorLogin} ${headlines[event]}. ${needs[event](resume, reason)}`;
 }
 
-/** Tells the operator the engineer VM's free disk is below the configured threshold. */
+/** Tells the operator an environment's free disk is below its threshold. */
 export function lowDiskNotification(
   at: string,
   timeZone: string,
+  environment: string,
   freeBytes: number,
   minFreeDiskGiB: number,
 ): Notification {
   return {
-    title: "Engineer VM disk space low",
+    title: `Environment ${environment} disk space low`,
     body: `${localTime(at, timeZone)}\n${(freeBytes / 1024 ** 3).toFixed(1)} GiB free, below ${minFreeDiskGiB} GiB`,
   };
 }

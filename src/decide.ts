@@ -19,7 +19,6 @@ export type Turn = {
 export type Pause = "escalated" | "allowance" | "retries" | "blocked";
 
 type Limits = {
-  maxConcurrentTurns: number;
   maxAttempts: number;
   maxReviews: number;
   maxRevisions: number;
@@ -37,7 +36,8 @@ export type Situation = {
   review: { outcome: "clean" | "findings"; turnId: number } | null;
   /** Whether any check on the current head failed, or null until it's read. */
   checksFailed: boolean | null;
-  runningTurns: number;
+  /** For each role, its engineer's environment if that has no free turn slot, or null. */
+  full: Record<Role, string | null>;
   limits: Limits;
 };
 
@@ -62,15 +62,17 @@ function running(s: {
     : { kind: "wait", why: `${last.role} running` };
 }
 
-function dispatcher(s: { runningTurns: number; limits: Limits }) {
+function dispatcher(s: { full: Record<Role, string | null> }) {
   return (
     role: Role,
     reason: Reason,
     attempt: number,
-  ): Extract<Action, { kind: "wait" | "dispatch" }> =>
-    s.runningTurns >= s.limits.maxConcurrentTurns
-      ? { kind: "wait", why: "turn slots full" }
+  ): Extract<Action, { kind: "wait" | "dispatch" }> => {
+    const full = s.full[role];
+    return full !== null
+      ? { kind: "wait", why: `turn slots full in ${full}` }
       : { kind: "dispatch", role, reason, attempt };
+  };
 }
 
 /** The next step for one PR. Every workflow decision is made here. */
@@ -132,7 +134,8 @@ export type PlanSituation = {
    * read. Read when an increment starts, so the operator's latest edits apply.
    */
   hasIncrement: boolean | null;
-  runningTurns: number;
+  /** For each role, its engineer's environment if that has no free turn slot, or null. */
+  full: Record<Role, string | null>;
   limits: Limits;
 };
 
@@ -189,7 +192,8 @@ export type IssueSituation = {
   pr: boolean;
   /** The run's turns since it started or was last continued, oldest first. */
   turns: Turn[];
-  runningTurns: number;
+  /** For each role, its engineer's environment if that has no free turn slot, or null. */
+  full: Record<Role, string | null>;
   limits: Limits;
 };
 

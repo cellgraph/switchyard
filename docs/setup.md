@@ -50,28 +50,30 @@ Then run `scripts/provision-engineer ENGINEER_HOST ENV_FILE`. It installs the pi
   "repositories": [],
   "sweepIntervalSeconds": 60,
   "databasePath": "/var/lib/switchyard/switchyard.db",
-  "engineerRexServer": "ssh://user@engineer-host",
   "engineerLogin": "engineer-app[bot]",
   "operatorLogin": "your-login",
   "timeZone": "America/Chicago",
+  "environments": {
+    "vm": { "rexServer": "ssh://user@engineer-host" }
+  },
   "engineers": {
-    "codex-high": { "provider": "codex", "model": "MODEL", "effort": "high" },
-    "claude": { "provider": "claude", "model": "MODEL" }
+    "codex-high": { "provider": "codex", "model": "MODEL", "effort": "high", "environment": "vm" },
+    "claude": { "provider": "claude", "model": "MODEL", "environment": "vm" }
   },
   "reviewer": "codex-high",
   "implementer": "claude"
 }
 ```
 
-`engineers` names each provider CLI and model that turns can run on, and `reviewer` and `implementer` each name the engineer that runs that role. The [operating guide](guide.md#choosing-engineers) says how to choose them.
+`environments` names each engineer VM that turns run on, by its Rex server. `engineers` names each provider CLI and model that turns can run, and the environment each runs in, and `reviewer` and `implementer` each name the engineer that runs that role. The [operating guide](guide.md#choosing-engineers) says how to choose them.
 
 Direct notifications are on by default. To turn them off, set `"notifications": false`. Then `notifyUrl` isn't needed. Comments on PRs still mention `operatorLogin`, but paused plans and issue runs, which have no PR yet, and low disk on the engineer VM show only in `switchyard status`.
 
 The [architecture overview](architecture.md#configuration) lists every setting and the optional limits.
 
-Then run `scripts/deploy DISPATCHER_HOST RELEASE CONFIG_JSON`. It installs the release, writes the configuration to `/etc/switchyard/config.json` and starts the `switchyard` service. It prints the dispatcher's SSH key. Add that key to `~/.ssh/authorized_keys` of the engineer VM's account, so the dispatcher reaches its Rex server. If you can't reach the engineer VM, ask the operator to add it.
+Then run `scripts/deploy DISPATCHER_HOST RELEASE CONFIG_JSON`. It installs the release, writes the configuration to `/etc/switchyard/config.json` and starts the `switchyard` service. It prints the dispatcher's SSH key. Add that key to `~/.ssh/authorized_keys` of the account on each environment's engineer VM, so the dispatcher reaches its Rex server. If you can't reach the engineer VM, ask the operator to add it.
 
-Check with `scripts/check DISPATCHER_HOST RELEASE`. It fails, naming the problem, unless the dispatcher runs the release, reads every enabled repository, and reaches the engineer VM at the release's pinned versions.
+Check with `scripts/check DISPATCHER_HOST RELEASE`. It fails, naming the problem, unless the dispatcher runs the release, reads every enabled repository, and reaches each environment at the release's pinned versions.
 
 ## 4. Enable a repository
 

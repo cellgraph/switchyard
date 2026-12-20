@@ -8,7 +8,7 @@ import type { Reason } from "./prompts.ts";
 
 export type RepositoryRecord = { repository: string; sweptAt: string | null; error: string | null };
 
-/** The last retention run on the engineer VM. */
+/** The last retention run in an environment. */
 export type Housekeeping = {
   ranAt: string | null;
   directories: number;
@@ -107,6 +107,11 @@ export type TurnRecord = Turn & {
   startedAt: string;
   /** The name of the configured engineer that ran the turn. */
   engineer: string;
+  /**
+   * The environment the turn ran in, or null for a turn that failed before it started because
+   * its engineer is no longer configured.
+   */
+  environment: string | null;
   session: string | null;
   block: string | null;
   error: string | null;
@@ -116,7 +121,7 @@ export type TurnRecord = Turn & {
 
 // Everything here can be rebuilt from GitHub, apart from in-flight turns, which are retried.
 // A schema change starts from an empty database instead of migrating.
-const schemaVersion = 8;
+const schemaVersion = 9;
 
 export class Store {
   readonly #db: DatabaseSync;
@@ -219,6 +224,7 @@ export class Store {
         increment INTEGER,
         role TEXT NOT NULL,
         engineer TEXT NOT NULL,
+        environment TEXT,
         reason TEXT NOT NULL,
         attempt INTEGER NOT NULL,
         head_sha TEXT,
@@ -232,7 +238,7 @@ export class Store {
         error TEXT
       );
       CREATE TABLE IF NOT EXISTS housekeeping (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
+        environment TEXT PRIMARY KEY,
         ran_at TEXT,
         directories INTEGER NOT NULL DEFAULT 0,
         session_records INTEGER NOT NULL DEFAULT 0,
@@ -328,9 +334,10 @@ export class Store {
     return row ? { limit: row.rate_limit, remaining: row.remaining, resetAt: row.reset_at } : null;
   }
 
-  housekeeping(): Housekeeping | null {
-    const row = this.#db.prepare("SELECT * FROM housekeeping").get() as
-      Record<string, string | number | null> | undefined;
+  housekeeping(environment: string): Housekeeping | null {
+    const row = this.#db
+      .prepare("SELECT * FROM housekeeping WHERE environment = ?")
+      .get(environment) as Record<string, string | number | null> | undefined;
     if (row === undefined) return null;
     return {
       ranAt: row.ran_at as string | null,
@@ -342,34 +349,40 @@ export class Store {
     };
   }
 
-  recordHousekeeping(run: { directories: number; sessionRecords: number }) {
+  recordHousekeeping(environment: string, run: { directories: number; sessionRecords: number }) {
     this.#db
       .prepare(
-        `INSERT INTO housekeeping (id, ran_at, directories, session_records) VALUES (1, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET ran_at = excluded.ran_at,
+        `INSERT INTO housekeeping (environment, ran_at, directories, session_records)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (environment) DO UPDATE SET ran_at = excluded.ran_at,
            directories = excluded.directories, session_records = excluded.session_records,
            error = NULL, failed_at = NULL`,
       )
-      .run(new Date().toISOString(), run.directories, run.sessionRecords);
+      .run(environment, new Date().toISOString(), run.directories, run.sessionRecords);
   }
 
-  recordHousekeepingError(message: string) {
+  recordHousekeepingError(environment: string, message: string) {
     this.#db
       .prepare(
-        `INSERT INTO housekeeping (id, error, failed_at) VALUES (1, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET error = excluded.error, failed_at = excluded.failed_at`,
+        `INSERT INTO housekeeping (environment, error, failed_at) VALUES (?, ?, ?)
+         ON CONFLICT (environment) DO UPDATE SET error = excluded.error,
+           failed_at = excluded.failed_at`,
       )
-      .run(message, new Date().toISOString());
+      .run(environment, message, new Date().toISOString());
   }
 
-  /** Records when the operator was told that free disk is low, or null once it isn't. */
-  markLowDiskNotified(at: string | null) {
+  /**
+   * Records when the operator was told that an environment's free disk is low, or null once it
+   * isn't.
+   */
+  markLowDiskNotified(environment: string, at: string | null) {
     this.#db
       .prepare(
-        `INSERT INTO housekeeping (id, low_disk_notified_at) VALUES (1, ?)
-         ON CONFLICT (id) DO UPDATE SET low_disk_notified_at = excluded.low_disk_notified_at`,
+        `INSERT INTO housekeeping (environment, low_disk_notified_at) VALUES (?, ?)
+         ON CONFLICT (environment) DO UPDATE SET
+           low_disk_notified_at = excluded.low_disk_notified_at`,
       )
-      .run(at);
+      .run(environment, at);
   }
 
   workflows(repository?: string): Workflow[] {
@@ -765,6 +778,7 @@ export class Store {
     increment: number | null;
     role: Role;
     engineer: string;
+    environment: string | null;
     reason: Reason;
     attempt: number;
     headSha: string | null;
@@ -773,9 +787,9 @@ export class Store {
   }): number {
     const inserted = this.#db
       .prepare(
-        `INSERT INTO turns (repository, number, plan, increment, role, engineer, reason, attempt,
-           head_sha, state, started_at, deadline)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+        `INSERT INTO turns (repository, number, plan, increment, role, engineer, environment,
+           reason, attempt, head_sha, state, started_at, deadline)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
       )
       .run(
         turn.repository,
@@ -784,6 +798,7 @@ export class Store {
         turn.increment,
         turn.role,
         turn.engineer,
+        turn.environment,
         turn.reason,
         turn.attempt,
         turn.headSha,
@@ -835,6 +850,7 @@ export class Store {
         startedAt: row.started_at as string,
         role: row.role as Role,
         engineer: row.engineer as string,
+        environment: row.environment as string | null,
         reason: row.reason as Reason,
         attempt: row.attempt as number,
         headSha: row.head_sha as string | null,

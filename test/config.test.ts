@@ -2,7 +2,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { choiceText, engineerFlags, loadConfig, roleEngineer } from "../src/config.ts";
+import {
+  choiceText,
+  engineerFlags,
+  fullEnvironments,
+  loadConfig,
+  roleEngineer,
+} from "../src/config.ts";
 
 const notifyUrl = "https://notify.example/switchyard";
 
@@ -15,11 +21,11 @@ function load(settings: Record<string, unknown>) {
       repositories: [],
       sweepIntervalSeconds: 60,
       databasePath: "/tmp/switchyard.db",
-      engineerRexServer: "ssh://user@engineer",
+      environments: { vm: { rexServer: "ssh://user@engineer" } },
       engineerLogin: "engineer[bot]",
       operatorLogin: "octo-op",
       timeZone: "America/Chicago",
-      engineers: { haiku: { provider: "claude", model: "haiku" } },
+      engineers: { haiku: { provider: "claude", model: "haiku", environment: "vm" } },
       reviewer: "haiku",
       implementer: "haiku",
       ...settings,
@@ -49,8 +55,13 @@ describe("notifications", () => {
 describe("engineers", () => {
   it("are defined by name, and each role names its default", () => {
     const engineers = {
-      opus: { provider: "opencode", model: "gateway/claude-opus-5-5", effort: "high" },
-      luna: { provider: "codex", model: "gpt-6-luna" },
+      opus: {
+        provider: "opencode",
+        model: "gateway/claude-opus-5-5",
+        effort: "high",
+        environment: "vm",
+      },
+      luna: { provider: "codex", model: "gpt-6-luna", environment: "vm" },
     };
     const config = load({ notifyUrl, engineers, reviewer: "luna", implementer: "opus" });
     expect(config.engineers).toEqual(engineers);
@@ -83,7 +94,7 @@ describe("engineers", () => {
   it.each([
     ["missing", undefined],
     ["empty", {}],
-    ["a list", [{ provider: "claude", model: "haiku" }]],
+    ["a list", [{ provider: "claude", model: "haiku", environment: "vm" }]],
   ])("refuse engineers that are %s", (_, engineers) => {
     expect(() => load({ notifyUrl, engineers })).toThrow("engineers must map names to engineers");
   });
@@ -93,23 +104,81 @@ describe("engineers", () => {
       load({
         notifyUrl,
         engineers: {
-          haiku: { provider: "claude", model: "haiku" },
-          pickle: { provider: "opencode", model: "big-pickle" },
+          haiku: { provider: "claude", model: "haiku", environment: "vm" },
+          pickle: { provider: "opencode", model: "big-pickle", environment: "vm" },
         },
       }),
     ).toThrow("engineers.pickle.model must be PROVIDER/MODEL for OpenCode");
   });
 });
 
-describe("engineer VM settings", () => {
-  it("load from engineerRexServer and engineerLogin", () => {
-    const config = load({ notifyUrl });
-    expect(config.engineerRexServer).toBe("ssh://user@engineer");
-    expect(config.engineerLogin).toBe("engineer[bot]");
+describe("environments", () => {
+  it("take every limit from the top level, with its defaults, unless they set their own", () => {
+    const config = load({
+      notifyUrl,
+      maxConcurrentTurns: 3,
+      retentionDays: 7,
+      environments: {
+        vm: { rexServer: "ssh://user@engineer" },
+        big: { rexServer: "ssh://user@big", maxConcurrentTurns: 8, minFreeDiskGiB: 50 },
+      },
+    });
+    expect(config.environments).toEqual({
+      vm: {
+        rexServer: "ssh://user@engineer",
+        maxConcurrentTurns: 3,
+        retentionDays: 7,
+        minFreeDiskGiB: 10,
+      },
+      big: {
+        rexServer: "ssh://user@big",
+        maxConcurrentTurns: 8,
+        retentionDays: 7,
+        minFreeDiskGiB: 50,
+      },
+    });
+  });
+
+  it("use the defaults without top-level limits", () => {
+    expect(load({ notifyUrl }).environments.vm).toEqual({
+      rexServer: "ssh://user@engineer",
+      maxConcurrentTurns: 2,
+      retentionDays: 14,
+      minFreeDiskGiB: 10,
+    });
   });
 
   it.each([
-    ["agentRexServer", "engineerRexServer"],
+    ["missing", { environments: undefined }, "environments must map names to environments"],
+    ["empty", { environments: {} }, "environments must map names to environments"],
+    ["without a Rex server", { environments: { vm: {} } }, "environments.vm.rexServer is required"],
+    [
+      "with a limit below 1",
+      { environments: { vm: { rexServer: "ssh://a", maxConcurrentTurns: 0 } } },
+      "environments.vm.maxConcurrentTurns must be an integer of at least 1",
+    ],
+  ])("are refused when %s", (_, settings, error) => {
+    expect(() => load({ notifyUrl, ...settings })).toThrow(error);
+  });
+
+  it.each([
+    ["without an environment", { provider: "claude", model: "haiku" }],
+    ["with an unknown environment", { provider: "claude", model: "haiku", environment: "big" }],
+  ])("refuse an engineer %s, listing the environments", (_, haiku) => {
+    expect(() => load({ notifyUrl, engineers: { haiku } })).toThrow(
+      "engineers.haiku.environment must name an environment in environments: vm",
+    );
+  });
+});
+
+describe("engineer VM settings", () => {
+  it("load engineerLogin", () => {
+    expect(load({ notifyUrl }).engineerLogin).toBe("engineer[bot]");
+  });
+
+  it.each([
+    ["agentRexServer", "environments.NAME.rexServer"],
+    ["engineerRexServer", "environments.NAME.rexServer"],
     ["agentLogin", "engineerLogin"],
   ])("are refused under the old key %s, naming %s", (old, renamed) => {
     expect(() => load({ notifyUrl, [old]: "x" })).toThrow(`${old} is now ${renamed}`);
@@ -120,8 +189,8 @@ describe("choosing engineers for a run", () => {
   const config = load({
     notifyUrl,
     engineers: {
-      luna: { provider: "codex", model: "gpt-6-luna" },
-      opus: { provider: "claude", model: "opus" },
+      luna: { provider: "codex", model: "gpt-6-luna", environment: "vm" },
+      opus: { provider: "claude", model: "opus", environment: "vm" },
     },
     reviewer: "luna",
     implementer: "opus",
@@ -173,5 +242,54 @@ describe("choosing engineers for a run", () => {
     [{ reviewer: "opus", implementer: "luna" }, "reviewer opus, implementer luna"],
   ])("shows only the choices that differ from the defaults: %j", (choice, text) => {
     expect(choiceText(config, choice)).toBe(text);
+  });
+});
+
+describe("full environments", () => {
+  const config = load({
+    notifyUrl,
+    environments: {
+      vm: { rexServer: "ssh://a", maxConcurrentTurns: 1 },
+      big: { rexServer: "ssh://b", maxConcurrentTurns: 2 },
+    },
+    engineers: {
+      luna: { provider: "codex", model: "gpt-6-luna", environment: "vm" },
+      opus: { provider: "claude", model: "opus", environment: "big" },
+    },
+    reviewer: "luna",
+    implementer: "opus",
+  });
+  const running = (...environments: (string | null)[]) =>
+    environments.map((environment) => ({ environment }));
+
+  it.each([
+    ["no turns running", null, running(), { reviewer: null, implementer: null }],
+    ["vm's one slot taken", null, running("vm"), { reviewer: "vm", implementer: null }],
+    [
+      "one of big's two slots taken",
+      null,
+      running("big", null),
+      { reviewer: null, implementer: null },
+    ],
+    [
+      "both of big's slots taken",
+      null,
+      running("big", "big"),
+      { reviewer: null, implementer: "big" },
+    ],
+    [
+      "the run's chosen reviewer in big, with big full",
+      { reviewer: "opus", implementer: null },
+      running("big", "big"),
+      { reviewer: "big", implementer: "big" },
+    ],
+    [
+      "a chosen engineer no longer configured",
+      { reviewer: "gone", implementer: null },
+      running("vm", "big", "big"),
+      { reviewer: null, implementer: "big" },
+    ],
+  ] as const)("with %s", (_, choice, turns, full) => {
+    expect(fullEnvironments(config, choice, turns)).toEqual(full);
   });
 });

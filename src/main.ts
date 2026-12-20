@@ -14,7 +14,7 @@ import { issueProblems } from "./issue.ts";
 import { planBranch, planIncrement } from "./plan.ts";
 import { checkProblems, readPins, readRelease } from "./release.ts";
 import { Rex } from "./rex.ts";
-import { type EngineerDisk, type Deployment, status, statusText } from "./status.ts";
+import { type EngineerDisk, type Measured, status, statusText } from "./status.ts";
 import { Store } from "./store.ts";
 import { Dispatcher, log, serveLoop } from "./sweep.ts";
 
@@ -26,10 +26,11 @@ Commands:
   help                   Print this list
   serve                  Reconcile enabled repositories every sweep interval
   reconcile              Read enabled repositories from GitHub once, without starting turns
-  status [--json]        Show the release, the engineer VM, repositories, PR workflows and the
+  status [--json]        Show the release, each environment, repositories, PR workflows and the
                          GitHub rate limit
   check RELEASE          Fail unless this dispatcher runs RELEASE, reads every enabled
-                         repository, and reaches an engineer VM with the release's pinned versions
+                         repository, and reaches each environment with the release's pinned
+                         versions
   resume OWNER/REPO#N    Continue a paused workflow, with fresh review, revision and retry counts
   issue start OWNER/REPO#N [--reviewer NAME] [--implementer NAME]
                          Run an open issue whose description has a Goal and Done-when checks:
@@ -65,28 +66,32 @@ const chosenText = (choice: EngineerChoice) =>
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-async function engineerDisk(config: { engineerRexServer: string }): Promise<EngineerDisk> {
-  try {
-    return { freeBytes: await new Rex(config.engineerRexServer).freeDisk() };
-  } catch (error) {
-    return { error: message(error) };
-  }
+/** A Rex client for each configured environment, by name. */
+const rexes = (config: Config) =>
+  new Map(
+    Object.entries(config.environments).map(([name, { rexServer }]) => [name, new Rex(rexServer)]),
+  );
+
+/** An environment's free disk and versions, or why each couldn't be read. */
+async function measure(rex: Rex): Promise<Measured> {
+  const [disk, versions] = await Promise.all([
+    rex.freeDisk().then(
+      (freeBytes): EngineerDisk => ({ freeBytes }),
+      (error: unknown) => ({ error: message(error) }),
+    ),
+    rex.versions().catch((error: unknown) => ({ error: message(error) })),
+  ]);
+  return { disk, versions };
 }
 
-async function deployment(config: { engineerRexServer: string }): Promise<Deployment> {
-  return {
-    release: readRelease(),
-    pins: readPins(),
-    engineerVersions: await new Rex(config.engineerRexServer)
-      .versions()
-      .catch((error: unknown) => ({ error: message(error) })),
-  };
-}
-
-/** The status report, with what it measures on the engineer VM. */
+/** The status report, with what it measures in each environment. */
 async function report(config: Config, store: Store) {
-  const [disk, deployed] = await Promise.all([engineerDisk(config), deployment(config)]);
-  return status(config, store, disk, deployed);
+  const measured = Object.fromEntries(
+    await Promise.all(
+      [...rexes(config)].map(async ([name, rex]) => [name, await measure(rex)] as const),
+    ),
+  );
+  return status(config, store, measured, { release: readRelease(), pins: readPins() });
 }
 
 function dispatcher() {
@@ -95,12 +100,7 @@ function dispatcher() {
   return {
     config,
     store,
-    dispatcher: new Dispatcher(
-      config,
-      store,
-      new GitHub(config.githubApiUrl),
-      new Rex(config.engineerRexServer),
-    ),
+    dispatcher: new Dispatcher(config, store, new GitHub(config.githubApiUrl), rexes(config)),
   };
 }
 
