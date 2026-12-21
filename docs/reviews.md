@@ -60,7 +60,7 @@ Unneeded mechanism is a blocking finding. This includes new states, flags, table
 
 ### Notes for the operator
 
-Engineers have no access to a repository's infrastructure, such as cloud accounts, databases and deployments. Concerns about deployment, configuration, tooling, migration or operations go to the operator as notes, under a `## Notes for the operator` heading: the Implementer's in the PR description, the Reviewer's in the review body. They aren't handled in code, and they don't block. When a plan finishes, the plan PR's description gathers the notes from its increment PRs.
+Engineers may run what a repository's checks need on the engineer VM, such as a database in a container, a headless browser or the whole system. They don't reach or change the repository's deployed infrastructure: cloud accounts, deployed databases and services, and deploys. A check that still can't run on the engineer VM is left to CI, with a note saying which check and why. Concerns about deployment, configuration, tooling, migration or operations go to the operator as notes, under a `## Notes for the operator` heading: the Implementer's in the PR description, the Reviewer's in the review body. They aren't handled in code, and they don't block. When a plan finishes, the plan PR's description gathers the notes from its increment PRs.
 
 ### Implementer responsibilities
 
