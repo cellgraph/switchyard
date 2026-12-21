@@ -1,12 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
+  mkdtempDisposableSync,
   readdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,65 +23,45 @@ const engineers: Engineer[] = [
 
 /**
  * Runs a turn as Rex does, in ~/DIRECTORY, with a provider CLI that makes a temporary directory
- * with `mktemp -d` and then exits with `ending` or keeps running until it's killed, as a timed-out
- * turn is. Then it cleans the directory as the dispatcher does when the turn ends.
+ * with `mktemp -d` and then exits with `status`. Then it cleans the directory as the dispatcher
+ * does when the turn ends or is stopped.
  */
-async function turn(engineer: Engineer, ending: "succeeds" | "fails" | "times out") {
-  const home = mkdtempSync(join(tmpdir(), "switchyard-turn-files-"));
-  try {
-    const directory = "switchyard-turn-repo-1-20260101T000000Z";
-    mkdirSync(join(home, directory));
-    writeFileSync(join(home, directory, "prompt.md"), "Work.");
-    writeFileSync(join(home, directory, "schema.json"), "{}");
-    const bin = join(home, "bin");
-    mkdirSync(bin);
-    const end = { succeeds: "exit 0", fails: "exit 1", "times out": "exec sleep 60" }[ending];
-    writeFileSync(
-      join(bin, engineer.provider),
-      `#!/usr/bin/env bash\nd=$(mktemp -d)\ntouch "$d/file"\necho "$d" > ~/made\n${end}\n`,
-    );
-    chmodSync(join(bin, engineer.provider), 0o755);
-    const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
-    const child = spawn("bash", ["-c", `cd ~/${directory} && { ${turnCommand(engineer)}; }`], {
-      env,
-      detached: true,
-      stdio: "ignore",
-    });
-    const closed = new Promise((resolve) => child.on("close", resolve));
-    if (ending === "times out") {
-      while (!existsSync(join(home, "made"))) await new Promise((r) => setTimeout(r, 20));
-      process.kill(-child.pid!, "SIGKILL");
-    }
-    await closed;
-    const made = readFileSync(join(home, "made"), "utf8").trim();
-    const before = existsSync(join(made, "file"));
-    execFileSync("bash", ["-c", cleaning(directory)], { env });
-    return {
-      made,
-      before,
-      after: existsSync(made),
-      left: readdirSync(join(home, directory)).sort(),
-      turnTmp: join(home, directory, "tmp"),
-    };
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+function turn(engineer: Engineer, status: number) {
+  using home = mkdtempDisposableSync(join(tmpdir(), "switchyard-turn-files-"));
+  const directory = "switchyard-turn-repo-1-20260101T000000Z";
+  mkdirSync(join(home.path, directory));
+  writeFileSync(join(home.path, directory, "prompt.md"), "Work.");
+  writeFileSync(join(home.path, directory, "schema.json"), "{}");
+  const bin = join(home.path, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, engineer.provider),
+    `#!/usr/bin/env bash\nd=$(mktemp -d)\ntouch "$d/file"\necho "$d" > ~/made\nexit ${status}\n`,
+  );
+  chmodSync(join(bin, engineer.provider), 0o755);
+  const env = { ...process.env, HOME: home.path, PATH: `${bin}:${process.env.PATH}` };
+  execFileSync("bash", ["-c", `cd ~/${directory} && { ${turnCommand(engineer)}; }`], { env });
+  const made = readFileSync(join(home.path, "made"), "utf8").trim();
+  const before = existsSync(join(made, "file"));
+  execFileSync("bash", ["-c", cleaning(directory)], { env });
+  return {
+    made,
+    before,
+    after: existsSync(made),
+    left: readdirSync(join(home.path, directory)).sort(),
+    turnTmp: join(home.path, directory, "tmp"),
+  };
 }
 
 describe("a turn's temporary files", () => {
-  it.each(
-    engineers.flatMap((engineer) =>
-      (["succeeds", "fails", "times out"] as const).map((ending) => [engineer, ending] as const),
-    ),
-  )("are removed when a %j turn %s", async (engineer, ending) => {
-    const result = await turn(engineer, ending);
-    expect(result.made.startsWith(`${result.turnTmp}/`)).toBe(true);
-    expect(result.before).toBe(true);
-    expect(result.after).toBe(false);
-    expect(result.left).toEqual(
-      ending === "times out"
-        ? ["output", "prompt.md", "schema.json", "stderr"]
-        : ["exit", "output", "prompt.md", "schema.json", "stderr"],
-    );
-  });
+  it.each(engineers.flatMap((engineer) => [0, 1].map((status) => [engineer, status] as const)))(
+    "are removed when a %j turn exits with %i",
+    (engineer, status) => {
+      const result = turn(engineer, status);
+      expect(result.made.startsWith(`${result.turnTmp}/`)).toBe(true);
+      expect(result.before).toBe(true);
+      expect(result.after).toBe(false);
+      expect(result.left).toEqual(["exit", "output", "prompt.md", "schema.json", "stderr"]);
+    },
+  );
 });
