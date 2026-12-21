@@ -19,6 +19,10 @@ Don't move or delete a pushed tag. Cut a new release instead.
 
 What changes for an operator upgrading to the next release. When you cut it, title this section's entry with its tag.
 
+### v0.7.2
+
+**OpenCode 2.6.6.** The engineer VM's pinned OpenCode moves from 2.4.3 to 2.6.6. The turn command, the output parser and session cleanup work with it unchanged. Re-provision the engineer VM from this release with `scripts/provision-engineer` before or right after deploying it, or the dispatcher's version check reports that the VM's OpenCode differs from the pin. The configuration and the database don't change.
+
 ### v0.7.1
 
 **The engineer VM is the engineers' sandbox.** The turn prompts say that anything on the engineer VM is the engineers' to install, run or break, such as a database in a container, a browser or the whole system, and that outside it they have GitHub and the public internet and nothing else. They no longer tell engineers to leave a check that needs a database service to CI. Switchyard installs no container runtime: if a repository's checks run services in containers, give the engineer VM one that its account can use, such as Docker. A repository whose instructions leave such checks to CI can now say how to run their services instead. The configuration and the database don't change.
