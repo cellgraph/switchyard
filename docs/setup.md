@@ -35,7 +35,7 @@ CLAUDE_RETENTION_DAYS=14                # days Claude Code keeps its sessions
 ENGINEER_INSTRUCTIONS=engineer-instructions.md
 ```
 
-Then run `scripts/provision-engineer ENGINEER_HOST ENV_FILE`. It installs the pinned Node.js, Rex, Claude Code, Codex and OpenCode, points `git` and `gh` at GitHub, and starts the engineer's Rex server. It's safe to run again.
+Then run `scripts/provision-engineer ENGINEER_HOST ENV_FILE`. It installs the pinned Node.js, Rex, Claude Code, Codex and OpenCode, points `git` and `gh` at GitHub, and starts the engineer VM's Rex server. It's safe to run again.
 
 **Operator.** Log in to each provider you'll use, once, on the engineer VM: run `claude`, and `codex login`. Logins are interactive and use your subscriptions. For OpenCode, set up its providers and credentials with `opencode auth`, OpenCode's configuration or its plugins; `opencode models` lists the models it can use.
 

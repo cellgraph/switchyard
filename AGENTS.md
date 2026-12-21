@@ -53,7 +53,7 @@ Apply these principles when planning, implementing, and reviewing changes.
 This section applies only when the operator names you as the chief in your session. Otherwise skip it. Switchyard's Reviewer and Implementer turns never have this role.
 
 - Prepare and hand off work as the guide's [section for the chief](docs/guide.md#handing-off-code-changes) says.
-- Open doc and plan PRs under the engineers' GitHub identity, not the operator's. Leave merges into `main` to the operator.
+- Open doc and plan PRs under a GitHub identity that isn't the operator's, such as a bot of your own. Leave merges into `main` to the operator.
 - Get the operator's approval before you cut a release or deploy.
 
 ## Git Branch Naming
