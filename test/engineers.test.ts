@@ -135,7 +135,8 @@ describe("turnCommand", () => {
       effort: "high",
     });
     expect(command).toBe(
-      `opencode run --format json --auto --standalone --archived --model 'gateway/claude-opus-5-5#high'` +
+      `mkdir -p tmp && export TMPDIR="$PWD/tmp" && ` +
+        `opencode run --format json --auto --standalone --archived --model 'gateway/claude-opus-5-5#high'` +
         ` "$(cat prompt.md)" </dev/null >output 2>stderr; echo $? >exit`,
     );
   });

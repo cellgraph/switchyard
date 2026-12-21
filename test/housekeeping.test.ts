@@ -3,7 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
+  mkdtempDisposableSync,
   readFileSync,
   utimesSync,
   writeFileSync,
@@ -15,7 +15,8 @@ import { housekeeping } from "../src/rex.ts";
 
 describe("housekeeping", () => {
   it("removes old turn directories, Codex sessions and turns' OpenCode sessions, keeping running turns and Claude Code's sessions", () => {
-    const home = mkdtempSync(join(tmpdir(), "switchyard-home-"));
+    using temp = mkdtempDisposableSync(join(tmpdir(), "switchyard-home-"));
+    const home = temp.path;
     const old = new Date(Date.now() - 3 * 60 * 60_000);
     const write = (path: string) => {
       mkdirSync(dirname(join(home, path)), { recursive: true });

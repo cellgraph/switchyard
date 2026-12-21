@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,7 +13,8 @@ import {
 const notifications = { channel: "exe", url: "https://notify.example/switchyard" };
 
 function load(settings: Record<string, unknown>) {
-  const path = join(mkdtempSync(join(tmpdir(), "switchyard-config-")), "config.json");
+  using directory = mkdtempDisposableSync(join(tmpdir(), "switchyard-config-"));
+  const path = join(directory.path, "config.json");
   writeFileSync(
     path,
     JSON.stringify({

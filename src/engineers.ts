@@ -44,7 +44,8 @@ const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 /**
  * The shell command that runs a turn in its directory, which holds prompt.md and schema.json.
  * It leaves the CLI's output in `output` and its exit status in `exit`. A missing `exit` means
- * the turn was interrupted.
+ * the turn was interrupted. TMPDIR points into the directory, so the turn's temporary files go
+ * when cleaning removes everything there but Switchyard's own files.
  */
 export function turnCommand(engineer: Engineer): string {
   let cli: string;
@@ -69,7 +70,7 @@ export function turnCommand(engineer: Engineer): string {
       `opencode run --format json --auto --standalone --archived --model ${quote(model)}` +
       ` "$(cat prompt.md)"`;
   }
-  return `${cli} </dev/null >output 2>stderr; echo $? >exit`;
+  return `mkdir -p tmp && export TMPDIR="$PWD/tmp" && ${cli} </dev/null >output 2>stderr; echo $? >exit`;
 }
 
 /** The turn's prompt.md. OpenCode's asks for the final message as JSON matching schema.json. */
