@@ -178,7 +178,7 @@ For each PR, a Reviewer engineer reviews every new head. When the review has fin
 Release: v0.2.0 at 3f2a9c1e7b4d
 GitHub API: 4870 of 5000 requests left until Dec 5, 3:00 PM CST
 Environment vm: 1 of 2 turns running, 41.2 GiB free
-Environment vm versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0, OpenCode 2.4.3
+Environment vm versions: Rex 1.0.1-preview.1, Claude Code 2.1.335, Codex 0.173.0, OpenCode 2.6.6
 Environment vm retention (14 days): Dec 5, 2:05 PM CST removed 3 turn directories and 2 Codex and OpenCode sessions
 cellgraph/switchyard: swept Dec 5, 2:15 PM CST
   plan docs/plans/010-guide.md on plan/010-guide: increment 2: increment PR open, #51
