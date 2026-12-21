@@ -5,17 +5,19 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { housekeeping } from "../src/rex.ts";
 
 describe("housekeeping", () => {
   it("removes old turn directories, Codex sessions and turns' OpenCode sessions, keeping running turns and Claude Code's sessions", () => {
     const home = mkdtempSync(join(tmpdir(), "switchyard-home-"));
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
     const old = new Date(Date.now() - 3 * 60 * 60_000);
     const write = (path: string) => {
       mkdirSync(dirname(join(home, path)), { recursive: true });

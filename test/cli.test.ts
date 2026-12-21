@@ -1,14 +1,15 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 // No configuration, database or credentials: a config path that doesn't exist and an empty home.
 const empty = mkdtempSync(join(tmpdir(), "switchyard-cli-"));
+afterAll(() => rmSync(empty, { recursive: true, force: true }));
 const run = (...args: string[]) =>
   execFileSync(process.execPath, ["src/main.ts", ...args], {
     encoding: "utf8",
@@ -46,7 +47,7 @@ describe("notify", () => {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
-    const config = join(mkdtempSync(join(tmpdir(), "switchyard-notify-")), "config.json");
+    const config = join(empty, "config.json");
     writeFileSync(
       config,
       JSON.stringify({

@@ -127,7 +127,6 @@ export class Rex {
   async clean(directory: string) {
     const session = await this.#new("switchyard-clean");
     try {
-      const keep = kept.map((name) => `! -name ${name}`).join(" ");
       await this.#rex(
         "run",
         "-s",
@@ -137,8 +136,7 @@ export class Rex {
         "--",
         "bash",
         "-c",
-        `set -e; d=~/${directory}; [ -d "$d" ] || exit 0; ` +
-          `find "$d" -mindepth 1 -maxdepth 1 ${keep} -exec rm -rf {} +`,
+        cleaning(directory),
       );
     } finally {
       await this.kill(session);
@@ -292,6 +290,15 @@ for (const id of old) {
 }
 console.log(removed);
 `;
+
+/** The script that cleans a turn's directory, ~/DIRECTORY, on the engineer VM. */
+export function cleaning(directory: string) {
+  const keep = kept.map((name) => `! -name ${name}`).join(" ");
+  return (
+    `set -e; d=~/${directory}; [ -d "$d" ] || exit 0; ` +
+    `find "$d" -mindepth 1 -maxdepth 1 ${keep} -exec rm -rf {} +`
+  );
+}
 
 /** The files a turn's directory keeps after cleaning. */
 const kept = ["prompt.md", "schema.json", "output", "stderr", "exit"];

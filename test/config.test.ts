@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,26 +13,31 @@ import {
 const notifications = { channel: "exe", url: "https://notify.example/switchyard" };
 
 function load(settings: Record<string, unknown>) {
-  const path = join(mkdtempSync(join(tmpdir(), "switchyard-config-")), "config.json");
-  writeFileSync(
-    path,
-    JSON.stringify({
-      githubApiUrl: "https://github.example",
-      repositories: [],
-      sweepIntervalSeconds: 60,
-      databasePath: "/tmp/switchyard.db",
-      environments: { vm: { rexServer: "ssh://user@engineer" } },
-      engineerLogin: "engineer[bot]",
-      operatorLogin: "octo-op",
-      timeZone: "America/Chicago",
-      engineers: { haiku: { provider: "claude", model: "haiku", environment: "vm" } },
-      reviewer: "haiku",
-      implementer: "haiku",
-      notifications,
-      ...settings,
-    }),
-  );
-  return loadConfig(path);
+  const directory = mkdtempSync(join(tmpdir(), "switchyard-config-"));
+  const path = join(directory, "config.json");
+  try {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        githubApiUrl: "https://github.example",
+        repositories: [],
+        sweepIntervalSeconds: 60,
+        databasePath: "/tmp/switchyard.db",
+        environments: { vm: { rexServer: "ssh://user@engineer" } },
+        engineerLogin: "engineer[bot]",
+        operatorLogin: "octo-op",
+        timeZone: "America/Chicago",
+        engineers: { haiku: { provider: "claude", model: "haiku", environment: "vm" } },
+        reviewer: "haiku",
+        implementer: "haiku",
+        notifications,
+        ...settings,
+      }),
+    );
+    return loadConfig(path);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 describe("notifications", () => {
