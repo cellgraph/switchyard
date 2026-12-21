@@ -19,6 +19,10 @@ Don't move or delete a pushed tag. Cut a new release instead.
 
 What changes for an operator upgrading to the next release. When you cut it, title this section's entry with its tag.
 
+### v0.7.3
+
+**Turns clean up their temporary files.** Each turn runs with `TMPDIR` set to a `tmp` directory inside its turn directory, so the temporary files it and its tools create there are removed with its clones when the turn ends, whether it succeeded, failed or timed out. Programs that ignore `TMPDIR` still use `/tmp`. Switchyard doesn't remove containers, volumes or images that turns create: they belong to the repository and the engineer VM's owner. The pinned versions, the configuration and the database don't change, so the engineer VM needs no re-provisioning.
+
 ### v0.7.2
 
 **OpenCode 2.6.6.** The engineer VM's pinned OpenCode moves from 2.4.3 to 2.6.6. The turn command, the output parser and session cleanup work with it unchanged. Re-provision the engineer VM from this release with `scripts/provision-engineer` before or right after deploying it, or the dispatcher's version check reports that the VM's OpenCode differs from the pin. The configuration and the database don't change.
