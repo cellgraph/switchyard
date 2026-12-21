@@ -19,6 +19,10 @@ Don't move or delete a pushed tag. Cut a new release instead.
 
 What changes for an operator upgrading to the next release. When you cut it, title this section's entry with its tag.
 
+### v0.7.1
+
+**The engineer VM is the engineers' sandbox.** The turn prompts say that anything on the engineer VM is the engineers' to install, run or break, such as a database in a container, a browser or the whole system, and that outside it they have GitHub and the public internet and nothing else. They no longer tell engineers to leave a check that needs a database service to CI. Switchyard installs no container runtime: if a repository's checks run services in containers, give the engineer VM one that its account can use, such as Docker. A repository whose instructions leave such checks to CI can now say how to run their services instead. The configuration and the database don't change.
+
 ### v0.7.0
 
 **Named engineers.** `engineers` in the configuration maps names to engineers, and `reviewer` and `implementer` each name one. A configuration in the earlier form is refused. To convert one, move each role's engineer into `engineers` under a name of your choice, and set the role to that name:
