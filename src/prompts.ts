@@ -36,20 +36,20 @@ const delegation =
 
 const boundaries =
   "Prefer what your tools and runtime do natively to building your own mechanism for it. " +
-  "You may run what the repository's checks need on the engineer VM, such as a database in a " +
-  "container, a headless browser or the whole system. Don't reach or change the repository's " +
-  "deployed infrastructure: its cloud accounts, deployed databases and services, and deploys.";
+  "The engineer VM is your sandbox. Anything on it is yours to install, run or break: tools, " +
+  "databases, containers, a browser, the whole system. Outside it you have GitHub and the public " +
+  "internet, and nothing else: none of the repository's deployed environments, their databases, " +
+  "or its cloud accounts.";
 
 /** The engineer VM provides only the engineers' own tools; each repository says how to set up its own. */
 const setup =
   "Before running the repository's checks, set up its tools as its own instructions (such as AGENTS.md) say. " +
-  "Run the services a check needs here, for example in a container, as the repository's instructions say. " +
-  "When a check still can't run here, leave it to CI and " +
+  "When a check still can't run on the VM, leave it to CI and " +
   "write a note for the operator saying which check you didn't run and why.";
 
-/** Where operational concerns go: to the operator, not into code. */
+/** Concerns beyond the sandbox go to the operator, not into code. */
 function notes(where: string) {
-  return `Write concerns about deployment, configuration, tooling, migration or operations as notes for the operator, under a \`## ${notesHeading}\` heading in ${where}, instead of handling them in code. These notes don't block.`;
+  return `A concern that needs the repository's deployed environments or cloud accounts, such as a deploy, their configuration, a migration on live data or operations, goes to the operator as a note under a \`## ${notesHeading}\` heading in ${where}, instead of into code. These notes don't block.`;
 }
 
 const retry =
