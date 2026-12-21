@@ -3,7 +3,7 @@
 # /opt/switchyard and links its command into /usr/local/bin. OpenCode 2 isn't published to npm,
 # and its install script installs into one account's home and only OpenCode 1.
 # Usage: install-opencode.sh VERSION
-#   VERSION is as `opencode --version` prints it, without the v, such as 2.4.3
+#   VERSION is as `opencode --version` prints it, without the v, such as 2.6.6
 set -euo pipefail
 version=$1
 root=/opt/switchyard/opencode-v$version

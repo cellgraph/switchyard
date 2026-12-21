@@ -50,7 +50,7 @@ export function readRelease(): Release | null {
 
 /**
  * The version in a CLI's `--version` line, such as `2.1.335 (Claude Code)` or
- * `codex-cli 0.173.0` or `opencode v2.4.3`. Output without a version, such as a missing command's error, is kept
+ * `codex-cli 0.173.0` or `opencode v2.6.6`. Output without a version, such as a missing command's error, is kept
  * whole, so it shows up as a difference from the pin.
  */
 export function cliVersion(line: string): string {
