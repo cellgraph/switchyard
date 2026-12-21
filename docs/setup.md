@@ -7,6 +7,7 @@ Keep the configuration and the engineer VM's environment file with your environm
 ## Requirements
 
 - **Two Ubuntu VMs** with systemd, x86_64 or arm64, reachable over SSH with passwordless sudo. The **dispatcher VM** runs Switchyard and its SQLite database. The **engineer VM** runs engineer turns. Treat it as disposable: engineers run there without permission prompts.
+- **A container runtime on the engineer VM, if a repository's checks run services in containers.** Switchyard installs no container runtime. Install one that the engineer VM's account can use, such as Docker.
 - **GitHub access that adds credentials outside the VMs.** Neither VM holds a GitHub token. The engineer VM needs a base URL that `git` uses in place of `https://github.com/` and a host for `gh`. The dispatcher needs a GitHub REST API URL. Both act as one GitHub App installation with read-write access to each enabled repository, and engineer reviews appear under one GitHub login.
 - **A notification channel:** exe.dev, Telegram or Slack, reached through an integration that holds its secret, as [Notification channels](#notification-channels) describes. It's optional: you can turn direct notifications off.
 - **A Claude Code or Codex subscription**, or both, for the engineer VM to log in with, or models that OpenCode reaches on the engineer VM.
@@ -100,7 +101,7 @@ Repeat this for each repository. The `gh` commands need admin access to the repo
 
 - **Allow the merge method.** Increment PRs merge into plan branches with `mergeMethod`, squash by default. `gh repo view OWNER/REPO --json squashMergeAllowed` shows whether it's allowed, and `gh repo edit OWNER/REPO --enable-squash-merge` allows it.
 - **Create the label** the operator puts on a PR to have Switchyard work on it: `gh label create switchyard -R OWNER/REPO --color 5319E7 --description "Switchyard reviews and revises this PR"`.
-- **Say how engineers set up the repository's tools.** The engineer VM installs no repository's tools. The repository's own instructions, such as `AGENTS.md` or `CLAUDE.md`, say how to install its toolchain and which checks to run. A check that can't run on the engineer VM, such as one that needs a database service, is left to CI. If they don't say this yet, open a PR that adds it, for the operator to merge.
+- **Say how engineers set up the repository's tools.** The engineer VM installs no repository's tools. The repository's own instructions, such as `AGENTS.md` or `CLAUDE.md`, say how to install its toolchain and which checks to run. Engineers may run the services a check needs on the engineer VM, for example in a container, so the instructions also say how to run them. A check that still can't run on the engineer VM is left to CI, with a note for the operator saying which check and why. If they don't say this yet, open a PR that adds it, for the operator to merge.
 - **Add the repository** to `repositories` in the configuration, deploy the same release again and run `scripts/check`. `serve` reads the configuration only at startup, and the deploy restarts it.
 
 Switchyard works on PRs from branches in the same repository, not forks. Plans go on the default branch, in the [planning guide](planning.md) format.

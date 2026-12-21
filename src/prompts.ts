@@ -36,13 +36,15 @@ const delegation =
 
 const boundaries =
   "Prefer what your tools and runtime do natively to building your own mechanism for it. " +
-  "Switchyard engineers have no access to the repository's infrastructure, such as cloud " +
-  "accounts, databases and deployments.";
+  "You may run what the repository's checks need on the engineer VM, such as a database in a " +
+  "container, a headless browser or the whole system. Don't reach or change the repository's " +
+  "deployed infrastructure: its cloud accounts, deployed databases and services, and deploys.";
 
 /** The engineer VM provides only the engineers' own tools; each repository says how to set up its own. */
 const setup =
   "Before running the repository's checks, set up its tools as its own instructions (such as AGENTS.md) say. " +
-  "When a check can't run here, such as one that needs a database service, leave it to CI and " +
+  "Run the services a check needs here, for example in a container, as the repository's instructions say. " +
+  "When a check still can't run here, leave it to CI and " +
   "write a note for the operator saying which check you didn't run and why.";
 
 /** Where operational concerns go: to the operator, not into code. */
